@@ -47,6 +47,19 @@ extension Checks {
         require(browser.group == "其他系列", "backward group wrap")
         let current = ModelBrowser(models: list, current: unknown.id)
         require(current.group == "全部" && current.picked == unknown, "persisted selection")
+        require(ModelBrowser.windowStart(index: 8, count: 9, rows: 5) == 4, "last five of nine models")
+        for rows in [3, 4, 5, 7] {
+            for count in 0..<300 {
+                var previous = 0
+                for i in 0..<max(count, 1) {
+                    let start = ModelBrowser.windowStart(index: i, count: count, rows: rows)
+                    require(start >= 0 && start <= i && i < start + rows, "focus remains visible")
+                    require(start + min(rows, count) <= count, "fill the last window")
+                    require(start >= previous && start <= previous + 1, "scroll exactly one row or stay pinned")
+                    previous = start
+                }
+            }
+        }
         print("PASS model evidence, recommendations, search, grouping, navigation and custom IDs")
     }
 }

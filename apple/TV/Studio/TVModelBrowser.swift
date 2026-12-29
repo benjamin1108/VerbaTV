@@ -67,7 +67,7 @@ struct TVModelBrowser: View {
                         .font(.system(size: 16*u)).foregroundStyle(Color.secondaryText)
                         .multilineTextAlignment(.center).frame(width: 481*u, height: 280*u)
                 } else {
-                    ForEach(0..<5, id: \.self) { slot in
+                    ForEach(0..<ModelBrowser.rows, id: \.self) { slot in
                         let position = browser.first + slot
                         if browser.visible.indices.contains(position) { row(browser.visible[position], index: position) }
                     }
@@ -88,8 +88,8 @@ struct TVModelBrowser: View {
             default: break
             }
         }
-        .onKeyPress(.pageUp) { browser.move(-5); return .handled }
-        .onKeyPress(.pageDown) { browser.move(5); return .handled }
+        .onKeyPress(.pageUp) { browser.move(-ModelBrowser.rows); return .handled }
+        .onKeyPress(.pageDown) { browser.move(ModelBrowser.rows); return .handled }
     }
 
     private func row(_ item: ModelInfo, index: Int) -> some View {

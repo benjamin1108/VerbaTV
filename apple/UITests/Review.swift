@@ -8,6 +8,7 @@ final class Review: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        if name.contains("testControlSwitch") { return }
         app.launch()
         XCTAssertTrue(app.buttons["搜索视频"].waitForExistence(timeout: 25))
     }
@@ -74,6 +75,11 @@ final class Review: XCTestCase {
         XCTAssertTrue(app.buttons["服务商，百炼 · 北京"].waitForExistence(timeout: 8))
         remote.press(.menu)
         XCTAssertTrue(app.buttons["guest.studio"].waitForExistence(timeout: 8))
+        sleep(1)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["服务商，百炼 · 北京"].waitForExistence(timeout: 8))
+        remote.press(.menu)
+        XCTAssertTrue(app.buttons["guest.studio"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -90,7 +96,18 @@ final class Review: XCTestCase {
             XCTAssertFalse(app.secureTextFields.firstMatch.exists)
             let codes = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9]{3,5}(-[A-Za-z0-9]{3,5}){1,2}"))
             XCTAssertEqual(codes.count, 1)
-            if cycle == 0 { sleep(7) }
+            if cycle == 0 {
+                sleep(7)
+                let copy = app.buttons["扫码复制验证码"]
+                if copy.exists {
+                    remote.press(.right)
+                    XCTAssertTrue(copy.hasFocus)
+                    remote.press(.select)
+                    XCTAssertTrue(app.buttons["返回登录二维码"].waitForExistence(timeout: 4))
+                    remote.press(.menu)
+                    XCTAssertTrue(copy.waitForExistence(timeout: 4))
+                }
+            }
             XCTAssertTrue(app.staticTexts["扫码登录 YouTube"].exists)
             remote.press(.menu)
             XCTAssertTrue(app.buttons["guest.account"].waitForExistence(timeout: 5))
@@ -98,5 +115,59 @@ final class Review: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.staticTexts["扫码登录 YouTube"].exists)
         }
+    }
+
+    func testControlSwitch() {
+        app.launchArguments = ["--verba-player-qa"]
+        app.launch()
+        let play = app.buttons["player.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 28))
+        usleep(500000)
+        XCTAssertTrue(play.hasFocus)
+        XCTAssertEqual(play.label,"播放")
+        remote.press(.down)
+        let seek = app.buttons["player.seek"]
+        XCTAssertTrue(seek.hasFocus)
+        let before = seek.label
+        remote.press(.right)
+        sleep(1)
+        XCTAssertNotEqual(before,seek.label)
+        remote.press(.left)
+        remote.press(.down)
+        usleep(350000)
+        XCTAssertTrue(app.buttons["player.info"].hasFocus)
+        remote.press(.up)
+        XCTAssertTrue(seek.hasFocus)
+        remote.press(.up)
+        XCTAssertTrue(play.hasFocus)
+        let quality = app.buttons["player.quality"]
+        for _ in 0..<9 {
+            if quality.hasFocus { break }
+            remote.press(.right)
+        }
+        XCTAssertTrue(quality.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout:3))
+        remote.press(.menu)
+        XCTAssertTrue(quality.waitForExistence(timeout:4))
+        XCTAssertTrue(quality.hasFocus)
+        let cc = app.buttons["player.cc"]
+        remote.press(.left)
+        XCTAssertTrue(cc.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout:3))
+        remote.press(.menu)
+        XCTAssertTrue(cc.waitForExistence(timeout:4))
+        XCTAssertTrue(cc.hasFocus)
+        remote.press(.select,forDuration:1.2)
+        XCTAssertTrue(app.buttons["服务商，百炼 · 北京"].waitForExistence(timeout:6))
+        remote.press(.menu)
+        XCTAssertTrue(cc.waitForExistence(timeout:4))
+        XCTAssertTrue(cc.hasFocus)
+        remote.press(.menu)
+        XCTAssertTrue(app.buttons["显示播放控制"].waitForExistence(timeout:4))
+        remote.press(.menu)
+        XCTAssertTrue(app.buttons["搜索视频"].waitForExistence(timeout:4))
+        XCTAssertEqual(app.state,.runningForeground)
     }
 }

@@ -14,7 +14,7 @@ extension GoogleAuth {
             resource = "subscriptions"
             title = "订阅频道"
             params["mine"] = "true"
-            params["order"] = "alphabetical"
+            params["order"] = "relevance"
         case "library", "playlists":
             resource = "playlists"
             title = "播放列表"

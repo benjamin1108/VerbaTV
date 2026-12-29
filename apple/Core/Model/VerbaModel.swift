@@ -91,7 +91,10 @@ final class VerbaModel: ObservableObject {
             }
             cursor = feed.token
             if page == "home" {
-                if sections.isEmpty && !history.isEmpty { sections = localShelf(Array(history.prefix(20)), "继续观看") }
+                if !history.isEmpty {
+                    let recent = Shelf(id: "recent-local", title: "继续观看", items: Array(history.prefix(20)))
+                    sections.insert(recent, at: 0)
+                }
                 scheduleUpdate()
             }
         } catch {

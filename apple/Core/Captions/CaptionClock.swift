@@ -61,9 +61,9 @@ struct Timeline {
         let fast = TranslationJob(id, kind, p, timeline.cues, review: false)
         let final = TranslationJob(id, kind, p, timeline.cues, review: true)
         preview = fast
-        proof = final
-        TranslationQueue.shared.focus(final)
+        proof = TranslationQueue.shared.focus(final)
         await fast.restore()
+        guard preview === fast, !Task.isCancelled else { return }
         replay = fast.lines.contains { $0 != nil }
         initialized = true
     }

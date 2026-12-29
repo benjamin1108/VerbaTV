@@ -149,6 +149,21 @@ struct Checks {
             queue.leave(job, at: job.entered.addingTimeInterval(16))
         }
         require(queue.jobs.count == 5 && queue.jobs.first?.video == "5", "five most recent jobs")
+        let retained = queue.jobs[2]
+        let resumed = queue.focus(TranslationJob(retained.video, "manual", p, cues, review: true))
+        require(resumed === retained && queue.jobs.first === retained && queue.jobs.count == 5, "reuse same proof")
+        retained.journal = log
+        retained.ready = retained.entered.addingTimeInterval(2.2)
+        require(queue.nextJob(at: retained.entered.addingTimeInterval(1.9)) == nil, "foreground warmup")
+        require(queue.nextJob(at: retained.ready) === retained, "foreground proof first")
+        queue.leave(retained, at: retained.entered.addingTimeInterval(1))
+        require(!retained.cancelled && retained.retained, "short revisit preserves an earlier long watch")
+        let changed = queue.focus(TranslationJob(retained.video, "manual", p, [cues[0]], review: true))
+        require(changed !== retained && retained.cancelled, "new cue set cannot borrow active job")
+        var other = p
+        other.owner = "second-profile"
+        let isolated = queue.focus(TranslationJob(retained.video, "manual", other, [cues[0]], review: true))
+        require(changed.cancelled && isolated !== changed && queue.jobs.count == 1, "account boundary")
         let j = TranslationJob("short", "manual", p, cues, review: true)
         queue.focus(j)
         queue.leave(j, at: j.entered.addingTimeInterval(14))

@@ -18,6 +18,7 @@ import Foundation
     var ready = Date.distantPast
     var failures = 0
     var separateBatches = 0
+    var retained = false
     var cancelled = false
     var rejected = false
     var stopped = false
@@ -151,18 +152,30 @@ import Foundation
         pump = nil
     }
 
-    func focus(_ job: TranslationJob) {
-        if let old = foreground { leave(old) }
+    private func matches(_ a: Profile, _ b: Profile) -> Bool {
+        a.owner == b.owner && a.provider == b.provider && a.model == b.model
+            && a.key == b.key && a.language == b.language
+    }
+
+    // Swift tracks are values. Only reuse an active job when every source cue and time matches.
+    @discardableResult
+    func focus(_ candidate: TranslationJob) -> TranslationJob {
+        let time = Date()
+        let job = jobs.first {
+            $0.video == candidate.video && $0.kind == candidate.kind && !$0.cancelled && !$0.stopped
+                && !$0.complete && $0.expires > time && matches($0.profile, candidate.profile)
+                && $0.cues == candidate.cues
+        } ?? candidate
+        if let old = foreground, old !== job { leave(old, at: time) }
         jobs.removeAll { old in
-            let a = old.profile
-            let b = job.profile
-            let remove =
-                old.video == job.video || old.cancelled || old.expires <= Date() || a.owner != b.owner
-                || a.key != b.key || a.model != b.model || a.language != b.language || a.provider != b.provider
+            if old === job { return true }
+            let remove = old.video == job.video || old.cancelled || old.expires <= time
+                || !matches(old.profile, job.profile)
             if remove { old.cancel() }
             return remove
         }
-        job.entered = Date()
+        job.entered = time
+        job.expires = .distantFuture
         foreground = job
         jobs.insert(job, at: 0)
         while jobs.count > 5 { jobs.removeLast().cancel() }
@@ -178,9 +191,7 @@ import Foundation
                         pump = nil
                         return
                     }
-                    if let job = jobs.first(where: {
-                        !$0.complete && !$0.stopped && $0.ready <= Date() && !$0.pending.isEmpty
-                    }) {
+                    if let job = nextJob(at: Date()) {
                         if job.journal == nil {
                             await job.restore()
                             continue
@@ -195,13 +206,24 @@ import Foundation
                 }
             }
         }
+        return job
+    }
+
+    func nextJob(at time: Date) -> TranslationJob? {
+        for job in jobs where !job.complete && !job.stopped && !job.cancelled && !job.pending.isEmpty {
+            if job.journal == nil || (time >= cooldown && job.ready <= time) { return job }
+            // Let the foreground player load its first segments and caption preview.
+            if job === foreground && time.timeIntervalSince(job.entered) < 2.2 { return nil }
+        }
+        return nil
     }
 
     func leave(_ job: TranslationJob, at time: Date = Date()) {
         guard job === foreground else { return }
         foreground = nil
         job.expires = time.addingTimeInterval(600)
-        if time.timeIntervalSince(job.entered) < 15 || job.complete {
+        job.retained = job.retained || time.timeIntervalSince(job.entered) >= 15
+        if !job.retained || job.complete {
             jobs.removeAll { $0 === job }
             job.cancel()
         }

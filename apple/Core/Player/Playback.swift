@@ -30,8 +30,8 @@ import Foundation
     private var stream: LocalStream?
     private var movie: Movie?
     private var captionClock: CaptionClock?
-    private var selectedTrack: String?
-    private var selectedAudio: String?
+    @Published private(set) var selectedTrack: String?
+    @Published private(set) var selectedAudio: String?
     private var prepare: Task<Void, Never>?
     private var recommendations: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?

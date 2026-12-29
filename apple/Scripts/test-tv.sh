@@ -1,10 +1,12 @@
 #!/bin/bash
-# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|pairing|login [DEVICE_CLIENT_FILE]
+# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|controls|pairing|login [DEVICE_CLIENT_FILE]
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
+conditions=DEBUG
 case "$1" in
   playback) scenario=testColdPlayback ;;
+  controls) scenario=testControlSwitch; conditions="DEBUG VERBA_PLAYER_QA" ;;
   pairing) scenario=testPhonePrompt ;;
   login) scenario=testSignIn; test -f "$2" ;;
   *) exit 2 ;;
@@ -25,7 +27,7 @@ test -n "$runtime" && test -n "$type"
 sim=$(xcrun simctl create "Verba UI $scenario" "$type" "$runtime")
 xcrun simctl boot "$sim"
 xcodebuild -project apple/Verba.xcodeproj -scheme VerbaTV -configuration Debug \
-  -destination "id=$sim" -derivedDataPath "$work/app" CODE_SIGN_IDENTITY=- build
+  -destination "id=$sim" -derivedDataPath "$work/app" CODE_SIGN_IDENTITY=- SWIFT_ACTIVE_COMPILATION_CONDITIONS="$conditions" build
 xcrun simctl install "$sim" "$work/app/Build/Products/Debug-appletvsimulator/VerbaTV.app"
 if [[ "$scenario" == testSignIn ]]; then
   data=$(xcrun simctl get_app_container "$sim" dev.luma.verba.appletv data)

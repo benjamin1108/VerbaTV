@@ -39,7 +39,11 @@ struct YouTube {
 
     func feed(_ page: String, query: String, token: String? = nil, searchParams: String? = nil) async throws -> Feed {
         if owner != "guest", ["subscriptions", "library", "playlists", "uploads", "playlist"].contains(page) {
-            let feed = try await GoogleAuth.shared.collection(page, owner: owner, query: query, cursor: token)
+            var feed = try await GoogleAuth.shared.collection(page, owner: owner, query: query, cursor: token)
+            if page == "subscriptions", token == nil,
+               let recent = try? await GoogleAuth.shared.recentVideos(channels: feed.items, owner: owner), !recent.isEmpty {
+                feed.shelves.insert(Shelf(id: "recent-uploads", title: "常看频道的近期视频", items: recent), at: 0)
+            }
             return prefs.deArrow ? await DeArrow.apply(feed) : feed
         }
         let ids = [
@@ -71,18 +75,24 @@ struct YouTube {
             throw VerbaError("此栏目暂无内容。")
         }
         let tv = page != "search" && page != "channel" && page != "playlist"
+        if page == "home", owner != "guest", token == nil {
+            let guest = YouTube(prefs: prefs)
+            async let suggested = try? guest.feed("home", query: "")
+            do {
+                let channels = try await GoogleAuth.shared.collection("subscriptions", owner: owner, query: "", cursor: nil)
+                var result = await suggested ?? Feed()
+                result.shelves.insert(contentsOf: channels.shelves, at: 0)
+                return result
+            } catch {
+                if let fallback = await suggested, !fallback.items.isEmpty { return fallback }
+                throw error
+            }
+        }
         let root = try await post(route, params, tv: tv)
         var result = FeedParser.parse(root, title: name)
         if result.items.isEmpty, token == nil, tv, page != "home" || owner != "guest" {
             result = FeedParser.parse(try await post(route, params), title: name)
             result.token = nil
-        }
-        if page == "home", owner != "guest", token == nil {
-            let collections = try await GoogleAuth.shared.collection("subscriptions", owner: owner, query: "", cursor: nil)
-            if !collections.items.isEmpty {
-                if result.items.isEmpty { return Feed(shelves: collections.shelves) }
-                result.shelves.insert(contentsOf: collections.shelves, at: 0)
-            }
         }
         if let token, token == result.token { result.token = nil }
         if prefs.deArrow { result = await DeArrow.apply(result) }

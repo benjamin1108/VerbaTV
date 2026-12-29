@@ -148,8 +148,13 @@ struct ModelBrowser {
     private(set) var visible = [ModelInfo]()
     var group: String { groups[category] }
     var picked: ModelInfo? { visible.indices.contains(index) ? visible[index] : nil }
-    var page: Int { index / 5 }
-    var first: Int { page * 5 }
+    static let rows = 5
+    var first: Int { Self.windowStart(index: index, count: visible.count, rows: Self.rows) }
+
+    // Android ModelWindow.first (0.3.6). Scroll one row at a time and keep the last window full.
+    static func windowStart(index: Int, count: Int, rows: Int) -> Int {
+        max(0, min(index - rows / 2, count - rows))
+    }
 
     init(models: [ModelInfo], current: String) {
         self.models = models

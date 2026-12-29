@@ -31,7 +31,9 @@ extension VerbaModel {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard self.player === playback else { return }
                 if playback.error != nil { report["failure"] = "media"; save(); return }
-                if !selected, let track = playback.tracks.first {
+                if !selected, let track = playback.tracks.first(where: {
+                    $0.localizedCaseInsensitiveContains("english") || $0.contains("英语") || $0.contains("英文")
+                }) ?? playback.tracks.first {
                     selected = true
                     playback.selectTrack(track)
                 }

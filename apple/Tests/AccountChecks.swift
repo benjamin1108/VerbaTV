@@ -38,6 +38,13 @@ extension Checks {
         let clips = GoogleAuth.parseCollection(["items": [["snippet": snippet]], "nextPageToken": "p"],
                                               resource: "playlistItems", title: "视频", cursor: "p")
         require(clips.items.first?.channelID == "uploader" && clips.token == nil, "credit uploader and end pagination")
+        let stamp = "2026-01-01T14:00:00Z"
+        let upload: JSON = ["snippet": snippet, "contentDetails": ["videoPublishedAt": stamp]]
+        let unpublished: JSON = ["snippet": snippet]
+        let unavailable: JSON = ["snippet": ["title": "Unavailable"], "contentDetails": ["videoPublishedAt": stamp]]
+        let updates = GoogleAuth.datedUploads(["items": [unpublished, upload, unavailable]])
+        require(updates.count == 1 && updates.first?.0 == stamp && updates.first?.1.id == "video",
+                "recent subscriptions omit unavailable clips and use the video publication date")
         print("PASS native OAuth callback, project isolation, channel collections and playlist ownership")
     }
 
