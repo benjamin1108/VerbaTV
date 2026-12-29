@@ -31,6 +31,34 @@ public final class CaptionTranslator implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final File directory;
     private Track track;
+    private CaptionRefiner.Job review;
+    private String video, kind;
+    private long reviewStarted;
+    private boolean announced;
+
+    synchronized void resumeReview() {
+        if (track == null || !track.enabled || track.cues.isEmpty()) return;
+        if (review != null && !review.cancelled) return;
+        reviewStarted = now();
+        review = CaptionRefiner.SHARED.focus(directory, video, kind, track.cues, track.settings);
+    }
+
+    synchronized void leaveReview() {
+        CaptionRefiner.SHARED.leave(review);
+        review = null;
+    }
+
+    synchronized String persistentNotice() {
+        if (track == null || (review != null && review.complete)) return "";
+        if (track.credentialsRejected) return "请检查 AI 字幕的账号与密钥";
+        return track.stopped ? "部分字幕暂用原文" : "";
+    }
+
+    synchronized boolean takeCompletion() {
+        if (review == null || !review.complete || review.fromDisk || announced) return false;
+        announced = true;
+        return true;
+    }
     private boolean closed;
 
     public CaptionTranslator(Context context) {
@@ -46,6 +74,9 @@ public final class CaptionTranslator implements AutoCloseable {
         clear();
         if (closed || cues == null || settings == null) return;
         Track next = new Track(cues, settings);
+        video = videoId;
+        kind = trackId;
+        announced = false;
         track = next;
         if (!next.enabled || next.pending.isEmpty()) return;
         worker.execute(() -> {
@@ -78,7 +109,25 @@ public final class CaptionTranslator implements AutoCloseable {
         int priority = current < 0 ? following : current;
         if (priority >= t.cues.size()) priority = 0;
 
-        if (t.ready && !t.pending.isEmpty() && !t.stopped) {
+        CaptionRefiner.Job job = review;
+        if (job != null) {
+            job.position = priority;
+            if (job.complete) {
+                return new Frame(current < 0 ? "" : t.cues.get(current).text,
+                        current < 0 ? "" : job.lines.get(current), "", t.cues.size(), t.cues.size());
+            }
+            // A polished line may fill a gap. Never replace an existing preview mid-sentence.
+            for (int i = priority; i < Math.min(priority + 9, t.cues.size()); i++) {
+                String line = job.lines.get(i);
+                if (line != null && t.translations[i] == null) {
+                    t.pending.set(i); // A repaired line can also restore an isolated preview failure.
+                    t.store(i, line);
+                }
+            }
+        }
+        boolean canPreview = job == null || ((job.loaded || job.cancelled || now() - reviewStarted > 300)
+                && !CaptionRefiner.SHARED.throttled());
+        if (canPreview && t.ready && !t.pending.isEmpty() && !t.stopped) {
             boolean seek = t.lastPosition >= 0 && Math.abs(positionMs - t.lastPosition) > 5000;
             // Don't let a replay of translated lines schedule unrelated work elsewhere.
             // Keep a completed response from an already running request, and resume on a miss.
@@ -101,6 +150,7 @@ public final class CaptionTranslator implements AutoCloseable {
     /** Builds one batch forward from the playhead, then covers earlier cues once the end is reached. */
     private void schedule(Track t, int priority, boolean urgent) {
         int first = t.pending.nextSetBit(priority);
+        if (review != null && (first < 0 || first >= priority + 4)) return;
         if (first < 0) first = t.pending.nextSetBit(0);
         List<Integer> indices = new ArrayList<>();
         List<String> source = new ArrayList<>();
@@ -108,6 +158,7 @@ public final class CaptionTranslator implements AutoCloseable {
         // Translate the currently visible line and a little context first. Larger batches fill the rest.
         int size = urgent ? Math.min(3, t.batchSize) : t.batchSize;
         for (int i = first; i >= 0 && source.size() < size; i = t.pending.nextSetBit(i + 1)) {
+            if (review != null && (i >= priority + 8 || (!indices.isEmpty() && i > first + indices.size()))) break;
             String text = t.cues.get(i).text;
             if (chars + text.length() > TranslationService.MAX_BATCH_CHARS) break;
             indices.add(i);
@@ -118,11 +169,23 @@ public final class CaptionTranslator implements AutoCloseable {
         TranslationService client = t.client;
         worker.execute(() -> {
             List<String> translated;
+            long started = now();
             try {
                 translated = client.translateBatch(t.settings, source);
             } catch (IOException failure) {
+                List<String> valid = failure instanceof TranslationService.InvalidReply
+                        ? ((TranslationService.InvalidReply) failure).partial : null;
+                if (valid != null) t.cache.append(indices, valid);
                 synchronized (this) {
-                    if (track == t && t.flight == indices) t.failed(failure);
+                    if (track != t || t.flight != indices) return;
+                    CaptionRefiner.logFailure("preview", failure, indices.size(), now() - started);
+                    if (valid != null) {
+                        for (int i = 0; i < indices.size(); i++) {
+                            if (valid.get(i) != null) t.store(indices.get(i), valid.get(i));
+                        }
+                    }
+                    if (review != null) CaptionRefiner.SHARED.throttle(failure);
+                    t.failed(failure);
                 }
                 return;
             }
@@ -131,6 +194,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 if (track != t || t.flight != indices) return;
                 for (int i = 0; i < indices.size(); i++) t.store(indices.get(i), translated.get(i));
                 t.flight = null;
+                t.batchSize = Math.min(TranslationService.MAX_BATCH_CUES, t.batchSize + 2);
                 t.failures = 0;
                 t.error = "";
                 t.retryAt = 0;
@@ -139,6 +203,7 @@ public final class CaptionTranslator implements AutoCloseable {
     }
 
     public synchronized void clear() {
+        leaveReview();
         if (track != null) track.client.close();
         track = null;
     }
@@ -158,12 +223,13 @@ public final class CaptionTranslator implements AutoCloseable {
         final long[] prefixEnd;
         final String[] translations;
         final BitSet pending = new BitSet();
+        final BitSet singleRetry = new BitSet();
         TranslationService client = new TranslationService();
         CaptionCache cache;
         List<Integer> flight;
         int completed, failures, tooLong;
         int batchSize = TranslationService.MAX_BATCH_CUES;
-        boolean ready, stopped, replaying;
+        boolean ready, stopped, replaying, credentialsRejected;
         int lastVisible = -1;
         long retryAt, lastPosition = -1;
         String error = "";
@@ -200,23 +266,39 @@ public final class CaptionTranslator implements AutoCloseable {
         }
 
         void store(int index, String text) {
+            if (!pending.get(index)) return;
             translations[index] = text;
             pending.clear(index);
             completed++;
         }
 
         void failed(IOException failure) {
+            if (failure instanceof TranslationService.InvalidReply && flight.size() == 1) {
+                int index = flight.get(0);
+                if (singleRetry.get(index)) {
+                    // One permanently malformed cue must not block the rest of the track.
+                    // Leave it out of the cache so a later proof or session can fill it.
+                    pending.clear(index);
+                } else {
+                    singleRetry.set(index);
+                }
+            }
             flight = null;
             failures++;
             long delay = 2000L << Math.min(failures - 1, 5);
             if (failure instanceof TranslationSettings.AccountChanged) {
-                stopped = true;
+                stopped = credentialsRejected = true;
             } else if (failure instanceof TranslationService.HttpError) {
                 TranslationService.HttpError http = (TranslationService.HttpError) failure;
+                credentialsRejected = http.statusCode == 401 || http.statusCode == 403;
                 if (http.statusCode == 429) delay = Math.max(30000L, http.retryAfterSeconds * 1000L);
                 else if (http.statusCode < 500 && http.statusCode != 408) stopped = true;
             } else {
                 batchSize = Math.max(1, batchSize / 2);
+                if (failure instanceof TranslationService.InvalidReply) {
+                    batchSize = failures == 1 ? Math.min(2, batchSize) : 1;
+                    delay = 450L << Math.min(4, failures - 1);
+                }
             }
             stopped |= failures >= 5;
             retryAt = now() + delay;

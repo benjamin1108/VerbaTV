@@ -29,6 +29,10 @@ public final class CaptionTranslatorChecks {
     private static volatile Fixture blocked;
     private static volatile boolean holdNext;
     private static volatile int status = 200;
+    private static final List<String> proofBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final CountDownLatch repairing = new CountDownLatch(1), allowRepair = new CountDownLatch(1);
+    private static volatile boolean partialPreview;
+    private static final List<String> previewBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private static final class Fixture extends HttpsURLConnection {
         final ByteArrayOutputStream sent = new ByteArrayOutputStream();
@@ -58,11 +62,25 @@ public final class CaptionTranslatorChecks {
             try {
                 JSONObject body = new JSONObject(sent.toString("UTF-8"));
                 String input = body.getJSONArray("messages").getJSONObject(1).getString("content");
-                JSONArray cues = new JSONObject(input).getJSONArray("cues");
+                JSONObject data = new JSONObject(input);
+                JSONArray cues = data.getJSONArray("cues");
+                boolean proof = data.has("before");
+                String first = cues.getJSONObject(0).getString("text");
+                if (proof) {
+                    proofBatches.add(first + "/" + cues.length());
+                    if (proofBatches.size() == 2) {
+                        repairing.countDown();
+                        if (!allowRepair.await(5, TimeUnit.SECONDS)) throw new IOException("blocked repair");
+                    }
+                } else {
+                    previewBatches.add(first + "/" + cues.length());
+                }
                 JSONArray reversed = new JSONArray();
                 for (int i = cues.length() - 1; i >= 0; i--) {
                     JSONObject cue = cues.getJSONObject(i);
-                    reversed.put(cue.put("text", "译 " + cue.getString("text")));
+                    if (proof && proofBatches.size() == 1 && i == 1) continue;
+                    if (!proof && partialPreview && i == 1) { partialPreview = false; continue; }
+                    reversed.put(cue.put("text", (proof ? "精 " : "译 ") + cue.getString("text")));
                 }
                 JSONObject message = new JSONObject().put("content", new JSONObject().put("cues", reversed).toString());
                 String reply = new JSONObject().put("choices",
@@ -160,6 +178,59 @@ public final class CaptionTranslatorChecks {
             t.setTrack("different-video", "en", many, settings);
             waitFor(t, 0, frame -> !frame.translation.isEmpty());
         }
+        reviewChecks(cache, settings);
         System.out.println("Caption clock, seek cancellation, whole-track translation, cache and failure checks passed.");
+    }
+
+    private static void reviewChecks(File cache, TranslationSettings settings) throws Exception {
+        List<CaptionCue> lines = Arrays.asList(new CaptionCue(0, 1200, "first"),
+                new CaptionCue(1200, 2500, "second"), new CaptionCue(2500, 4000, "third"));
+        previewBatches.clear();
+        partialPreview = true;
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            t.setTrack("proof", "manual", lines, settings);
+            t.resumeReview();
+            waitFor(t, 0, f -> f.translatedCount == 3);
+            require(previewBatches.equals(Arrays.asList("first/3", "second/1")), "Repair only missing preview row");
+            require(t.persistentNotice().isEmpty(), "Transient failures are silent");
+            require(repairing.await(5, TimeUnit.SECONDS), "Proofreader runs independently of display ticks");
+            require(t.update(0).translation.equals("译 first") && t.update(1200).translation.equals("译 second")
+                    && t.update(2600).translation.equals("译 third"), "No early replacement");
+            require(!t.takeCompletion(), "No success for partial response");
+            require(proofBatches.equals(Arrays.asList("first/3", "second/1")), "Proofreader keeps correct IDs");
+            allowRepair.countDown();
+            waitFor(t, 1200, f -> f.translation.equals("精 second"));
+            require(t.takeCompletion() && !t.takeCompletion(), "Exactly one notification");
+            require(t.update(0).translation.equals("精 first") && t.update(2600).translation.equals("精 third"),
+                    "All positions switch together");
+            int total = requests.get();
+            t.clear();
+            t.setTrack("proof", "manual", lines, settings);
+            t.resumeReview();
+            waitFor(t, 0, f -> f.translation.equals("精 first"));
+            require(!t.takeCompletion() && total == requests.get(), "Cached proof needs no retry or notification");
+        }
+
+        CaptionRefiner queue = CaptionRefiner.SHARED;
+        queue.reset();
+        CaptionRefiner.Job skip = queue.focus(cache, "short", "manual", lines, settings);
+        queue.leave(skip);
+        require(queue.size() == 0 && skip.cancelled, "Skip abandoned opens");
+        List<CaptionRefiner.Job> history = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            CaptionRefiner.Job job = queue.focus(cache, "history-" + i, "manual", lines, settings);
+            history.add(job);
+            queue.leave(job, CaptionRefiner.now() + CaptionRefiner.KEEP_AFTER_MS + 100);
+            require(queue.size() <= 5, "Never exceed five jobs");
+        }
+        require(history.get(0).cancelled && !history.get(1).cancelled && queue.size() == 5, "Evict least recent");
+        CaptionRefiner.Job resumed = queue.focus(cache, "history-1", "manual", lines, settings);
+        require(resumed == history.get(1) && queue.size() == 5, "Reopen a retained item in place");
+        queue.leave(resumed);
+        queue.focus(cache, "newest", "manual", lines, settings);
+        require(!resumed.cancelled && history.get(2).cancelled, "Promote reopened job ahead of older work");
+        queue.reset();
+        require(queue.size() == 0 && resumed.cancelled, "Clear jobs on settings change");
+        System.out.println("Preview repair, atomic proof swap, cache replay, five-job limit and promotion passed.");
     }
 }

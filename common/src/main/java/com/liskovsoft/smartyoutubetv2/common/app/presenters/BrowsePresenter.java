@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.common.app.presenters;
 
+import com.liskovsoft.smartyoutubetv2.common.utils.StartupFetch;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.text.TextUtils;
@@ -77,6 +78,32 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     private long mLastUpdateTimeMs = -1;
     private int mBootSectionIndex;
     private int mBootstrapSectionId = -1;
+    private final StartupFetch<List<MediaGroup>> openingHome = new StartupFetch<>();
+    private long openingAt;
+    private static boolean preparedMetadata;
+    private final Runnable prepareMetadata = () -> {
+        if (preparedMetadata || getView() == null || getViewManager().isPlayerInForeground()) return;
+        preparedMetadata = true;
+        // Only cached player metadata after the feed is visible. Do not start a second
+        // WebView session, request a speculative video, or compete with the first row.
+        RxHelper.execute(RxHelper.fromRunnable(() -> {
+            long start = android.os.SystemClock.elapsedRealtime();
+            com.liskovsoft.youtubeapi.app.AppService.instance().warmUpCacheIfNeeded(
+                    com.liskovsoft.youtubeapi.service.internal.FormatInfoWrapper.getActualClient());
+            android.util.Log.i("VerbaStartup", "metadataMs=" + (android.os.SystemClock.elapsedRealtime() - start));
+        }));
+    };
+
+    public void prepareHome() {
+        openingAt = android.os.SystemClock.elapsedRealtime();
+        int selected = mCurrentSection != null ? mCurrentSection.getId() :
+                mBootstrapSectionId != -1 ? mBootstrapSectionId : getSidebarService().getBootSectionId();
+        AccountsData account = AccountsData.instance(getContext());
+        if (selected != MediaGroup.TYPE_HOME || (account.getAccountPassword() != null && !account.isPasswordAccepted())) return;
+        openingHome.start("home", MediaServiceManager.instance().getSelectedAccount(),
+                getGeneralData().isChildModeEnabled(),
+                mRowMapping.get(MediaGroup.TYPE_HOME));
+    }
 
     private BrowsePresenter(Context context) {
         super(context);
@@ -120,7 +147,9 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
-        updateSections();
+        // Select exactly once. A second selection disposes the first feed request.
+        initPinnedData();
+        refreshSections(false);
 
         // Move default focus
         int selectedSectionIndex = findSectionIndex(mCurrentSection != null ? mCurrentSection.getId() : mBootstrapSectionId);
@@ -131,6 +160,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     @Override
     public void onViewPaused() {
         super.onViewPaused();
+        Utils.removeCallbacks(prepareMetadata);
 
         saveSelectedItems();
     }
@@ -292,10 +322,10 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
         initPinnedData();
 
-        refreshSections();
+        refreshSections(true);
     }
 
-    private void refreshSections() {
+    private void refreshSections(boolean restoreSelection) {
         if (getView() == null) {
             return;
         }
@@ -332,6 +362,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             }
         }
 
+        if (!restoreSelection) return;
         // Refresh and restore last focus
         int selectedSectionIndex = findSectionIndex(mCurrentSection != null ? mCurrentSection.getId() : -1);
         getView().selectSection(selectedSectionIndex != -1 ? selectedSectionIndex : mBootSectionIndex, false);
@@ -408,6 +439,8 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
     @Override
     public void onViewDestroyed() {
+        openingHome.cancel();
+        Utils.removeCallbacks(prepareMetadata);
         super.onViewDestroyed();
         disposeActions();
         saveSelectedItems();
@@ -732,11 +765,23 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
         AtomicInteger groupIndex = new AtomicInteger(-1);
 
+        if (section.getId() == MediaGroup.TYPE_HOME) {
+            Observable<List<MediaGroup>> early = openingHome.take("home",
+                    MediaServiceManager.instance().getSelectedAccount(),
+                    getGeneralData().isChildModeEnabled());
+            if (early != null) groups = early;
+        }
         Disposable updateAction = groups
                 .subscribe(
                         mediaGroups -> {
                             getView().showProgressBar(false);
 
+                            if (openingAt > 0 && mediaGroups != null && !mediaGroups.isEmpty()) {
+                                android.util.Log.i("VerbaStartup", "firstRowsMs=" +
+                                        (android.os.SystemClock.elapsedRealtime() - openingAt));
+                                openingAt = 0;
+                                if (!preparedMetadata) Utils.postDelayed(prepareMetadata, 500);
+                            }
                             filterHomeIfNeeded(mediaGroups);
 
                             for (MediaGroup mediaGroup : mediaGroups) {
@@ -1144,6 +1189,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
     @Override
     public void onAccountChanged(Account account) {
+        openingHome.cancel();
         Log.d(TAG, "On account changed");
 
         if (getView() == null) {

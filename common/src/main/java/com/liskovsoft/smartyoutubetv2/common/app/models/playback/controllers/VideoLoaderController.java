@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
+import com.liskovsoft.smartyoutubetv2.common.utils.StartupFetch;
 import android.os.Build.VERSION;
 
 import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
@@ -35,6 +36,8 @@ public class VideoLoaderController extends BasePlayerController {
     private static final int MIN_SHUFFLE_SIZE = 30;
     private final Playlist mPlaylist;
     private Video mPendingVideo;
+    private final StartupFetch<MediaItemFormatInfo> opening = new StartupFetch<>();
+    private long openedAt;
     private SuggestionsController mSuggestionsController;
     private ErrorFixerController mErrorFixerController;
     private Disposable mFormatInfoAction;
@@ -79,6 +82,8 @@ public class VideoLoaderController extends BasePlayerController {
             return;
         }
 
+        opening.cancel();
+        openedAt = android.os.SystemClock.elapsedRealtime();
         item.isShuffled = false;
 
         if (!item.fromQueue && !item.belongsToPlaybackQueue()) {
@@ -92,6 +97,13 @@ public class VideoLoaderController extends BasePlayerController {
             loadVideo(item); // force play immediately even the same video
         } else {
             mPendingVideo = item;
+            // The user already selected this item. Overlap its single format request
+            // with inflating the player and bringing up the decoder.
+            if (item.videoId != null && !item.videoId.isEmpty() && getContext() != null) {
+                opening.start(item.videoId, MediaServiceManager.instance().getSelectedAccount(),
+                        getGeneralData().isChildModeEnabled(),
+                        MediaServiceManager.getFormatInfoObserveNow(item.videoId, null));
+            }
         }
     }
 
@@ -108,11 +120,16 @@ public class VideoLoaderController extends BasePlayerController {
 
     @Override
     public void onEngineReleased() {
+        opening.cancel();
         disposeActions();
     }
 
     @Override
     public void onVideoLoaded(Video video) {
+        if (openedAt > 0) {
+            android.util.Log.i("VerbaStartup", "playerReadyMs=" + (android.os.SystemClock.elapsedRealtime() - openedAt));
+            openedAt = 0;
+        }
         if (getPlayer() == null) {
             return;
         }
@@ -274,6 +291,9 @@ public class VideoLoaderController extends BasePlayerController {
 
         String bgImageUrl = null;
 
+        if (openedAt > 0) {
+            android.util.Log.i("VerbaStartup", "formatsMs=" + (android.os.SystemClock.elapsedRealtime() - openedAt));
+        }
         getVideo().sync(formatInfo);
 
         // Fix stretched video for a couple milliseconds (before the onVideoSizeChanged gets called)
@@ -636,7 +656,9 @@ public class VideoLoaderController extends BasePlayerController {
      * The formats fetched while the engine started, once. A reload of the video fetches them again.
      */
     private Observable<MediaItemFormatInfo> takeFormatInfoObserve(Video video) {
-        Observable<MediaItemFormatInfo> formats = MediaServiceManager.getFormatInfoObserveNow(video.videoId, null);
+        Observable<MediaItemFormatInfo> formats = opening.take(video.videoId,
+                MediaServiceManager.instance().getSelectedAccount(), getGeneralData().isChildModeEnabled());
+        if (formats == null) formats = MediaServiceManager.getFormatInfoObserveNow(video.videoId, null);
 
         // Delivered after the load returns, like a fetch: a prefetch that's done (e.g. its formats were cached) would otherwise reach
         // the player inside onEngineInitialized, before the other controllers have had theirs. At the front of the main thread's

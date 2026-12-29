@@ -170,9 +170,11 @@ final class CaptionCache {
         StringBuilder batch = new StringBuilder();
         for (int i = 0; i < indices.size(); i++) {
             // Leading newline isolates each record from any interrupted previous write.
+            if (translated.get(i) == null) continue;
             int index = indices.get(i);
             batch.append('\n').append(new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated.get(i)));
         }
+        if (batch.length() == 0) return;
         byte[] bytes = batch.toString().getBytes(StandardCharsets.UTF_8);
         if (file.length() + bytes.length > FILE_LIMIT) return;
         try (FileOutputStream output = new FileOutputStream(file, true)) {

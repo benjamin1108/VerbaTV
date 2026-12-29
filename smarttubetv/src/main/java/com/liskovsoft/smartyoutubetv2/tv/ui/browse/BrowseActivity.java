@@ -13,6 +13,7 @@ public class BrowseActivity extends LeanbackActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter.instance(this).prepareHome();
         try {
             setContentView(R.layout.fragment_main);
         } catch (NoClassDefFoundError e) {

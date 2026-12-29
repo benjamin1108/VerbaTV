@@ -114,7 +114,8 @@ public class ExoPlayerInitializer {
         // Default values
         int minBufferMs = 30_000;
         int maxBufferMs = 30_000;
-        int bufferForPlaybackMs = 2_500;
+        // Shorten initial startup. Keep the deeper rebuffer threshold and live-edge protection.
+        int bufferForPlaybackMs = 1_250;
         int bufferForPlaybackAfterRebufferMs = 5_000;
 
         // The samples from the keyframe before the position are kept: a resume goes back to it inside the buffer, rather than loading

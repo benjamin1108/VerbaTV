@@ -8,7 +8,6 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.View;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
@@ -36,6 +35,9 @@ import java.util.concurrent.Future;
 /** One instance per full-screen player view. All player calls and view state stay on the main thread. */
 public final class NativeCaptions implements AutoCloseable, MediaServiceManager.AccountChangeListener {
     private CaptionStyle style;
+    private final TextView banner;
+    private final Runnable dismissBanner = () -> hideBanner();
+    private boolean errorNotified;
     private final PlaybackView player;
     private final Runnable onStateChanged;
     private final Context app;
@@ -65,6 +67,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         this.onStateChanged = onStateChanged;
         app = root.getContext().getApplicationContext();
         translator = new CaptionTranslator(app);
+        banner = root.findViewById(R.id.verba_notice);
         overlay = root.findViewById(R.id.verba_captions);
         original = root.findViewById(R.id.leanback_subtitles);
         english = root.findViewById(R.id.verba_source);
@@ -74,7 +77,10 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     @Override public void onAccountChanged(Account account) {
         ui.post(() -> {
-            if (resumed && source != null) reload(false);
+            if (resumed && source != null) {
+                deactivate();
+                reload(false);
+            }
         });
     }
 
@@ -122,6 +128,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     public void stop() {
         resumed = false;
+        hideBanner();
+        translator.leaveReview();
         generation++;
         ui.removeCallbacks(tick);
         if (request != null) request.cancel(true);
@@ -131,6 +139,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     }
 
     private void resetVideoState() {
+        hideBanner();
+        errorNotified = false;
         generation++;
         ui.removeCallbacks(tick);
         if (request != null) request.cancel(true);
@@ -159,10 +169,12 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private void applyVisibilityState(boolean revealNativeWhenHidden) {
         ui.removeCallbacks(tick);
         if (active && sessionVisible) {
+            if (resumed) translator.resumeReview();
             original.setAlpha(0f);
             if (resumed) render();
         } else {
             overlay.setVisibility(View.GONE);
+            translator.leaveReview();
             original.setAlpha(!active || revealNativeWhenHidden ? 1f : 0f);
         }
         notifyStateChanged();
@@ -233,6 +245,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     bilingual = nextBilingual;
                     if (!translatorSig.equals(activeSignature)) {
                         activeSignature = translatorSig;
+                        errorNotified = false;
                         sessionVisible = true;
                         firstTranslation = false;
                         status = "";
@@ -256,8 +269,23 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     private void notice(int epoch, String message) {
         ui.post(() -> {
-            if (generation == epoch) Toast.makeText(app, message, Toast.LENGTH_SHORT).show();
+            if (generation != epoch || !resumed || banner == null || player.isSuggestionsShown()) return;
+            ui.removeCallbacks(dismissBanner);
+            banner.animate().cancel();
+            banner.setText(message);
+            banner.setAlpha(0f);
+            banner.setVisibility(View.VISIBLE);
+            banner.animate().alpha(1f).setDuration(150).start();
+            ui.postDelayed(dismissBanner, 2800);
         });
+    }
+
+    private void hideBanner() {
+        ui.removeCallbacks(dismissBanner);
+        if (banner != null) {
+            banner.animate().cancel();
+            banner.setVisibility(View.GONE);
+        }
     }
 
     private static JSONArray asTracks(List<MediaSubtitle> subtitles) throws JSONException {
@@ -311,9 +339,18 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     firstTranslation = true;
                 }
             }
+            if (!player.isSuggestionsShown() && translator.takeCompletion()) {
+                notice(generation, "精校字幕已完成，已自动切换");
+                Log.i("VerbaCaptions", "stage=review complete");
+            }
             if (!frame.status.equals(status)) {
                 status = frame.status;
-                if (!status.isEmpty()) notice(generation, status);
+                // Temporary timeouts, formatting errors and retries stay out of the viewing area.
+                String warning = translator.persistentNotice();
+                if (!errorNotified && !warning.isEmpty()) {
+                    errorNotified = true;
+                    notice(generation, warning);
+                }
             }
         } else {
             overlay.setVisibility(View.GONE);

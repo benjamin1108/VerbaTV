@@ -189,6 +189,7 @@ public final class TranslationSettings {
             synchronized (TranslationSettings.class) {
                 requireAccount(accountId);
                 DeviceVault.write(context, PREFIX + accountId, value);
+                CaptionRefiner.SHARED.reset();
             }
             this.selected = p;
             this.language = clean(language);
