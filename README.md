@@ -28,3 +28,14 @@ SHIELD 使用 `smarttubetv/build/outputs/apk/stfdroid/release/` 下的 arm64-v8a
 - `MediaServiceCore`、`SharedModules` 和 `exoplayer-amzn-2.10.6` 随源码提供，包含本项目对依赖的修改，无需拉取子模块。
 
 上游版本见 [VERBA.md](VERBA.md) 和 [SmartTube 原始说明](docs/upstream/README.md)。各组件保留原有许可证。仓库未收录上游的账号响应样本、发布流程及媒体测试素材。
+
+## 在 GitHub 发布 APK
+
+先在 `smarttubetv/build.gradle` 更新 `stfdroid` 的 `versionName` 和 `defaultConfig.versionCode`，把修改提交至 `main`。每个版本只发布一次，可选择以下任一入口。
+
+- 在 **Actions → Publish Verba TV APK → Run workflow** 选择 `main`。流程依据 APK 版本创建对应的 `vX.Y.Z` 标签和 Release。
+- 推送与版本号一致的 `vX.Y.Z` 标签，自动发布该提交。
+
+从 [Releases](https://github.com/benjamin1108/VerbaTV/releases) 下载签名后的安装包。SHIELD 用 `Verba-TV-arm64-v8a.apk`，其他设备可选 `Verba-TV-universal.apk`。构建任务中的中间产物没有正式签名，请使用 Release 附件。
+
+签名任务使用 `apk-release` 环境，仅读取 `VERBA_SIGNING_P12`（Base64 编码的 PKCS#12，别名 `verbatv`）和 `VERBA_SIGNING_PASSWORD`。发布前校验包名、版本号及签名证书指纹，两个 APK 随附 `SHA256SUMS.txt`。签名密钥和口令保存在 GitHub 环境 Secrets 中。
