@@ -29,9 +29,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f -print -quit)
+          fi
+          JAVA_HOME="$JAVA_HOME_21_X64" "$sdkmanager" --install 'platforms;android-34' 'build-tools;30.0.3'
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          sdkmanager --install 'platforms;android-34' 'build-tools;30.0.3'
           ./gradlew --no-daemon --max-workers=2 :smarttubetv:assembleStfdroidRelease
 
       - name: Select SHIELD and universal APKs
@@ -78,9 +82,6 @@ jobs:
         with:
           name: build-${{ github.run_id }}
           path: incoming
-
-      - name: Prepare Android signing tools
-        run: sdkmanager --install 'build-tools;35.0.0'
 
       - name: Sign with the SHIELD certificate
         shell: bash
