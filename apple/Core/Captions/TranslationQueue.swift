@@ -1,0 +1,209 @@
+import Foundation
+
+/// The main actor owns job transitions only. Network and journal I/O run off the UI actor.
+@MainActor final class TranslationJob {
+    let video: String
+    let kind: String
+    let profile: Profile
+    let cues: [Cue]
+    let review: Bool
+    var lines: [Phrase?]
+    var pending: IndexSet
+    var journal: Journal?
+    var batchSize: Int
+    var attempts = Set<Int>()
+    var position = 0
+    var entered = Date()
+    var expires = Date.distantFuture
+    var ready = Date.distantPast
+    var failures = 0
+    var separateBatches = 0
+    var cancelled = false
+    var rejected = false
+    var stopped = false
+    var fromDisk = false
+    var complete = false
+    var task: Task<Void, Never>?
+    var flight: Range<Int>?
+    var generation = 0
+
+    init(_ video: String, _ kind: String, _ profile: Profile, _ cues: [Cue], review: Bool) {
+        self.video = video
+        self.kind = kind
+        self.profile = profile
+        self.cues = cues
+        self.review = review
+        batchSize = review ? 8 : 16
+        lines = Array(repeating: nil, count: cues.count)
+        pending = IndexSet(cues.indices.filter { cues[$0].text.utf16.count <= 4000 })
+    }
+    func restore() async {
+        let (journal, cached) = await CaptionDisk.shared.open(video, kind, profile, cues, review: review)
+        guard !cancelled else { return }
+        self.journal = journal
+        lines = cached
+        for i in lines.indices where lines[i] != nil { pending.remove(i) }
+        fromDisk = !lines.contains(nil)
+        complete = fromDisk
+        if review { ready = entered.addingTimeInterval(2.2) }
+    }
+
+    func cancel() {
+        cancelled = true
+        cancelFlight()
+    }
+    func cancelFlight() {
+        generation += 1
+        task?.cancel()
+        task = nil
+        flight = nil
+    }
+    func enqueue(urgent: Bool = false) {
+        guard !cancelled, !stopped, !complete, task == nil, journal != nil, ready <= Date(),
+            !TranslationQueue.shared.throttled
+        else { return }
+        guard let first = pending.integerGreaterThanOrEqualTo(position) ?? (review ? pending.first : nil),
+            review || first < position + 4
+        else { return }
+        var count = 0
+        var chars = 0
+        let maxCount = urgent ? min(3, batchSize) : batchSize
+        while count < maxCount, pending.contains(first + count), review || first + count < position + 8 {
+            chars += cues[first + count].text.utf16.count
+            if chars > 6000 { break }
+            count += 1
+        }
+        guard count > 0 else { return }
+        flight = first..<(first + count)
+        let batch = TranslationBatch(cues: cues, first: first, count: count, review: review, allowMerges: separateBatches == 0)
+        let epoch = generation
+        task = Task {
+            defer {
+                if epoch == generation {
+                    task = nil
+                    flight = nil
+                }
+            }
+            do {
+                let translated = try await batch.translate(profile)
+                guard !cancelled, epoch == generation else { return }
+                if separateBatches > 0 { separateBatches -= 1 }
+                accept(first, translated)
+                failures = 0
+                batchSize = min(review ? 8 : 16, batchSize + 2)
+            } catch {
+                guard !cancelled, epoch == generation, !Task.isCancelled else { return }
+                failed(error, batch)
+            }
+        }
+    }
+
+    func accept(_ first: Int, _ result: [Phrase?]) {
+        if let journal { Task { await CaptionDisk.shared.append(journal, first: first, phrases: result) } }
+        for (offset, phrase) in result.enumerated() where phrase != nil && pending.contains(first + offset) {
+            lines[first + offset] = phrase
+            pending.remove(first + offset)
+        }
+        // A permanently skipped entry must not turn an incomplete proof into a completed one.
+        complete = pending.isEmpty && !lines.contains(nil)
+    }
+
+    func failed(_ error: Error, _ batch: TranslationBatch) {
+        var delay = Double(2 << min(failures, 5))
+        failures += 1
+        if let invalid = error as? InvalidReply {
+            if review && ["unsafe_merge", "invalid_span", "non_adjacent"].contains(where: invalid.reason.hasPrefix) {
+                separateBatches = 4
+            }
+            if let partial = invalid.partial { accept(batch.first, partial) }
+            if batch.count == 1, !attempts.insert(batch.first).inserted { pending.remove(batch.first) }
+            batchSize = review ? max(1, batch.count / 2) : failures == 1 ? min(2, max(1, batchSize / 2)) : 1
+            delay = review ? 0.6 : 0.45 * Double(1 << min(failures - 1, 4))
+        } else {
+            let http = error as? HTTPFailure
+            rejected = http?.status == 401 || http?.status == 403
+            if http?.permanent == true { stopped = true }
+            if http?.status == 429 {
+                delay = max(30, Double(http?.retry ?? 0))
+                TranslationQueue.shared.cooldown = Date().addingTimeInterval(delay)
+            }
+            if review || http == nil { batchSize = max(1, batchSize / 2) }
+        }
+        if failures >= (review ? 6 : 5) { stopped = true }
+        ready = Date().addingTimeInterval(delay)
+    }
+}
+
+@MainActor final class TranslationQueue {
+    static let shared = TranslationQueue()
+    private(set) var jobs = [TranslationJob]()
+    private var pump: Task<Void, Never>?
+    private weak var foreground: TranslationJob?
+    var cooldown = Date.distantPast
+    var throttled: Bool { cooldown > Date() }
+
+    func reset() {
+        jobs.forEach { $0.cancel() }
+        jobs.removeAll()
+        foreground = nil
+        cooldown = .distantPast
+        pump?.cancel()
+        pump = nil
+    }
+
+    func focus(_ job: TranslationJob) {
+        if let old = foreground { leave(old) }
+        jobs.removeAll { old in
+            let a = old.profile
+            let b = job.profile
+            let remove =
+                old.video == job.video || old.cancelled || old.expires <= Date() || a.owner != b.owner
+                || a.key != b.key || a.model != b.model || a.language != b.language || a.provider != b.provider
+            if remove { old.cancel() }
+            return remove
+        }
+        job.entered = Date()
+        foreground = job
+        jobs.insert(job, at: 0)
+        while jobs.count > 5 { jobs.removeLast().cancel() }
+        if pump == nil {
+            pump = Task {
+                while !Task.isCancelled {
+                    jobs.removeAll {
+                        guard $0.expires <= Date() || $0.cancelled else { return false }
+                        $0.cancel()
+                        return true
+                    }
+                    if jobs.isEmpty {
+                        pump = nil
+                        return
+                    }
+                    if let job = jobs.first(where: {
+                        !$0.complete && !$0.stopped && $0.ready <= Date() && !$0.pending.isEmpty
+                    }) {
+                        if job.journal == nil {
+                            await job.restore()
+                            continue
+                        }
+                        job.enqueue()
+                        if let task = job.task {
+                            await task.value
+                            continue
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(160))
+                }
+            }
+        }
+    }
+
+    func leave(_ job: TranslationJob, at time: Date = Date()) {
+        guard job === foreground else { return }
+        foreground = nil
+        job.expires = time.addingTimeInterval(600)
+        if time.timeIntervalSince(job.entered) < 15 || job.complete {
+            jobs.removeAll { $0 === job }
+            job.cancel()
+        }
+    }
+}

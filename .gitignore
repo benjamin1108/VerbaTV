@@ -92,3 +92,14 @@ keystore.properties
 *.p12
 *.pem
 *.key
+
+# Apple builds and local signing
+*.xcuserstate
+xcuserdata/
+DerivedData/
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.xcresult/
+**/.build/
+**/Local.xcconfig

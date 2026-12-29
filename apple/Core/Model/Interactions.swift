@@ -1,0 +1,58 @@
+import Foundation
+
+extension VerbaModel {
+    func readInteractions(_ clip: Clip) async {
+        let account = profile.owner
+        guard account != "guest" else { return }
+        let channel = clip.channelID
+        if !channel.isEmpty, !pendingInteractions.contains("channel:" + channel) {
+            let result = try? await GoogleAuth.shared.subscribed(channel, owner: account)
+            guard !Task.isCancelled, account == profile.owner else { return }
+            if let result, !pendingInteractions.contains("channel:" + channel) { subscriptions[channel] = result }
+        }
+        if !clip.id.contains(":"), !pendingInteractions.contains(clip.id) {
+            let result = try? await GoogleAuth.shared.rating(clip.id, owner: account)
+            guard !Task.isCancelled, account == profile.owner else { return }
+            if let result, !pendingInteractions.contains(clip.id) { ratings[clip.id] = result }
+        }
+    }
+
+    private func confirm(_ message: String) {
+        noticeTask?.cancel()
+        notice = message
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
+
+    func rate(_ clip: Clip, like: Bool?) async {
+        let account = profile.owner
+        guard account != "guest", !clip.id.contains(":"), pendingInteractions.insert(clip.id).inserted else { return }
+        defer { if account == profile.owner { pendingInteractions.remove(clip.id) } }
+        do {
+            try await GoogleAuth.shared.rate(clip.id, like, owner: account)
+            guard account == profile.owner else { return }
+            ratings[clip.id] = like.map { $0 ? "like" : "dislike" } ?? "none"
+            confirm(like.map { $0 ? "已喜欢" : "已标记为不喜欢" } ?? "已清除评价")
+        } catch {
+            if account == profile.owner { self.error = error.localizedDescription }
+        }
+    }
+
+    func subscribe(_ clip: Clip, enable: Bool) async {
+        let account = profile.owner
+        let key = "channel:" + clip.channelID
+        guard account != "guest", !clip.channelID.isEmpty, pendingInteractions.insert(key).inserted else { return }
+        defer { if account == profile.owner { pendingInteractions.remove(key) } }
+        do {
+            try await GoogleAuth.shared.subscribe(clip.channelID, enable, owner: account)
+            guard account == profile.owner else { return }
+            subscriptions[clip.channelID] = enable
+            confirm(enable ? "已订阅频道" : "已取消订阅")
+            await reloadSubscriptionsIfVisible()
+        } catch {
+            if account == profile.owner { self.error = error.localizedDescription }
+        }
+    }
+}

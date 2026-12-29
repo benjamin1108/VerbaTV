@@ -1,0 +1,97 @@
+name: Publish Verba TV for iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this platform after real-device login and playback acceptance'
+        required: true
+        type: boolean
+        default: false
+  push:
+    tags: ['ios-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verba-ios-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ios-v')
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+      build: ${{ steps.package.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify shared algorithms and file sizes
+        run: bash apple/Scripts/check.sh
+      - name: Build only iOS and verify unsigned device package
+        id: package
+        env:
+          VERBA_IOS_CLIENT_PREFIX: ${{ vars.VERBA_IOS_CLIENT_PREFIX }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" || "${{ inputs.publish }}" == "true" ]]; then
+            test -n "$VERBA_IOS_CLIENT_PREFIX" || { echo "::error::iOS sign-in has not been configured."; exit 1; }
+          fi
+          bash apple/Scripts/package.sh ios "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-${{ github.run_id }}
+          path: ${{ runner.temp }}/dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' || inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-${{ github.run_id }}
+          path: dist
+      - name: Publish only the iOS preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          BUILD: ${{ needs.build.outputs.build }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^ios-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$TAG"
+            flags=(--verify-tag)
+          else
+            refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG")
+            if jq -e --arg ref "refs/tags/$TAG" 'any(.[]; .ref == $ref)' <<< "$refs" >/dev/null; then
+              echo "::error::Tag $TAG already exists. Increase the iOS target version."
+              exit 1
+            fi
+            flags=(--target "$GITHUB_SHA")
+          fi
+          cat > "$RUNNER_TEMP/release.md" <<EOF
+          iOS 17+ 公开测试版，build $BUILD。仅包含 iOS 的设备包和 SHA-256 校验和。
+
+          IPA 未签名，不能直接安装。使用自己的签名，或用 Xcode 打开 apple/Verba.xcodeproj，选择 VerbaMobile 和自己的 Team 构建。个人证书和设备描述文件不随公开版分发。
+
+          此版本还未覆盖 Android TV 的全部功能。部分长视频会要求额外播放验证，可尝试内嵌官方播放器或在 YouTube 中打开。真实云端翻译和直播需另行验证。
+
+          [功能与验收记录](https://github.com/$GH_REPO/blob/$GITHUB_SHA/apple/README.md) · 构建提交 $GITHUB_SHA
+          EOF
+          gh release create "$TAG" "${flags[@]}" --prerelease --latest=false \
+            --title "Verba TV · iOS ${TAG#ios-v}" --notes-file "$RUNNER_TEMP/release.md" \
+            dist/Verba-TV-iOS-*-unsigned.ipa dist/SHA256SUMS.txt

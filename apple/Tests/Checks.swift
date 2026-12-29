@@ -1,0 +1,195 @@
+import Foundation
+
+@main
+struct Checks {
+    static func require(_ condition: Bool, _ description: String) {
+        guard condition else { fatalError("Failed: \(description)") }
+    }
+    static func parsing() throws {
+        let json =
+            #"{"events":[{"tStartMs":100,"dDurationMs":5200,"segs":[{"utf8":"It works."},{"utf8":" How?","tOffsetMs":2910}]}]}"#
+        let cues = try CaptionParser.parse(json, asr: true)
+        require(cues == [Cue(100, 3010, "It works."), Cue(3010, 5300, "How?")], "JSON3 timed words")
+        let xml =
+            #"<tt><body><p begin="00:00:02.100" end="4.2s">One<br/>two</p><p begin="5000ms" dur="500ms">Three</p></body></tt>"#
+        require(
+            try CaptionParser.parse(xml, asr: false) == [Cue(2100, 4200, "One\ntwo"), Cue(5000, 5500, "Three")],
+            "TTML")
+        let legacy = #"<transcript><text start="9" dur="1.25">A &amp;amp; B</text></transcript>"#
+        require(try CaptionParser.parse(legacy, asr: false) == [Cue(9000, 10250, "A & B")], "legacy XML")
+        let srv = #"<timedtext><body><p t="120" d="300"><s>word</s></p></body></timedtext>"#
+        require(try CaptionParser.parse(srv, asr: true) == [Cue(120, 420, "word")], "srv3")
+        let vtt = "WEBVTT\n\n00:00.000 --> 00:05.000\nI am here.<00:02.120><c> Are</c> you?\n"
+        require(
+            try CaptionParser.parse(vtt, asr: true) == [Cue(0, 2120, "I am here."), Cue(2120, 5000, "Are you?")],
+            "VTT words")
+        require((try? CaptionParser.parse("<!DOCTYPE tt><tt/>", asr: false)) == nil, "reject DTD")
+        let prefix = "https://www.youtube.com/api/timedtext?"
+        func source(_ address: String) -> CaptionSource? { CaptionSource(["baseUrl": address, "vssId": "a.en-US"]) }
+        require(source(prefix + "sig=x%2By")?.url.absoluteString == prefix + "sig=x%2By&fmt=json3", "preserve source")
+        require(source(prefix + "fmt=srv3")?.asr == true, "vss")
+        for url in [
+            prefix + "lang=zh", prefix + "%74lang=zh", "https://notyoutube.com/api/timedtext",
+            "https://a@youtube.com/api/timedtext", prefix + "#x",
+        ] {
+            require(source(url) == nil, "reject invalid source")
+        }
+        print("PASS 5 timed formats, word clocks and track selection")
+    }
+
+    static func speech() {
+        let input = [
+            Cue(100, 1000, "When Dr. Lee"), Cue(1000, 2200, "arrived,\nI was"), Cue(2200, 3000, "already there."),
+            Cue(3000, 5800, "What happened? We left."), Cue(6900, 7600, "[Music]"), Cue(8000, 9500, "a moment"),
+            Cue(11100, 12600, "later"),
+        ]
+        let phrases = Speech.group(input)
+        require(
+            phrases.count == 6 && phrases[0] == Cue(100, 3000, "When Dr. Lee arrived, I was already there."),
+            "titles and pause")
+        require(phrases[1].end == phrases[2].start && phrases[1].text == "What happened?", "split")
+        let rolling = Speech.group([
+            Cue(0, 1200, "We will"), Cue(1200, 2100, "We will\nfinish"), Cue(2100, 2700, "it ."),
+        ])
+        require(rolling == [Cue(0, 2700, "We will finish it.")], "rolling")
+        require(Speech.prepare(input, asr: false).first == input.first, "manual timing")
+        let text =
+            "When the audience arrived at the lighthouse the sky had cleared, but the boat was still too far from shore to be seen."
+        let long = Speech.group([Cue(0, 8900, text)])
+        require(long.allSatisfy { $0.text.utf16.count <= 78 && $0.end - $0.start <= 6200 }, "limits")
+        require(long.map(\.text).joined(separator: " ") == text, "no truncation")
+        require(Speech.display("[Music] Hi! [Applause]") == "Hi!" && Speech.display("（掌声）你好。") == "你好", "filter")
+        require(Speech.display("U.S.") == "U.S." && Speech.display("(for real)...") == "(for real)...", "preserve")
+        require("繁體電視".simplified("zh-CN") == "繁体电视" && "繁體の".simplified("zh-CN") == "繁體の", "display localization")
+        print("PASS ASR grouping, manual timing, long sentence preservation and display")
+    }
+
+    static func batch() throws {
+        let cues = [Cue(0, 500, "First"), Cue(550, 900, "second."), Cue(2000, 3500, "Enough?")]
+        let review = TranslationBatch(cues: cues, first: 0, count: 3, review: true)
+        let fast = TranslationBatch(cues: cues, first: 0, count: 3, review: false)
+        require(review.limits == [1, 1, 2], "merge limits")
+        func reply(_ rows: [JSON]) throws -> JSON {
+            let text = try (["cues": rows] as JSON).data().string
+            return ["choices": [["message": ["content": text]]]]
+        }
+        let joined: JSON = ["ids": [0, 1], "text": "整句"]
+        let tail: JSON = ["id": 2, "text": "够了吗？"]
+        let complete = try review.decode(reply([joined, tail]))
+        require(complete.map { $0?.width } == [2, 0, 1], "joined timeline")
+        require((try? fast.decode(reply([joined, tail]))) == nil, "no preview join")
+        let time = Timeline(cues)
+        require(time.frame(530, lines: complete, joined: true) == ("First second.", "整句"), "proof gap")
+        require(time.frame(530, lines: nil, joined: false) == ("", ""), "preview gap")
+        require(time.frame(900, lines: complete, joined: true) == ("", ""), "exclusive end")
+        require(Timeline([Cue(0, 5000, "long"), Cue(100, 300, "other")]).lookup(310).visible == 0, "overlap clock")
+        do {
+            _ = try review.decode(reply([joined, ["id": 1, "text": "竞争项"], tail]))
+            fatalError("overlapping rows accepted")
+        } catch let invalid as InvalidReply {
+            require(invalid.partial == [nil, nil, Phrase(text: "够了吗？")], "partial retention")
+        }
+        require((try? review.decode(reply([["id": true, "text": "not ID"], tail]))) == nil, "strict number")
+        let gem: JSON = [
+            "candidates": [
+                [
+                    "content": [
+                        "parts": [
+                            ["text": "discard", "thought": true] as JSON,
+                            ["text": #"{"cues":[{"id":0,"text":"甲"},{"id":1,"text":"乙"},{"id":2,"text":"丙"}]}"#],
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        require(try fast.decode(gem).compactMap { $0?.text } == ["甲", "乙", "丙"], "gemini")
+        print("PASS ambiguous batches, bounds, partial repair and bilingual intervals")
+    }
+
+    @MainActor static func jobs() async throws {
+        var p = Profile(owner: UUID().uuidString)
+        p.key = "test-only"
+        p.model = "fixture"
+        p.provider = .gemini
+        require(p.key.isEmpty && p.model.isEmpty, "provider isolation")
+        p.model = "gemini-test"
+        let names = try await ModelDirectory.list(p) { page, token in
+            if page == 1 {
+                return [
+                    "models": [
+                        ["name": "models/gemini-audio", "supportedGenerationMethods": ["generateContent"]] as JSON,
+                        ["name": "models/gemini-text", "supportedGenerationMethods": ["generateContent"]] as JSON,
+                    ], "nextPageToken": "next",
+                ]
+            }
+            require(page == 2 && token == "next", "pagination")
+            return [
+                "models": [["name": "models/gemini-test", "supportedGenerationMethods": ["generateContent"]] as JSON]
+            ]
+        }
+        require(names == ["gemini-test", "gemini-text"], "modalities and selection")
+        p.provider = .beijing
+        require(p.model == "fixture", "slot restoration")
+        let video = UUID().uuidString
+        let cues = [Cue(20, 500, "One"), Cue(510, 1000, "two")]
+        let disk = CaptionDisk.shared
+        let (log, _) = await disk.open(video, "en", p, cues, review: true)
+        defer { try? FileManager.default.removeItem(at: log.url) }
+        let lines = [Phrase(text: "一起", width: 2), Phrase(text: "一起", width: 0)]
+        await disk.append(log, first: 0, phrases: lines)
+        require(await disk.open(video, "en", p, cues, review: true).1 == lines, "cache replay")
+        require(
+            await disk.open(video, "en", p, [cues[0], Cue(510, 1000, "changed")], review: true).1 == [nil, nil],
+            "changed source")
+        require(await disk.open(video, "en", p, cues, review: false).1 == [nil, nil], "proof isolation")
+        let queue = TranslationQueue.shared
+        for i in 0...5 {
+            let job = TranslationJob("\(i)", "manual", p, cues, review: true)
+            queue.focus(job)
+            queue.leave(job, at: job.entered.addingTimeInterval(16))
+        }
+        require(queue.jobs.count == 5 && queue.jobs.first?.video == "5", "five most recent jobs")
+        let j = TranslationJob("short", "manual", p, cues, review: true)
+        queue.focus(j)
+        queue.leave(j, at: j.entered.addingTimeInterval(14))
+        require(j.cancelled, "discard short view")
+        let fast = TranslationJob(video, "manual", p, cues, review: false)
+        let batch = TranslationBatch(cues: cues, first: 0, count: 2, review: false)
+        fast.failed(InvalidReply("missing_1", [Phrase(text: "一"), nil]), batch)
+        require(fast.lines[0]?.text == "一" && fast.pending == IndexSet(integer: 1) && fast.batchSize == 2, "repair")
+        fast.failed(HTTPFailure(status: 429, retry: 60), batch)
+        require(queue.cooldown.timeIntervalSinceNow > 58, "429 cooldown")
+        fast.failed(HTTPFailure(status: 403), batch)
+        require(fast.rejected && fast.stopped, "permanent error")
+        queue.reset()
+        print("PASS profile isolation, provider pagination, journal, queue retention, throttling and rejection")
+    }
+
+    static func wire() throws {
+        let f = try Fields(field(1, 500) + field(12, "abc"))
+        require(f.number[1] == 500 && f.data[12]?.string == "abc", "protobuf")
+        require((try? StreamResponse(Data([21, 129]))) == nil, "short UMP")
+        do {
+            _ = try StreamResponse(Data([58, 2, 8, 3]))
+            fatalError("required verification not surfaced")
+        } catch StreamFault.refused {}
+        let node: JSON = ["videoRenderer": ["videoId": "12345678901", "title": ["simpleText": "Example"]] as JSON]
+        let feed = FeedParser.parse(["contents": [node, node]], title: "Results")
+        require(feed.items.map(\.title) == ["Example"], "deduplicate")
+        print("PASS stream framing, explicit server refusal, renderer deduplication")
+    }
+
+    static func main() async throws {
+        try parsing()
+        try compareWithAndroid()
+        speech()
+        try batch()
+        try await jobs()
+        try wire()
+        filters()
+        modelGuide()
+        try authorization()
+        try pairing()
+        try reading()
+    }
+}

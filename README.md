@@ -2,6 +2,16 @@
 
 面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.5**，仍有待修复的问题。
 
+Apple TV、iPhone 和 iPad 移植正在验证中。详见 [Apple 安装、功能对照与已知限制](apple/README.md)。Android 与两个 Apple 平台各自独立构建和发版。
+
+| 平台 | Actions | 发版标签 |
+|---|---|---|
+| Android TV / SHIELD | [发布 APK](https://github.com/benjamin1108/VerbaTV/actions/workflows/release-apk.yml) | `vX.Y.Z` |
+| Apple TV | [发布 tvOS](https://github.com/benjamin1108/VerbaTV/actions/workflows/release-tvos.yml) | `tvos-vX.Y.Z` |
+| iPhone / iPad | [发布 iOS](https://github.com/benjamin1108/VerbaTV/actions/workflows/release-ios.yml) | `ios-vX.Y.Z` |
+
+## Android TV 功能
+
 - 支持遥控器浏览、搜索、扫码登录和原生播放。
 - 在「AI 双语字幕」中配置阿里云百炼或 Gemini，手机在同一局域网扫码输入密钥，或使用遥控器。电视实时获取可用模型，支持搜索、按系列筛选和字幕建议。密钥按本机 YouTube 账号加密保存。
 - 默认上方为橙黄色简体中文，下方为小号白色英文。可分别调整字号和颜色，设置字幕位置和背景透明度。播放键可全屏预览。

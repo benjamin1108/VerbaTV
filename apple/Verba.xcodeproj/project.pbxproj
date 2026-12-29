@@ -1,0 +1,522 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		01F7A4D7F8CAB95E8751FC581C60E20E /* jakarta_medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */; };
+		3EB4C1989A20AABE9429D6955F019CB5 /* noto_sc_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */; };
+		48DD70880098FEFF44EF3B7C9CC0444C /* OFL-PlusJakartaSans.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */; };
+		73F38606412DE96601E38D5C6D1D3DA0 /* verba_preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 847A3C43BAD8A04B61817254A9BECD9E /* verba_preview.png */; };
+		8F3C27C72453575038E92B9CA05BD524 /* OFL-NotoSansSC.txt in Resources */ = {isa = PBXBuildFile; fileRef = AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */; };
+		9873B9C87BBC425895C593340036930C /* OFL-PlusJakartaSans.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */; };
+		E46732A7C91A9CBCC55A4E9A27653E80 /* jakarta_medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */; };
+		EFCB15FD987696B26C21989048214566 /* verba_preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 847A3C43BAD8A04B61817254A9BECD9E /* verba_preview.png */; };
+		F4C84A5E8771A18524839FF5CEE02441 /* OFL-NotoSansSC.txt in Resources */ = {isa = PBXBuildFile; fileRef = AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */; };
+		FBC1F597536CE095CFDEFFB35A3D064B /* noto_sc_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */ = {isa = PBXFileReference; includeInIndex = 1; name = jakarta_medium.ttf; path = ../smarttubetv/src/main/res/font/jakarta_medium.ttf; sourceTree = "<group>"; };
+		562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VerbaMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = "OFL-PlusJakartaSans.txt"; path = "../smarttubetv/src/main/assets/font-licenses/OFL-PlusJakartaSans.txt"; sourceTree = "<group>"; };
+		6D83E753C3CC5BD4742F209C8B678F78 /* TV-Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "TV-Info.plist"; sourceTree = "<group>"; };
+		847A3C43BAD8A04B61817254A9BECD9E /* verba_preview.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; name = verba_preview.png; path = "../smarttubetv/src/main/res/drawable-nodpi/verba_preview.png"; sourceTree = "<group>"; };
+		95C5F908EE87B3391FD0BDBB973DD338 /* VerbaTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VerbaTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */ = {isa = PBXFileReference; includeInIndex = 1; name = noto_sc_semibold.ttf; path = ../smarttubetv/src/main/res/font/noto_sc_semibold.ttf; sourceTree = "<group>"; };
+		AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = "OFL-NotoSansSC.txt"; path = "../smarttubetv/src/main/assets/font-licenses/OFL-NotoSansSC.txt"; sourceTree = "<group>"; };
+		B4361FB8BD23ED266CDA11AD5E84F2E2 /* Mobile-Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "Mobile-Info.plist"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		7196BC08EE01AC0C1DF58A1583C23FB7 /* Mobile */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = Mobile;
+			sourceTree = "<group>";
+		};
+		A3BF208EBE93BC1B7896047595A285CF /* TV */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = TV;
+			sourceTree = "<group>";
+		};
+		BBA0F163E1FAF7DBC8DEB3F2D6E2B4E6 /* Core */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		D0FD20F9EC4ED591A0CA84DCBB72D8B7 /* UI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2C4CE5C9CAD2B7BC3821D1F066E63618 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F47D2997033EBD0172A91CDDC6DBBD1A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		159565F97409704852A63F4167F626DD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				95C5F908EE87B3391FD0BDBB973DD338 /* VerbaTV.app */,
+				562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		3A7DC02BC71943AFB5315B38665D0A31 /* Android resources */ = {
+			isa = PBXGroup;
+			children = (
+				AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */,
+				6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */,
+				847A3C43BAD8A04B61817254A9BECD9E /* verba_preview.png */,
+				1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */,
+				A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */,
+			);
+			name = "Android resources";
+			sourceTree = "<group>";
+		};
+		7003B5516C26A2235A6DA77635CD4656 = {
+			isa = PBXGroup;
+			children = (
+				159565F97409704852A63F4167F626DD /* Products */,
+				9FEC6FBB1E0D872B441678D87100122A /* Frameworks */,
+				BBA0F163E1FAF7DBC8DEB3F2D6E2B4E6 /* Core */,
+				D0FD20F9EC4ED591A0CA84DCBB72D8B7 /* UI */,
+				A3BF208EBE93BC1B7896047595A285CF /* TV */,
+				7196BC08EE01AC0C1DF58A1583C23FB7 /* Mobile */,
+				3A7DC02BC71943AFB5315B38665D0A31 /* Android resources */,
+				6D83E753C3CC5BD4742F209C8B678F78 /* TV-Info.plist */,
+				B4361FB8BD23ED266CDA11AD5E84F2E2 /* Mobile-Info.plist */,
+			);
+			sourceTree = "<group>";
+		};
+		810647E6C5DEB0082BB618636FC23C8E /* tvOS */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = tvOS;
+			sourceTree = "<group>";
+		};
+		9FEC6FBB1E0D872B441678D87100122A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				810647E6C5DEB0082BB618636FC23C8E /* tvOS */,
+				CA2162F84A425197FC2C413053550308 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		CA2162F84A425197FC2C413053550308 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6836B08E040BE9AE614387E7380892BB /* VerbaMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A9EEBA82929B5E6B82FDE12D73CD499B /* Build configuration list for PBXNativeTarget "VerbaMobile" */;
+			buildPhases = (
+				5CE51E9A4E7D5CEABE37A043A6BD0DE6 /* Sources */,
+				2C4CE5C9CAD2B7BC3821D1F066E63618 /* Frameworks */,
+				228FA7B966A90B3727D47AB2F1ADF65E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				BBA0F163E1FAF7DBC8DEB3F2D6E2B4E6 /* Core */,
+				D0FD20F9EC4ED591A0CA84DCBB72D8B7 /* UI */,
+				7196BC08EE01AC0C1DF58A1583C23FB7 /* Mobile */,
+			);
+			name = VerbaMobile;
+			productName = VerbaMobile;
+			productReference = 562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F566E5236CF99D4359BC8D0AB8D1DD48 /* VerbaTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 157A289C50264A3E237F5221633CA7D1 /* Build configuration list for PBXNativeTarget "VerbaTV" */;
+			buildPhases = (
+				3642C67584A10337E15F3402BEE49A0A /* Sources */,
+				F47D2997033EBD0172A91CDDC6DBBD1A /* Frameworks */,
+				CA1D5C48057C7227751B539264B0F9A4 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				BBA0F163E1FAF7DBC8DEB3F2D6E2B4E6 /* Core */,
+				D0FD20F9EC4ED591A0CA84DCBB72D8B7 /* UI */,
+				A3BF208EBE93BC1B7896047595A285CF /* TV */,
+			);
+			name = VerbaTV;
+			productName = VerbaTV;
+			productReference = 95C5F908EE87B3391FD0BDBB973DD338 /* VerbaTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5F4B63911CF91CFF2022A46359FEF33D /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 5E1689CB61FD3169D807DFA3DD5184CB /* Build configuration list for PBXProject "Verba" */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 7003B5516C26A2235A6DA77635CD4656;
+			minimizedProjectReferenceProxies = 0;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 159565F97409704852A63F4167F626DD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F566E5236CF99D4359BC8D0AB8D1DD48 /* VerbaTV */,
+				6836B08E040BE9AE614387E7380892BB /* VerbaMobile */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		228FA7B966A90B3727D47AB2F1ADF65E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F4C84A5E8771A18524839FF5CEE02441 /* OFL-NotoSansSC.txt in Resources */,
+				9873B9C87BBC425895C593340036930C /* OFL-PlusJakartaSans.txt in Resources */,
+				EFCB15FD987696B26C21989048214566 /* verba_preview.png in Resources */,
+				E46732A7C91A9CBCC55A4E9A27653E80 /* jakarta_medium.ttf in Resources */,
+				3EB4C1989A20AABE9429D6955F019CB5 /* noto_sc_semibold.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA1D5C48057C7227751B539264B0F9A4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8F3C27C72453575038E92B9CA05BD524 /* OFL-NotoSansSC.txt in Resources */,
+				48DD70880098FEFF44EF3B7C9CC0444C /* OFL-PlusJakartaSans.txt in Resources */,
+				73F38606412DE96601E38D5C6D1D3DA0 /* verba_preview.png in Resources */,
+				01F7A4D7F8CAB95E8751FC581C60E20E /* jakarta_medium.ttf in Resources */,
+				FBC1F597536CE095CFDEFFB35A3D064B /* noto_sc_semibold.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3642C67584A10337E15F3402BEE49A0A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5CE51E9A4E7D5CEABE37A043A6BD0DE6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		088644C024E0797304A968505BAD900F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = TVBrand;
+				CODE_SIGN_STYLE = Automatic;
+				COMPRESS_PNG_FILES = NO;
+				STRIP_PNG_TEXT = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				INFOPLIST_FILE = "TV-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.luma.verba.appletv;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+		1B914435EA3D824A1B44E3D4B90EE95E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = TVBrand;
+				CODE_SIGN_STYLE = Automatic;
+				COMPRESS_PNG_FILES = NO;
+				STRIP_PNG_TEXT = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				INFOPLIST_FILE = "TV-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.luma.verba.appletv;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SUPPORTED_PLATFORMS = "appletvos appletvsimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		39D73C994849CFDE2B2F062AAD75271F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				COMPRESS_PNG_FILES = NO;
+				STRIP_PNG_TEXT = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				INFOPLIST_FILE = "Mobile-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.luma.verba.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		6318525AEA7403B8B1522C56F7A2A9BF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_STYLE = Automatic;
+				COMPRESS_PNG_FILES = NO;
+				STRIP_PNG_TEXT = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				INFOPLIST_FILE = "Mobile-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.luma.verba.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		9A644EE72D1B37B1F0586D135F917D67 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		9AE64277A540D1CAD2A17E3D0DD45732 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		157A289C50264A3E237F5221633CA7D1 /* Build configuration list for PBXNativeTarget "VerbaTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1B914435EA3D824A1B44E3D4B90EE95E /* Release */,
+				088644C024E0797304A968505BAD900F /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5E1689CB61FD3169D807DFA3DD5184CB /* Build configuration list for PBXProject "Verba" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9A644EE72D1B37B1F0586D135F917D67 /* Debug */,
+				9AE64277A540D1CAD2A17E3D0DD45732 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A9EEBA82929B5E6B82FDE12D73CD499B /* Build configuration list for PBXNativeTarget "VerbaMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				39D73C994849CFDE2B2F062AAD75271F /* Release */,
+				6318525AEA7403B8B1522C56F7A2A9BF /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 5F4B63911CF91CFF2022A46359FEF33D /* Project object */;
+}
