@@ -50,7 +50,8 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
 
     public void start(boolean forceCheck) {
         if ("dev.luma.verba.smarttv".equals(getContext().getPackageName())) {
-            if (forceCheck) MessageHelpers.showMessage(getContext(), "Verba TV · 请使用本地安装包更新");
+            // Automatic checks run on the browse screen only, never over playback.
+            if (forceCheck) dev.luma.verba.updates.VerbaUpdates.show(getContext());
             return;
         }
         mIsForceCheck = forceCheck;

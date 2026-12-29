@@ -135,6 +135,20 @@ public final class CaptionTranslatorChecks {
             waitFor(t, 0, frame -> frame.translatedCount == 48);
             require(requests.get() == finished, "Resume from cache without calling the provider");
 
+            // A shifted track with an inserted cue should resume entirely locally on the old portion.
+            List<CaptionCue> revised = new ArrayList<>();
+            revised.add(new CaptionCue(0, 180, "New introduction"));
+            for (CaptionCue c : many) revised.add(new CaptionCue(c.startMs + 200, c.endMs + 220, c.text));
+            t.setTrack("video", "en", revised, settings);
+            waitFor(t, 80400, f -> f.translation.equals("译 Line 40"));
+            require(t.update(400).translation.equals("译 Line 0"), "Backward seek uses the translated cue");
+            for (int i = 0; i < 15; i++) t.update(410 + i);
+            Thread.sleep(60);
+            require(requests.get() == finished, "No unrelated prefetch on a cached replay");
+            waitFor(t, 50, f -> f.translation.equals("译 New introduction"));
+            require(requests.get() == finished + 1, "Fetch only the missing introduction");
+            finished = requests.get();
+
             status = 429;
             t.setTrack("different-video", "en", many, settings);
             waitFor(t, 0, frame -> frame.status.contains("自动重试"));

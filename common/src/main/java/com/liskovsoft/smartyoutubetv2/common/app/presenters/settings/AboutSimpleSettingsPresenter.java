@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.common.app.presenters.settings;
 
 import android.content.Context;
+import dev.luma.verba.updates.VerbaUpdates;
 import com.liskovsoft.appupdatechecker2.AppUpdateChecker;
 import com.liskovsoft.sharedutils.helpers.AppInfoHelpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
@@ -29,9 +30,10 @@ public class AboutSimpleSettingsPresenter extends BasePresenter<Void> {
     public void show() {
         if ("dev.luma.verba.smarttv".equals(getContext().getPackageName())) {
             AppDialogPresenter about = AppDialogPresenter.instance(getContext());
-            about.appendSingleButton(UiOptionItem.from(
-                    "版本 " + AppInfoHelpers.getAppVersionName(getContext()),
-                    option -> MessageHelpers.showMessage(getContext(), "请使用本地安装包更新")));
+            about.appendSingleButton(UiOptionItem.from("检查更新  ·  当前版本 " + AppInfoHelpers.getAppVersionName(getContext()),
+                    option -> VerbaUpdates.show(getContext())));
+            about.appendSingleSwitch(UiOptionItem.from("自动检查更新", option ->
+                    VerbaUpdates.enable(getContext(), option.isSelected()), VerbaUpdates.enabled(getContext())));
             about.appendSingleButton(UiOptionItem.from("基于 SmartTube 33.07 · MIT License",
                     option -> MessageHelpers.showLongMessage(getContext(), "SmartTube © 2020–present yuliskov")));
             about.showDialog("Verba TV");

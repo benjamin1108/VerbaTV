@@ -1,10 +1,12 @@
 # Verba TV
 
-面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.1 开发快照**，仍有待修复的问题。
+面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.2**，仍有待修复的问题。
 
 - 支持遥控器浏览、搜索、扫码登录和原生播放。
 - 在「AI 双语字幕」中配置阿里云百炼或 Gemini，实时获取模型列表。密钥在电视本地按当前 YouTube 账号加密保存。
 - 默认上方为橙黄色简体中文，下方为小号白色英文。可分别调整字号和颜色，设置字幕位置和背景透明度。播放键可全屏预览。
+- 自动生成的英文字幕按停顿和标点整理，回退时优先读取本地译文。
+- 进入首页后自动检查新版本，也可在「设置 → 关于」手动检查。
 
 详见[电视操作、隐私及构建说明](VERBA.md)。启用翻译后，英文字幕会发送至所选服务商，可能产生费用。
 
@@ -38,4 +40,4 @@ SHIELD 使用 `smarttubetv/build/outputs/apk/stfdroid/release/` 下的 arm64-v8a
 
 从 [Releases](https://github.com/benjamin1108/VerbaTV/releases) 下载签名后的安装包。SHIELD 用 `Verba-TV-arm64-v8a.apk`，其他设备可选 `Verba-TV-universal.apk`。构建任务中的中间产物没有正式签名，请使用 Release 附件。
 
-签名任务使用 `apk-release` 环境，仅读取 `VERBA_SIGNING_P12`（Base64 编码的 PKCS#12，别名 `verbatv`）和 `VERBA_SIGNING_PASSWORD`。发布前校验包名、版本号及签名证书指纹，两个 APK 随附 `SHA256SUMS.txt`。签名密钥和口令保存在 GitHub 环境 Secrets 中。
+签名任务使用 `apk-release` 环境，仅读取 `VERBA_SIGNING_P12`（Base64 编码的 PKCS#12，别名 `verbatv`）和 `VERBA_SIGNING_PASSWORD`。发布前校验包名、版本号及签名证书指纹，两个 APK 随附 `SHA256SUMS.txt` 和供电视读取的 [update.json](https://github.com/benjamin1108/VerbaTV/releases/latest/download/update.json)。签名密钥和口令保存在 GitHub 环境 Secrets 中。

@@ -204,7 +204,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             try {
                 EnglishCaptions.Result track = existingTrack != null
                         ? existingTrack
-                        : EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch);
+                        : SpeechCues.prepare(EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch));
                 if (Thread.currentThread().isInterrupted()) return;
                 if (track.cues.isEmpty()) {
                     if (!track.error.isEmpty()) notice(epoch, track.error);
@@ -226,6 +226,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     cachedTrack = track;
                     style = loadedStyle;
                     style.apply(overlay, english, translated, 1f);
+                    english.setTag(null);
+                    translated.setTag(null);
                     boolean nextBilingual = TranslationSettings.BILINGUAL.equals(settings.mode);
                     boolean modeChanged = bilingual != nextBilingual;
                     bilingual = nextBilingual;
@@ -319,15 +321,16 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         ui.postDelayed(tick, 100);
     }
 
-    private static void setText(TextView view, String value) {
-        // Uploaders often hard-wrap lines for a narrow viewport. Let Android reflow each cue
-        // once at the viewer's chosen text size, without changing the translation input.
-        if (view.getTag() != value) {
-            view.setTag(value);
-            String line = value.indexOf('\n') < 0 ? value : value.replaceAll("[ \t]*[\r\n]+[ \t]*", " ");
-            if (!TextUtils.equals(view.getText(), line)) view.setText(line);
-            view.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    private void setText(TextView view, String value) {
+        if (view.getTag() == value) return;
+        view.setTag(value);
+        String line = value.isEmpty() ? "" : value.replaceAll("[\\s\\u00a0]+", " ").trim();
+        if (!line.isEmpty() && style != null) {
+            int width = overlay.getParent() instanceof View ? ((View) overlay.getParent()).getWidth() : 0;
+            style.fitLine(view, line, view == translated, width);
         }
+        if (!TextUtils.equals(view.getText(), line)) view.setText(line);
+        view.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     @Override public void close() {

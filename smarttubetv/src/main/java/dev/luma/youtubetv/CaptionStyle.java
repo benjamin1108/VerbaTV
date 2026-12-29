@@ -104,6 +104,19 @@ public final class CaptionStyle {
         label.setPadding(0, gap, 0, 0);
     }
 
+    // Fit short overflows on one row. Preserve readability and allow wrapping for extreme cases.
+    void fitLine(TextView label, String text, boolean primary, int parentWidth) {
+        float density = label.getResources().getDisplayMetrics().density;
+        float normal = density * (primary ? TARGET_SP[targetSize] : SOURCE_SP[sourceSize]);
+        int width = parentWidth > 0 ? parentWidth : label.getResources().getDisplayMetrics().widthPixels;
+        float available = Math.max(1, width - 124 * density);
+        android.text.TextPaint paint = new android.text.TextPaint(label.getPaint());
+        paint.setTextSize(normal);
+        float measured = paint.measureText(text);
+        float size = measured <= available ? normal : Math.max(.80f * normal, normal * available / measured);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+    }
+
     private final int[] position = new int[2];
     private View controls;
 

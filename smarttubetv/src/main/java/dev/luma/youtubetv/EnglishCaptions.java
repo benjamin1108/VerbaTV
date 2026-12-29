@@ -130,7 +130,7 @@ final class EnglishCaptions {
         String data = raw.trim();
         if (data.startsWith("\ufeff")) data = data.substring(1).trim();
         List<CaptionCue> lines = new ArrayList<>();
-        if (data.startsWith("{")) parseJson(data, lines);
+        if (data.startsWith("{")) parseJson(data, lines, asr);
         else if (data.startsWith("<")) parseXml(data, lines);
         else if (data.startsWith("WEBVTT")) parseVtt(data, lines, asr);
         else throw new IOException("无法识别英文字幕格式");
@@ -153,20 +153,31 @@ final class EnglishCaptions {
         return result;
     }
 
-    private static void parseJson(String data, List<CaptionCue> lines) throws IOException {
+    private static void parseJson(String data, List<CaptionCue> lines, boolean asr) throws IOException {
         try {
             JSONArray events = new JSONObject(data).getJSONArray("events");
             for (int i = 0; i < events.length(); i++) {
                 JSONObject event = events.optJSONObject(i);
                 JSONArray segs = event == null ? null : event.optJSONArray("segs");
                 if (segs == null) continue;
+                long start = event.optLong("tStartMs", -1), duration = event.optLong("dDurationMs", 0);
+                if (start < 0 || start >= MAX_TIME) continue;
+                long at = start;
                 StringBuilder text = new StringBuilder();
                 for (int j = 0; j < segs.length(); j++) {
                     JSONObject seg = segs.optJSONObject(j);
-                    if (seg != null && !seg.isNull("utf8")) text.append(seg.optString("utf8"));
+                    if (seg == null || seg.isNull("utf8")) continue;
+                    String piece = seg.optString("utf8");
+                    long offset = seg.optLong("tOffsetMs", -1);
+                    if (asr && offset > at - start && offset < duration && duration < MAX_TIME
+                            && !piece.trim().isEmpty() && !text.toString().trim().isEmpty()) {
+                        add(lines, at, start + offset - at, text.toString());
+                        text.setLength(0);
+                        at = start + offset;
+                    }
+                    text.append(piece);
                 }
-                // ASR window updates often append only a newline. Keep actual spoken fragments.
-                add(lines, event.optLong("tStartMs", -1), event.optLong("dDurationMs", 0), text.toString());
+                add(lines, at, duration - (at - start), text.toString());
             }
         } catch (JSONException e) { throw new IOException("英文字幕 JSON 格式有误"); }
     }
@@ -233,6 +244,8 @@ final class EnglishCaptions {
         } catch (NumberFormatException e) { return -1; }
     }
 
+    private static final Pattern WORD_TIME = Pattern.compile("<((?:\\d{1,6}:)?\\d{2}:\\d{2}\\.\\d{3})>");
+
     private static void parseVtt(String data, List<CaptionCue> lines, boolean asr) {
         String[] rows = data.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         String previousLine = "";
@@ -247,7 +260,23 @@ final class EnglishCaptions {
                 if (asr && text.length() == 0 && line.equals(previousLine)
                         && i + 1 < rows.length && !rows[i + 1].trim().isEmpty()) continue;
                 if (text.length() > 0) text.append('\n');
-                text.append(line);
+                if (asr) {
+                    Matcher times = WORD_TIME.matcher(rows[i]);
+                    int cursor = 0;
+                    while (times.find()) {
+                        text.append(rows[i], cursor, times.start());
+                        long stamp = vttTime(times.group(1));
+                        if (stamp > start && stamp < end && !MARKUP.matcher(text).replaceAll("").trim().isEmpty()) {
+                            add(lines, start, stamp - start, text.toString());
+                            start = stamp;
+                            text.setLength(0);
+                        }
+                        cursor = times.end();
+                    }
+                    text.append(rows[i], cursor, rows[i].length());
+                } else {
+                    text.append(line);
+                }
                 lastLine = line;
             }
             previousLine = lastLine;

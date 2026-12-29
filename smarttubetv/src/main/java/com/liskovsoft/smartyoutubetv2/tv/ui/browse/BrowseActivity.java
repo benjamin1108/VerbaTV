@@ -22,6 +22,12 @@ public class BrowseActivity extends LeanbackActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        dev.luma.verba.updates.VerbaUpdates.onBrowse(this);
+    }
+
+    @Override
     protected void initTheme() {
         int browseThemeResId = MainUIData.instance(this).getColorScheme().browseThemeResId;
         if (browseThemeResId > 0) {

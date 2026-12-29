@@ -15,15 +15,31 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Private, disposable translation journal. All disk access takes place on the translation worker. */
 final class CaptionCache {
     private static final long FILE_LIMIT = 8 * 1024 * 1024;
     private static final long DIRECTORY_LIMIT = 32 * 1024 * 1024;
     private static final int TIME_BYTES = Long.SIZE / Byte.SIZE;
-    private final File file;
+    private final File file, legacy;
+    private final List<CaptionCue> cues;
+    private final String[] keys;
 
-    private CaptionCache(File file) { this.file = file; }
+    private CaptionCache(File file, File legacy, List<CaptionCue> cues, String[] keys) {
+        this.file = file;
+        this.legacy = legacy;
+        this.cues = cues;
+        this.keys = keys;
+    }
+
+    private static String hex(byte[] hash) {
+        StringBuilder name = new StringBuilder(hash.length * 2);
+        for (byte b : hash) name.append(Character.forDigit((b >>> 4) & 15, 16))
+                .append(Character.forDigit(b & 15, 16));
+        return name.toString();
+    }
 
     static CaptionCache open(File directory, String video, String track, TranslationSettings settings,
                              List<CaptionCue> cues) {
@@ -35,26 +51,32 @@ final class CaptionCache {
             add(hash, settings.endpoint);
             add(hash, settings.model);
             add(hash, settings.targetLanguage);
+            // One journal per account, video, source track and translation configuration.
+            // A timestamp correction elsewhere in the video must not invalidate this line.
+            MessageDigest identity = MessageDigest.getInstance("SHA-256");
+            for (String s : new String[] {"lines-v2", settings.accountId, video, track, settings.endpoint,
+                    settings.model, settings.targetLanguage}) add(identity, s);
+            String journal = hex(identity.digest());
+            String[] keys = new String[cues.size()];
+            int index = 0;
             ByteBuffer times = ByteBuffer.allocate(TIME_BYTES * 2);
             for (CaptionCue cue : cues) {
                 times.putLong(0, cue.startMs).putLong(TIME_BYTES, cue.endMs);
                 hash.update(times.array());
                 add(hash, cue.text);
-            }
-            StringBuilder name = new StringBuilder();
-            for (byte b : hash.digest()) {
-                name.append(Character.forDigit((b >>> 4) & 15, 16));
-                name.append(Character.forDigit(b & 15, 16));
+                add(identity, cue.text.trim().replaceAll("\\s+", " "));
+                keys[index++] = hex(identity.digest());
             }
             if (directory.isDirectory() || directory.mkdirs()) {
-                File file = new File(directory, name + ".cues");
+                File file = new File(directory, journal + ".cues");
+                File legacy = new File(directory, hex(hash.digest()) + ".cues");
                 prune(directory, file);
-                return new CaptionCache(file);
+                return new CaptionCache(file, legacy, cues, keys);
             }
         } catch (NoSuchAlgorithmException | SecurityException ignored) {
             // In-memory translation remains available if the disk cache cannot be opened.
         }
-        return new CaptionCache(null);
+        return new CaptionCache(null, null, cues, null);
     }
 
     private static void add(MessageDigest hash, String value) {
@@ -84,7 +106,20 @@ final class CaptionCache {
 
     String[] read(int count) {
         String[] saved = new String[count];
-        if (file == null || !file.isFile() || file.length() > FILE_LIMIT) return saved;
+        if (file == null) return saved;
+        readFile(legacy, saved, null);
+        Map<String, List<Integer>> lookup = new HashMap<>();
+        for (int i = 0; i < keys.length; i++) {
+            List<Integer> positions = lookup.get(keys[i]);
+            if (positions == null) lookup.put(keys[i], positions = new java.util.ArrayList<>());
+            positions.add(i);
+        }
+        readFile(file, saved, lookup);
+        return saved;
+    }
+
+    private void readFile(File file, String[] saved, Map<String, List<Integer>> lookup) {
+        if (file == null || !file.isFile() || file.length() > FILE_LIMIT) return;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(file), StandardCharsets.UTF_8))) {
             String line;
@@ -92,13 +127,33 @@ final class CaptionCache {
                 if (line.isEmpty()) continue;
                 try {
                     JSONArray row = new JSONArray(line);
-                    int index = row.getInt(0);
-                    Object value = row.get(1);
-                    if (index >= 0 && index < count && value instanceof String) {
-                        String text = (String) value;
-                        if (!text.isEmpty() && text.length() <= TranslationService.MAX_CUE_CHARS * 3) {
-                            saved[index] = text;
+                    Object value = row.get(lookup == null ? 1 : 2);
+                    if (!(value instanceof String)) continue;
+                    String text = (String) value;
+                    if (text.trim().isEmpty() || text.length() > TranslationService.MAX_CUE_CHARS * 3) continue;
+                    if (lookup == null) {
+                        int index = row.getInt(0);
+                        if (index >= 0 && index < saved.length) saved[index] = text;
+                    } else {
+                        List<Integer> positions = lookup.get(row.getString(0));
+                        if (positions == null) continue;
+                        long start = row.getLong(1);
+                        if (start < 0) continue;
+                        // Match the nearest occurrence, not every repetition of the same phrase.
+                        int lo = 0, hi = positions.size();
+                        while (lo < hi) {
+                            int mid = (lo + hi) >>> 1;
+                            if (cues.get(positions.get(mid)).startMs < start) lo = mid + 1;
+                            else hi = mid;
                         }
+                        long best = 1201;
+                        int found = -1;
+                        for (int pos = Math.max(0, lo - 1); pos <= Math.min(lo, positions.size() - 1); pos++) {
+                            int i = positions.get(pos);
+                            long delta = Math.abs(cues.get(i).startMs - start);
+                            if (delta < best) { best = delta; found = i; }
+                        }
+                        if (found >= 0) saved[found] = text;
                     }
                 } catch (JSONException ignored) {
                     // Power loss may leave one torn record. Other cues remain usable.
@@ -108,7 +163,6 @@ final class CaptionCache {
         } catch (IOException ignored) {
             // Earlier decoded records are still usable.
         }
-        return saved;
     }
 
     void append(List<Integer> indices, List<String> translated) {
@@ -116,7 +170,8 @@ final class CaptionCache {
         StringBuilder batch = new StringBuilder();
         for (int i = 0; i < indices.size(); i++) {
             // Leading newline isolates each record from any interrupted previous write.
-            batch.append('\n').append(new JSONArray().put(indices.get(i)).put(translated.get(i)));
+            int index = indices.get(i);
+            batch.append('\n').append(new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated.get(i)));
         }
         byte[] bytes = batch.toString().getBytes(StandardCharsets.UTF_8);
         if (file.length() + bytes.length > FILE_LIMIT) return;

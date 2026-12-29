@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-sdk tools:overrideLibrary="
         androidx.leanback.preference,
         androidx.recommendation,
@@ -63,6 +63,10 @@
         tools:replace="android:theme,android:allowBackup"
         tools:ignore="GoogleAppIndexingWarning,LockedOrientationActivity,UnusedAttribute,DiscouragedApi">
 
+        <activity android:name="dev.luma.verba.updates.UpdateActivity"
+                  android:exported="false"
+                  android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection"
+                  android:theme="@android:style/Theme.Material.Dialog.NoActionBar"/>
         <activity android:name="dev.luma.youtubetv.SettingsActivity"
                   android:exported="false"
                   android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection"

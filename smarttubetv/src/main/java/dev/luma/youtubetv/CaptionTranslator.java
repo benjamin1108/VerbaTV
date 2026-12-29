@@ -60,6 +60,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 for (int i = 0; i < saved.length; i++) {
                     if (saved[i] != null && next.pending.get(i)) next.store(i, saved[i]);
                 }
+                next.replaying = next.completed > 0;
                 next.ready = true;
             }
         });
@@ -79,13 +80,18 @@ public final class CaptionTranslator implements AutoCloseable {
 
         if (t.ready && !t.pending.isEmpty() && !t.stopped) {
             boolean seek = t.lastPosition >= 0 && Math.abs(positionMs - t.lastPosition) > 5000;
+            // Don't let a replay of translated lines schedule unrelated work elsewhere.
+            // Keep a completed response from an already running request, and resume on a miss.
+            if (seek || (current >= 0 && current < t.lastVisible && positionMs < t.lastPosition)) t.replaying = true;
+            if (t.pending.get(priority) && current >= 0) t.replaying = false;
             if (seek && t.flight != null && t.pending.get(priority) && !t.flight.contains(priority)) {
                 t.client.close();
                 t.client = new TranslationService();
                 t.flight = null;
             }
-            if (t.flight == null && now() >= t.retryAt) schedule(t, priority, t.completed == 0 || seek);
+            if (!t.replaying && t.flight == null && now() >= t.retryAt) schedule(t, priority, t.completed == 0 || seek);
         }
+        if (current >= 0) t.lastVisible = current;
         t.lastPosition = positionMs;
         String source = current < 0 ? "" : t.cues.get(current).text;
         String translated = current < 0 ? null : t.translations[current];
@@ -120,6 +126,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 }
                 return;
             }
+            t.cache.append(indices, translated);
             synchronized (this) {
                 if (track != t || t.flight != indices) return;
                 for (int i = 0; i < indices.size(); i++) t.store(indices.get(i), translated.get(i));
@@ -128,7 +135,6 @@ public final class CaptionTranslator implements AutoCloseable {
                 t.error = "";
                 t.retryAt = 0;
             }
-            t.cache.append(indices, translated);
         });
     }
 
@@ -157,7 +163,8 @@ public final class CaptionTranslator implements AutoCloseable {
         List<Integer> flight;
         int completed, failures, tooLong;
         int batchSize = TranslationService.MAX_BATCH_CUES;
-        boolean ready, stopped;
+        boolean ready, stopped, replaying;
+        int lastVisible = -1;
         long retryAt, lastPosition = -1;
         String error = "";
 
