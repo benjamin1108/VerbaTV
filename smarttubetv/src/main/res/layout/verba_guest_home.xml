@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/verba_guest_home"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/verba_ink">
+
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:importantForAccessibility="no"
+        android:src="@drawable/verba_preview" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/verba_guest_shade" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical|start"
+        android:layout_marginStart="55dp"
+        android:layout_marginTop="16dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/verba_home_title"
+            android:textColor="@color/verba_white"
+            android:textSize="38sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="11dp"
+            android:text="@string/verba_home_info"
+            android:textColor="#C3D2DE"
+            android:textSize="16sp" />
+
+        <com.liskovsoft.smartyoutubetv2.tv.ui.browse.dialog.GuestActionsLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/verba_guest_search"
+                android:layout_width="139dp"
+                android:layout_height="46dp"
+                android:background="@drawable/verba_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:nextFocusRight="@id/verba_guest_sign_in"
+                android:text="@string/verba_search"
+                android:textColor="@color/verba_action_text"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/verba_guest_sign_in"
+                android:layout_width="128dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/verba_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:nextFocusLeft="@id/verba_guest_search"
+                android:nextFocusRight="@id/verba_guest_studio"
+                android:text="@string/verba_sign_in"
+                android:textColor="@color/verba_action_text"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/verba_guest_studio"
+                android:layout_width="149dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="12dp"
+                android:background="@drawable/verba_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:nextFocusLeft="@id/verba_guest_sign_in"
+                android:text="@string/verba_captions"
+                android:textColor="@color/verba_action_text"
+                android:textSize="16sp" />
+        </com.liskovsoft.smartyoutubetv2.tv.ui.browse.dialog.GuestActionsLayout>
+    </LinearLayout>
+</FrameLayout>

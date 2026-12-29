@@ -1,0 +1,15 @@
+<resources>
+    <string name="verba_wordmark" translatable="false">Verba TV</string>
+    <string name="verba_home_title">想看点什么？</string>
+    <string name="verba_home_info">直接搜索公开视频，或登录查看推荐与订阅。</string>
+    <string name="verba_search">搜索视频</string>
+    <string name="verba_sign_in">登录账号</string>
+    <string name="verba_captions">AI 双语字幕</string>
+    <string name="verba_video">视频</string>
+    <string name="verba_playlist">播放列表</string>
+    <string name="verba_channel">频道</string>
+    <string name="verba_upcoming">即将开始</string>
+    <string name="verba_search_hint">搜索视频、频道或播放列表</string>
+    <string name="verba_search_guide">选择麦克风说出关键词，或在搜索框中输入文字。</string>
+    <fraction name="lb_browse_header_unselect_alpha">78%</fraction>
+</resources>

@@ -1,0 +1,47 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:background="#080E17">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="centerCrop" android:src="@drawable/verba_preview"/>
+    <View android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="@drawable/verba_shade"/>
+    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:layout_marginTop="36dp" android:layout_marginStart="64dp">
+        <ImageView android:layout_width="32dp" android:layout_height="32dp" android:src="@drawable/verba_icon"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Verba TV" android:textSize="20sp" android:textColor="#F4F8FA"
+            android:fontFamily="sans-serif-medium" android:layout_marginStart="9dp"/>
+    </LinearLayout>
+    <LinearLayout android:layout_width="460dp" android:layout_height="wrap_content"
+        android:layout_gravity="start|center_vertical" android:layout_marginStart="64dp"
+        android:layout_marginTop="18dp" android:orientation="vertical">
+        <TextView android:id="@+id/signin_title" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="正在准备登录…"
+            android:fontFamily="sans-serif-medium" android:textSize="36sp" android:textColor="#F5F9FF"/>
+        <TextView android:id="@+id/signin_prompt" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="12dp" android:lineSpacingExtra="4dp"
+            android:textSize="17sp" android:textColor="#D7E4EC"/>
+        <TextView android:id="@+id/signin_address" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="32dp"
+            android:textSize="15sp" android:textColor="#B1C6D7"/>
+        <TextView android:id="@+id/signin_code" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="3dp" android:letterSpacing="0.08"
+            android:fontFamily="sans-serif-medium" android:textSize="30sp" android:textColor="#5DE8D0"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="34dp">
+            <TextView android:id="@+id/signin_later" android:focusable="true" android:clickable="true"
+                android:layout_width="130dp" android:layout_height="46dp" android:gravity="center"
+                android:background="@drawable/verba_button" android:textSize="16sp"
+                android:textColor="#F4FAFF" android:text="稍后登录"/>
+            <TextView android:id="@+id/signin_browser" android:focusable="true" android:clickable="true"
+                android:layout_width="166dp" android:layout_height="46dp" android:gravity="center"
+                android:background="@drawable/verba_button" android:textSize="16sp" android:visibility="gone"
+                android:layout_marginStart="12dp" android:textColor="#F4FAFF" android:text="在浏览器中打开"/>
+        </LinearLayout>
+    </LinearLayout>
+    <FrameLayout android:id="@+id/signin_qr" android:layout_width="276dp" android:layout_height="276dp"
+        android:background="@drawable/verba_qr_paper" android:layout_gravity="end|center_vertical"
+        android:visibility="gone" android:layout_marginEnd="88dp" android:padding="12dp">
+        <ImageView android:id="@+id/signin_scan" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:contentDescription="登录二维码"/>
+    </FrameLayout>
+</FrameLayout>

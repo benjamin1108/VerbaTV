@@ -1,0 +1,8 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="10dp" android:insetTop="2dp" android:insetRight="10dp" android:insetBottom="2dp">
+    <selector>
+        <item android:state_pressed="true"><shape><solid android:color="#286362"/><corners android:radius="10dp"/></shape></item>
+        <item android:state_focused="true"><shape><solid android:color="#15383F"/><stroke android:width="1.5dp" android:color="#68EAD3"/><corners android:radius="10dp"/></shape></item>
+        <item android:drawable="@android:color/transparent"/>
+    </selector>
+</inset>

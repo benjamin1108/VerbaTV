@@ -1,9 +1,0 @@
-<resources>
-    <string name="app_name">Verba TV</string>
-    <style name="TubeTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowFullscreen">true</item>
-        <item name="android:windowBackground">#0f0f0f</item>
-        <item name="android:colorAccent">#ff4545</item>
-        <item name="android:fontFamily">sans</item>
-    </style>
-</resources>
