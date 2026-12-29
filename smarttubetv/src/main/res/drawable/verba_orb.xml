@@ -1,0 +1,11 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <shape android:shape="oval"><solid android:color="@color/verba_mint"/></shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#EE1B3041"/>
+            <stroke android:width="1dp" android:color="#445B6C"/>
+        </shape>
+    </item>
+</selector>

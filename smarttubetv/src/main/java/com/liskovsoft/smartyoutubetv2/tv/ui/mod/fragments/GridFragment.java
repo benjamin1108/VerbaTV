@@ -38,6 +38,11 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
     private final BrowseSupportFragment.MainFragmentAdapter<Fragment> mMainFragmentAdapter =
             new BrowseSupportFragment.MainFragmentAdapter<Fragment>(this) {
                 @Override
+                public void setExpand(boolean expand) {
+                    GridFragment.this.onGridExpanded(expand);
+                }
+
+                @Override
                 public void setEntranceTransitionState(boolean state) {
                     GridFragment.this.setEntranceTransitionState(state);
                 }
@@ -61,6 +66,9 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
      */
     public VerticalGridPresenter getGridPresenter() {
         return mGridPresenter;
+    }
+
+    protected void onGridExpanded(boolean expanded) {
     }
 
     /**

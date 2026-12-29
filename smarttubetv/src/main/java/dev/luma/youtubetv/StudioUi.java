@@ -93,17 +93,17 @@ final class StudioUi {
     }
 
     TextView button(String title, boolean main, Runnable action) {
-        TextView b = line(title, 16, main ? INK : WHITE);
+        TextView b = line(title, 16, main ? MINT : WHITE);
         b.setTypeface(MEDIUM);
         b.setGravity(Gravity.CENTER);
         b.setFocusable(true);
         b.setOnClickListener(v -> action.run());
         b.setOnFocusChangeListener((v, on) -> {
-            b.setBackground(tile(on ? WHITE : main ? MINT : 0xFF192638, 11, on ? WHITE : 0));
-            b.setTextColor(on || main ? INK : WHITE);
+            b.setBackground(tile(on ? MINT : main ? 0xFF163A40 : 0xFF192638, 12, on ? MINT : EDGE));
+            b.setTextColor(on ? INK : main ? MINT : WHITE);
             animate(v, on);
         });
-        b.setBackground(tile(main ? MINT : 0xFF192638, 11, 0));
+        b.setBackground(tile(main ? 0xFF163A40 : 0xFF192638, 12, EDGE));
         return b;
     }
 

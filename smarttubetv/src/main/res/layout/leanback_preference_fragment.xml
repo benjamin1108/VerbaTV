@@ -19,41 +19,14 @@
 <!-- MOD: make dialog title multiline -->
 <!-- MOD: only has effect on root dialog -->
 
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.PreferencePanel xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/main_frame"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FC0A111B"
+    android:background="@drawable/verba_panel"
     android:orientation="vertical"
-    android:transitionGroup="false"
-    >
+    android:transitionGroup="false">
 
-    <FrameLayout
-        android:id="@+id/decor_title_container"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#0A111B"
-        android:elevation="0dp"
-        android:transitionGroup="false"
-        >
-        <!-- Change TextView to TitleMarqueeTextViewCompat if you need scrolled header in dialogs -->
-        <com.liskovsoft.smartyoutubetv2.tv.ui.widgets.marqueetextviewcompat.TitleMarqueeTextViewCompat
-            android:id="@+id/decor_title"
-            android:layout_width="match_parent"
-            android:layout_height="@dimen/lb_preference_decor_title_text_height"
-            android:layout_marginTop="@dimen/lb_preference_decor_title_margin_top"
-            android:layout_marginStart="@dimen/lb_preference_decor_title_margin_start"
-            android:layout_marginEnd="@dimen/lb_preference_decor_title_margin_end"
-            android:fontFamily="sans-serif"
-            android:textStyle="bold"
-            android:gravity="center_vertical"
-            android:textSize="20sp"
-            android:textColor="#7CF1DE"
+    <include layout="@layout/verba_panel_header"/>
 
-            android:singleLine="false"
-            android:maxLines="2"
-            android:ellipsize="end"
-            />
-    </FrameLayout>
-
-</LinearLayout>
+</com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.PreferencePanel>

@@ -19,6 +19,8 @@ import androidx.leanback.widget.PageRow;
 import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.PresenterSelector;
 import androidx.leanback.widget.TitleHelper;
+import androidx.leanback.widget.TitleViewAdapter;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.BrowseSection;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.SettingsGroup;
@@ -100,6 +102,17 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
     public void onActivityCreated(Bundle savedInstanceState) {
         super.onActivityCreated(savedInstanceState);
 
+        BrowseChrome.install(getTitleView(), () -> {
+            if (isShowingHeaders()) {
+                getHeadersSupportFragment().getVerticalGridView().requestFocus();
+            } else {
+                startHeadersTransitionSafe(true);
+            }
+        }, () -> {
+            if (mSections.containsKey(MediaGroup.TYPE_SETTINGS)) {
+                selectSection(indexOf(MediaGroup.TYPE_SETTINGS), true);
+            }
+        });
         setupEventListeners();
 
         prepareEntranceTransition();
@@ -151,6 +164,7 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
         mSectionFragmentFactory = new BrowseSectionFragmentFactory(
                 (row) -> {
                     focusOnContentIfNeeded();
+                    updateSectionName();
                     mBrowsePresenter.onSectionFocused(getSelectedHeaderId());
                 }
         );
@@ -177,6 +191,24 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
         setAdapter(mSectionRowAdapter);
     }
 
+    @Override
+    public void showTitle(boolean show) {
+        super.showTitle(true);
+        updateSectionName();
+    }
+
+    @Override
+    public void showTitle(int flags) {
+        super.showTitle(TitleViewAdapter.FULL_VIEW_VISIBLE);
+    }
+
+    private void updateSectionName() {
+        int index = getSelectedPosition();
+        if (getTitleView() == null || mSectionRowAdapter == null || index < 0 || index >= mSectionRowAdapter.size()) return;
+        PageRow row = (PageRow) mSectionRowAdapter.get(index);
+        BrowseChrome.section(getTitleView(), row.getHeaderItem().getName(), mSections.containsKey(MediaGroup.TYPE_SETTINGS));
+    }
+
     private void setupUi() {
         if (getContext() == null) {
             return;
@@ -187,7 +219,7 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
 
         updateBadge();
         setBrandColor(0xff0d1825);
-        setSearchAffordanceColor(0xff205451);
+        setSearchAffordanceColor(0xff1b3041);
         setHeaderPresenterSelector(new PresenterSelector() {
             private final Map<Integer, Presenter> mPresenterMap = new HashMap<>();
 
@@ -318,6 +350,7 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
                 // update section manually
                 // headers transition event not fired on the same index
                 focusOnContentIfNeeded();
+                updateSectionName();
                 mBrowsePresenter.onSectionFocused(getSelectedHeaderId());
             }
 

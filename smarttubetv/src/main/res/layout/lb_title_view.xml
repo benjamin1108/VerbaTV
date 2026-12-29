@@ -26,8 +26,32 @@
     <LinearLayout android:layout_width="wrap_content"
                   android:layout_height="wrap_content"
                   android:orientation="horizontal"
+                  android:gravity="center_vertical"
                   android:layout_gravity="center_vertical|start">
+        <TextView
+            android:id="@+id/verba_section"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:minWidth="88dp"
+            android:maxWidth="176dp"
+            android:paddingStart="15dp"
+            android:paddingEnd="15dp"
+            android:gravity="center"
+            android:drawableStart="@drawable/verba_menu"
+            android:drawablePadding="9dp"
+            android:background="@drawable/verba_action"
+            android:fontFamily="sans-serif-medium"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textSize="16sp"
+            android:textColor="@color/verba_action_ink"
+            android:nextFocusRight="@id/title_orb"
+            android:layout_marginEnd="@dimen/search_bar_right_items_margin"
+            android:focusable="true"
+            android:visibility="gone" />
+
         <androidx.leanback.widget.SearchOrbView
+            android:nextFocusLeft="@id/verba_section"
             android:id="@+id/title_orb"
             android:layout_height="wrap_content"
             android:layout_width="wrap_content"
@@ -44,7 +68,7 @@
             android:layout_marginStart="@dimen/search_bar_right_items_margin"
             android:nextFocusLeft="@id/title_orb"
             android:nextFocusRight="@id/verba_studio_orb"
-            app:searchOrbIcon="@drawable/browse_title_account"
+            app:searchOrbIcon="@drawable/verba_person"
             app:searchOrbColor="@color/orb_color"
             app:searchOrbBrightColor="@color/orb_bright_color"
             app:searchOrbIconColor="@color/orb_icon_color"
@@ -57,7 +81,7 @@
             android:transitionGroup="true"
             android:layout_marginStart="@dimen/search_bar_right_items_margin"
             android:nextFocusLeft="@id/account_orb"
-            android:nextFocusRight="@id/language_orb"
+            android:nextFocusRight="@id/verba_settings"
             android:contentDescription="@string/verba_captions"
             app:searchOrbIcon="@drawable/verba_spark"
             app:searchOrbColor="@color/orb_color"
@@ -66,12 +90,23 @@
             android:visibility="gone" />
 
         <androidx.leanback.widget.SearchOrbView
+            android:id="@+id/verba_settings"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/search_bar_right_items_margin"
+            android:nextFocusLeft="@id/verba_studio_orb"
+            android:nextFocusRight="@id/language_orb"
+            android:contentDescription="@string/header_settings"
+            app:searchOrbIcon="@drawable/verba_gear"
+            android:visibility="gone" />
+
+        <androidx.leanback.widget.SearchOrbView
             android:id="@+id/language_orb"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:transitionGroup="true"
             android:layout_marginStart="@dimen/search_bar_right_items_margin"
-            android:nextFocusLeft="@id/verba_studio_orb"
+            android:nextFocusLeft="@id/verba_settings"
             android:nextFocusRight="@id/exit_pip"
             app:searchOrbIcon="@drawable/search_bar_language_orb"
             app:searchOrbColor="@color/orb_color"

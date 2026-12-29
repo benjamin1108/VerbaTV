@@ -72,6 +72,13 @@ public class AppDialogFragment extends LeanbackSettingsFragment implements AppDi
         Log.d(TAG, "onResume");
         // Workaround for dialog that are destroyed with the delay (e.g. transparent dialogs)
         mIsPaused = false;
+        updateBackdrop();
+    }
+
+    private void updateBackdrop() {
+        if (getActivity() == null) return;
+        View frame = getActivity().findViewById(R.id.verba_panel_host);
+        if (frame != null) frame.setBackgroundResource(mIsTransparent || mIsOverlay ? 0 : R.drawable.verba_dim);
     }
 
     @Override
@@ -133,6 +140,7 @@ public class AppDialogFragment extends LeanbackSettingsFragment implements AppDi
         mIsTransparent = stackIsEmpty ? isTransparent : mIsTransparent;
         mIsOverlay = isOverlay;
         mId = id;
+        updateBackdrop();
 
         if (isExpandable && categories != null && categories.size() == 1) {
             OptionCategory category = categories.get(0);
@@ -222,6 +230,10 @@ public class AppDialogFragment extends LeanbackSettingsFragment implements AppDi
     @Override
     public void startPreferenceFragment(@NonNull Fragment fragment) {
         final FragmentTransaction transaction = getChildFragmentManager().beginTransaction();
+        if (!mIsOverlay && !mIsTransparent) {
+            transaction.setCustomAnimations(R.animator.verba_panel_enter, R.animator.verba_panel_leave,
+                    R.animator.verba_panel_enter, R.animator.verba_panel_leave);
+        }
         final Fragment prevFragment =
                 getChildFragmentManager().findFragmentByTag(PREFERENCE_FRAGMENT_TAG);
         if (prevFragment != null) {

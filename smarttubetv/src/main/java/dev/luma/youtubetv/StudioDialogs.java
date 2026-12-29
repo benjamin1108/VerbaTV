@@ -119,6 +119,10 @@ final class StudioDialogs {
                 w.setDimAmount(.18f);
             }
             dialog.show();
+            panel.setAlpha(0f);
+            panel.setTranslationY(ui.dp(10));
+            panel.animate().alpha(1f).translationY(0).setDuration(160)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
             w.setLayout(ui.dp(width), WindowManager.LayoutParams.WRAP_CONTENT);
             target.requestFocus();
         }

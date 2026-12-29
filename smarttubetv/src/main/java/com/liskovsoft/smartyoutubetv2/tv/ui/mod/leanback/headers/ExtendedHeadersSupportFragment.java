@@ -6,6 +6,7 @@ import android.view.View.OnLayoutChangeListener;
 import androidx.leanback.app.HeadersSupportFragment;
 import androidx.leanback.widget.ItemBridgeAdapter;
 import androidx.leanback.widget.Row;
+import androidx.leanback.widget.VerticalGridView;
 import androidx.leanback.widget.RowHeaderPresenter;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.helpers.KeyHelpers;
@@ -25,6 +26,21 @@ public class ExtendedHeadersSupportFragment extends HeadersSupportFragment {
 
     public ExtendedHeadersSupportFragment() {
         Helpers.setField(this, "mAdapterListener", mCustomAdapterListener);
+    }
+
+    @Override
+    public void setAlignment(int offset) {
+        super.setAlignment(offset);
+        VerticalGridView rail = getVerticalGridView();
+        if (rail == null) return;
+        float density = rail.getResources().getDisplayMetrics().density;
+        rail.setPadding(rail.getPaddingLeft(), Math.round(86 * density),
+                rail.getPaddingRight(), Math.round(24 * density));
+        rail.setClipToPadding(true);
+        rail.setWindowAlignment(VerticalGridView.WINDOW_ALIGN_BOTH_EDGE);
+        rail.setWindowAlignmentOffset(0);
+        rail.setWindowAlignmentOffsetPercent(52);
+        rail.setItemAlignmentOffsetPercent(50);
     }
 
     public void setOnHeaderLongPressedListener(OnHeaderLongPressedListener listener) {

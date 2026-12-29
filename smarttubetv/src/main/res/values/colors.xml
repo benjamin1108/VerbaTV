@@ -72,7 +72,7 @@
     <color name="verba_progress_buffer">#73D6E5F3</color>
     <color name="verba_mint">#5DE8D0</color>
     <color name="verba_white">#F4F8FA</color>
-    <color name="verba_muted">#AFC2D5</color>
+    <color name="verba_muted">#B5C3D3</color>
     <color name="lb_search_bar_text">@color/verba_white</color>
     <color name="lb_search_bar_text_speech_mode">@color/verba_white</color>
     <color name="lb_search_bar_hint">@color/verba_muted</color>

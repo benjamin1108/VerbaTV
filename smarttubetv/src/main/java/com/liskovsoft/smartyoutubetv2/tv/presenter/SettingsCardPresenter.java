@@ -20,6 +20,8 @@ public class SettingsCardPresenter extends Presenter {
         TextView label = tile.findViewById(R.id.settings_title);
         ViewUtil.setTextScrollSpeed(label, MainUIData.instance(context).getCardTextScrollSpeed());
         tile.setOnFocusChangeListener((v, focused) -> {
+            float scale = focused ? 1.018f : 1f;
+            v.animate().scaleX(scale).scaleY(scale).setDuration(125).start();
             if (focused) ViewUtil.enableMarquee(label);
             else ViewUtil.disableMarquee(label);
         });

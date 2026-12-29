@@ -24,17 +24,10 @@
     android:focusable="true"
     android:descendantFocusability="blocksDescendants"
     android:orientation="horizontal"
-    android:paddingStart="@dimen/lb_preference_item_padding_start"
-    android:paddingEnd="@dimen/lb_preference_item_padding_end" >
-
-    <!-- MOD: move check box to the beginning (consistent look with the multi item dialogue) -->
-    <!-- Preference should place its actual preference widget here. -->
-    <LinearLayout android:id="@android:id/widget_frame"
-        android:layout_width="wrap_content"
-        android:layout_height="match_parent"
-        android:layout_marginEnd="@dimen/lb_preference_item_icon_margin_end"
-        android:gravity="center_vertical"
-        android:orientation="vertical" />
+    android:gravity="center_vertical"
+    android:minHeight="54dp"
+    android:paddingStart="27dp"
+    android:paddingEnd="25dp" >
 
     <FrameLayout
         android:id="@+id/icon_frame"
@@ -53,24 +46,30 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical">
-        <Space android:layout_width="0dp" android:layout_height="@dimen/lb_preference_item_text_space_top" />
+        <Space android:layout_width="0dp" android:layout_height="12dp" />
         <TextView
             android:id="@android:id/title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="@dimen/lb_preference_item_primary_text_margin_bottom"
+            android:layout_marginBottom="0dp"
             android:fontFamily="sans-serif"
-            android:textColor="#F3F7FC"
-            android:textSize="@dimen/lb_preference_item_primary_text_size"/>
+            android:textColor="@color/verba_white"
+            android:textSize="16sp"/>
         <TextView
             android:id="@android:id/summary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif"
-            android:textColor="#ABBFCE"
+            android:textColor="@color/verba_muted"
             android:textSize="@dimen/lb_preference_item_secondary_text_size"
             android:maxLines="4" />
-        <Space android:layout_width="0dp" android:layout_height="@dimen/lb_preference_item_text_space_bottom" />
+        <Space android:layout_width="0dp" android:layout_height="12dp" />
     </LinearLayout>
 
+    <LinearLayout android:id="@android:id/widget_frame"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:layout_marginStart="10dp"
+        android:gravity="center_vertical"
+        android:orientation="vertical" />
 </LinearLayout>

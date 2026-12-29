@@ -2,6 +2,9 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.browse.settings;
 
 import android.os.Bundle;
 import android.content.Context;
+import android.view.View;
+import androidx.leanback.widget.FocusHighlight;
+import androidx.leanback.widget.VerticalGridView;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.leanback.widget.ArrayObjectAdapter;
@@ -24,7 +27,6 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.LeanbackActivity;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.UriBackgroundManager;
 import com.liskovsoft.smartyoutubetv2.tv.ui.mod.fragments.GridFragment;
-import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -57,6 +59,53 @@ public class SettingsGridFragment extends GridFragment implements SettingsSectio
         // NOP. Always show Browse fragment title
     }
 
+    @Override
+    public void onViewCreated(View view, @Nullable Bundle state) {
+        super.onViewCreated(view, state);
+        View dock = view.findViewById(R.id.browse_grid_dock);
+        dock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) sizePreview(v);
+        });
+        VerticalGridView grid = getBrowseGrid();
+        grid.setWindowAlignment(VerticalGridView.WINDOW_ALIGN_BOTH_EDGE);
+        grid.setWindowAlignmentPreferKeyLineOverHighEdge(false);
+        float d = getResources().getDisplayMetrics().density;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        int top = Math.round(Math.min(128 * d, Math.max(92 * d, (height - 276 * d) / 2)));
+        grid.setPadding(grid.getPaddingLeft(), top, grid.getPaddingRight(), Math.round(26 * d));
+        grid.setWindowAlignmentOffset(0);
+        grid.setWindowAlignmentOffsetPercent(50);
+        grid.setItemAlignmentOffset(0);
+        grid.setItemAlignmentOffsetPercent(50);
+        // A focused tile grows beyond its layout box. Leave room for its outline on all edges.
+        grid.setClipToPadding(false);
+        grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int inset = Math.round(6 * d);
+            v.setClipBounds(new android.graphics.Rect(0, Math.max(0, v.getPaddingTop() - inset),
+                    v.getWidth(), v.getHeight()));
+        });
+    }
+
+    private boolean expanded = true;
+
+    @Override
+    protected void onGridExpanded(boolean expand) {
+        expanded = expand;
+        if (getView() != null) sizePreview(getView().findViewById(R.id.browse_grid_dock));
+    }
+
+    private void sizePreview(View dock) {
+        int width = getResources().getDisplayMetrics().widthPixels;
+        if (width == 0 || dock.getHeight() == 0) return;
+        // Keep the five columns and the selected card stable while opening the sidebar.
+        int rail = getResources().getDimensionPixelSize(R.dimen.lb_browse_rows_margin_start);
+        float scale = expanded ? 1f : (width - rail) / (float) width;
+        dock.setPivotX(dock.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? dock.getWidth() : 0);
+        dock.setPivotY(dock.getHeight() * .45f);
+        dock.setScaleX(scale);
+        dock.setScaleY(scale);
+    }
+
     private void applyPendingUpdates() {
         for (SettingsGroup group : mPendingUpdates) {
             update(group);
@@ -70,9 +119,9 @@ public class SettingsGridFragment extends GridFragment implements SettingsSectio
     }
 
     private void setupAdapter() {
-        VerticalGridPresenter presenter = new VerticalGridPresenter(ViewUtil.FOCUS_ZOOM_FACTOR, ViewUtil.FOCUS_DIMMER_ENABLED);
+        VerticalGridPresenter presenter = new VerticalGridPresenter(FocusHighlight.ZOOM_FACTOR_NONE, false);
         presenter.enableChildRoundedCorners(getMainUIData().isUiTweakEnabled(MainUIData.UI_TWEAK_ROUNDED_CORNERS));
-        presenter.setNumberOfColumns(GridFragmentHelper.getMaxColsNum(getContext(), R.dimen.settings_card_width));
+        presenter.setNumberOfColumns(Math.max(1, GridFragmentHelper.getMaxColsNum(getContext(), R.dimen.settings_card_width)));
         setGridPresenter(presenter);
 
         if (mSettingsAdapter == null) {

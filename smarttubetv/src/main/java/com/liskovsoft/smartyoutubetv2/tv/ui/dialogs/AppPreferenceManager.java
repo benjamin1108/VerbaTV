@@ -290,6 +290,7 @@ public class AppPreferenceManager {
         pref.setPersistent(false);
         pref.setTitle(category.title);
         pref.setDialogTitle(category.title);
+        pref.setWidgetLayoutResource(R.layout.verba_drill_in);
         pref.setKey(category.toString());
     }
 }

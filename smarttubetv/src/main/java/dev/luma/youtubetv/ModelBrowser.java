@@ -118,7 +118,7 @@ final class ModelBrowser {
         draw();
     }
 
-    private int first() { return index / rows.length * rows.length; }
+    private int first() { return ModelWindow.first(index, visible.size(), rows.length); }
 
     private void draw() {
         if (visible == null) return;

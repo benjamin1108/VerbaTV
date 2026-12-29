@@ -304,7 +304,7 @@ public class NavigateTitleView extends TitleView implements OnDataChange, Accoun
         } else {
             Colors orbColors = mAccountView.getOrbColors();
             mAccountView.setOrbColors(new Colors(orbColors.color, orbColors.brightColor, ContextCompat.getColor(getContext(), R.color.orb_icon_color)));
-            mAccountView.setOrbIcon(ContextCompat.getDrawable(getContext(), R.drawable.browse_title_account));
+            mAccountView.setOrbIcon(ContextCompat.getDrawable(getContext(), R.drawable.verba_person));
             TooltipCompatHandler.setTooltipText(mAccountView, getContext().getString(R.string.dialog_account_none));
         }
     }
