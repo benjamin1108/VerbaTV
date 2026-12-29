@@ -80,18 +80,13 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     private int mBootstrapSectionId = -1;
     private final StartupFetch<List<MediaGroup>> openingHome = new StartupFetch<>();
     private long openingAt;
+    private boolean browseVisible;
     private static boolean preparedMetadata;
     private final Runnable prepareMetadata = () -> {
-        if (preparedMetadata || getView() == null || getViewManager().isPlayerInForeground()) return;
+        if (preparedMetadata || !browseVisible || getView() == null || getViewManager().isPlayerInForeground()) return;
         preparedMetadata = true;
-        // Only cached player metadata after the feed is visible. Do not start a second
-        // WebView session, request a speculative video, or compete with the first row.
-        RxHelper.execute(RxHelper.fromRunnable(() -> {
-            long start = android.os.SystemClock.elapsedRealtime();
-            com.liskovsoft.youtubeapi.app.AppService.instance().warmUpCacheIfNeeded(
-                    com.liskovsoft.youtubeapi.service.internal.FormatInfoWrapper.getActualClient());
-            android.util.Log.i("VerbaStartup", "metadataMs=" + (android.os.SystemClock.elapsedRealtime() - start));
-        }));
+        // Run the normal service warm-up once, only after a visible feed, not on application startup.
+        com.liskovsoft.youtubeapi.service.YouTubeServiceManager.instance().warmUpCacheIfNeeded();
     };
 
     public void prepareHome() {
@@ -160,6 +155,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     @Override
     public void onViewPaused() {
         super.onViewPaused();
+        browseVisible = false;
         Utils.removeCallbacks(prepareMetadata);
 
         saveSelectedItems();
@@ -168,6 +164,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     @Override
     public void onViewResumed() {
         super.onViewResumed();
+        browseVisible = true;
 
         refreshIfNeeded();
     }
@@ -439,6 +436,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
     @Override
     public void onViewDestroyed() {
+        browseVisible = false;
         openingHome.cancel();
         Utils.removeCallbacks(prepareMetadata);
         super.onViewDestroyed();
