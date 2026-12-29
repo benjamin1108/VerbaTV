@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.playback;
 
+import dev.luma.youtubetv.ChineseDisplay;
 import android.media.session.PlaybackState;
 import android.os.Build.VERSION;
 import android.os.Bundle;
@@ -76,6 +77,7 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.LeanbackActivity;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.UriBackgroundManager;
 import com.liskovsoft.smartyoutubetv2.tv.ui.mod.leanback.misc.ProgressBarManager;
+import com.liskovsoft.smartyoutubetv2.tv.ui.mod.leanback.misc.LoadingIndicator;
 import com.liskovsoft.smartyoutubetv2.tv.ui.mod.leanback.playerglue.tweaks.PlaybackTransportRowPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.mod.SeekModePlaybackFragment;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.mod.surface.SurfacePlaybackFragmentGlueHost;
@@ -104,6 +106,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private static final int SUGGESTIONS_START_INDEX = 1;
     private VideoPlayerGlue mPlayerGlue;
     private SimpleExoPlayer mPlayer;
+    private LoadingIndicator mLoading;
     private PlaybackPresenter mPlaybackPresenter;
     private ArrayObjectAdapter mRowsAdapter;
     private ListRowPresenter mRowPresenter;
@@ -171,7 +174,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         // We should use internal progress manager because it's used in many places like Exo engine etc.
         // ProgressBar.setRootView already called at this moment.
-        ProgressBarManager.setup(getProgressBarManager(), (ViewGroup) root);
+        mLoading = ProgressBarManager.setup(getProgressBarManager(), (ViewGroup) root);
         mCaptions = new dev.luma.youtubetv.NativeCaptions(root, this, this::syncAiCaptionButtons);
 
         return root;
@@ -446,6 +449,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         mPlayerInitializer.release();
         // Fix access calls when player isn't initialized
         mExoPlayerController.release();
+        if (mLoading != null) mLoading.bind(null);
         mPlayer = null;
         mSubtitleManager = null;
         if (mYouTubeOverlay != null) {
@@ -488,8 +492,10 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         DefaultRenderersFactory renderersFactory = new CustomOverridesRenderersFactory(getContext());
         mPlayer = mPlayerInitializer.createPlayer(getContext(), renderersFactory, trackSelector);
+        if (mLoading != null) mLoading.bind(mPlayer);
         mPlayer.addVideoListener(new com.google.android.exoplayer2.video.VideoListener() {
             @Override public void onRenderedFirstFrame() {
+                if (mLoading != null) mLoading.firstFrame();
                 android.util.Log.i("VerbaPlayback", "Native first frame");
             }
         });
@@ -881,18 +887,20 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onDestroyView() {
         if (mCaptions != null) mCaptions.close();
         mCaptions = null;
+        mLoading = null;
         super.onDestroyView();
     }
 
     @Override
     public void setVideo(Video video) {
         if (mCaptions != null) mCaptions.select(video == null ? null : video.videoId);
+        if (mLoading != null) mLoading.connecting(video);
         mExoPlayerController.setVideo(video);
 
         if (mPlayerGlue != null && video != null) {
             // Preserve player formatting
-            mPlayerGlue.setTitle(video.getTitleFull() != null ? video.getTitleFull() : "...");
-            mPlayerGlue.setSubtitle(video.getSecondTitleFull() != null ? createSubtitle(video) : "...");
+            mPlayerGlue.setTitle(video.getTitleFull() != null ? ChineseDisplay.title(getContext(), video.getTitleFull()) : "...");
+            mPlayerGlue.setSubtitle(video.getSecondTitleFull() != null ? ChineseDisplay.metadata(getContext(), createSubtitle(video)) : "...");
             mPlayerGlue.setVideo(video);
         }
     }
@@ -1005,6 +1013,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void openSabr(MediaItemFormatInfo formatInfo) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openSabr(formatInfo);
     }
 
@@ -1015,26 +1024,31 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void openDash(MediaItemFormatInfo formatInfo) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openDash(formatInfo);
     }
 
     @Override
     public void openDash(InputStream dashManifest) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openDash(dashManifest);
     }
 
     @Override
     public void openDashUrl(String dashManifestUrl) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openDashUrl(dashManifestUrl);
     }
 
     @Override
     public void openHlsUrl(String hlsPlaylistUrl) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openHlsUrl(hlsPlaylistUrl);
     }
 
     @Override
     public void openUrlList(List<String> urlList) {
+        if (mLoading != null) mLoading.preparing();
         mExoPlayerController.openUrlList(urlList);
     }
 

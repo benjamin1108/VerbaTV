@@ -40,13 +40,14 @@ final class CaptionRefiner {
         final List<CaptionCue> cues;
         final TranslationSettings settings;
         final AtomicReferenceArray<String> lines;
+        final AtomicReferenceArray<CaptionCue> joined;
         final BitSet pending = new BitSet();
         final byte[] attempts;
         volatile boolean complete, cancelled, fromDisk, loaded;
         volatile int position;
         private CaptionCache cache;
         private long entered, expires, readyAt;
-        private int batch = 12, remaining, failures;
+        private int batch = 8, remaining, failures;
         private boolean retained;
 
         Job(File directory, String video, String kind, List<CaptionCue> cues, TranslationSettings settings) {
@@ -56,6 +57,7 @@ final class CaptionRefiner {
             this.cues = cues;
             this.settings = settings;
             lines = new AtomicReferenceArray<>(cues.size());
+            joined = new AtomicReferenceArray<>(cues.size());
             attempts = new byte[cues.size()];
             remaining = cues.size();
             for (int i = 0; i < cues.size(); i++) {
@@ -76,10 +78,23 @@ final class CaptionRefiner {
             remaining--;
         }
 
+        private void group(int start, int width) {
+            if (width < 2) return;
+            int end = start + width - 1;
+            StringBuilder sentence = new StringBuilder(cues.get(start).text);
+            for (int i = start + 1; i <= end; i++) sentence.append(' ').append(cues.get(i).text);
+            CaptionCue phrase = new CaptionCue(cues.get(start).startMs, cues.get(end).endMs,
+                    SpeechCues.clean(sentence.toString()));
+            for (int i = start; i <= end; i++) joined.set(i, phrase);
+        }
+
         private void restore() {
-            cache = CaptionCache.open(directory, video, kind + "/proof-v1", settings, cues);
+            cache = CaptionCache.open(directory, video, kind + "/proof-v2", settings, cues);
             String[] result = cache.read(cues.size());
-            for (int i = 0; i < result.length; i++) save(i, result[i]);
+            for (int i = 0; i < result.length; i++) {
+                group(i, cache.width(i));
+                save(i, result[i]);
+            }
             fromDisk = remaining == 0;
             complete = fromDisk;
             loaded = true;
@@ -111,11 +126,12 @@ final class CaptionRefiner {
             long started = now();
             try (TranslationService client = new TranslationService()) {
                 if (cancelled) return;
-                List<String> result = client.translate(settings, source, context(first - 1), context(first + source.size()));
+                List<String> result = client.translate(settings, source, context(first - 1), context(first + source.size()),
+                        CaptionBatch.limits(cues, first, indices.size()));
                 if (cancelled) return;
                 accept(indices, result);
                 failures = 0;
-                batch = Math.min(12, batch + 2);
+                batch = Math.min(8, batch + 2);
             } catch (IOException e) {
                 if (cancelled) return;
                 logFailure("review", e, indices.size(), now() - started);
@@ -138,7 +154,10 @@ final class CaptionRefiner {
 
         private void accept(List<Integer> indices, List<String> result) {
             cache.append(indices, result);
-            for (int i = 0; i < indices.size(); i++) save(indices.get(i), result.get(i));
+            for (int i = 0; i < indices.size(); i++) {
+                group(indices.get(i), CaptionBatch.width(result, i));
+                save(indices.get(i), result.get(i));
+            }
             // One volatile publication after all slots are written. A skipped line prevents the swap.
             if (remaining == 0) complete = true;
         }
@@ -153,7 +172,7 @@ final class CaptionRefiner {
 
     static void logFailure(String stage, IOException error, int count, long ms) {
         String type = error instanceof TranslationService.HttpError ? "http_" + ((TranslationService.HttpError) error).statusCode
-                : error instanceof TranslationService.InvalidReply ? "invalid_mapping"
+                : error instanceof TranslationService.InvalidReply ? ((TranslationService.InvalidReply) error).reason
                 : error instanceof SocketTimeoutException ? "timeout"
                 : error instanceof TranslationSettings.AccountChanged ? "account_changed" : "transport";
         LOG.info("stage=" + stage + " failure=" + type + " cues=" + count + " elapsedMs=" + ms);

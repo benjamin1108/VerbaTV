@@ -72,6 +72,13 @@ public class LocaleUpdater {
      */
     public String getPreferredLanguage() {
         String language = mPrefs.getPreferredLanguage();
+        // Older builds could combine Simplified Chinese with a TW/HK content region.
+        // Once the user makes a new selection, always honour it, including System.
+        if ("dev.luma.verba.smarttv".equals(mContext.getPackageName())
+                && (language == null || language.isEmpty() || language.startsWith("zh"))
+                && !mContext.getSharedPreferences("verba.locale", Context.MODE_PRIVATE).getBoolean("explicit", false)) {
+            return "zh_CN";
+        }
 
         return language != null ? language : "";
     }
@@ -82,6 +89,10 @@ public class LocaleUpdater {
      */
     public void setPreferredLanguage(String langCode) {
         mPrefs.setPreferredLanguage(langCode);
+        if ("dev.luma.verba.smarttv".equals(mContext.getPackageName())) {
+            mContext.getSharedPreferences("verba.locale", Context.MODE_PRIVATE).edit().putBoolean("explicit", true).apply();
+            clearCache();
+        }
     }
 
     public String getPreferredCountry() {
@@ -101,6 +112,7 @@ public class LocaleUpdater {
         boolean isCountryCodeEmpty = countryCode == null || countryCode.isEmpty();
 
         if (!isLangCodeEmpty) {
+            if ("zh_CN".equals(langCode) && "dev.luma.verba.smarttv".equals(mContext.getPackageName())) return langCode;
             if (Arrays.asList(LANG_COUNTRY_CODES).contains(langCode)) {
                 return langCode; // e.g. zh_TW (Traditional Chinese)
             }

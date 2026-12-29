@@ -31,7 +31,8 @@ public final class CaptionTranslatorChecks {
     private static volatile int status = 200;
     private static final List<String> proofBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final CountDownLatch repairing = new CountDownLatch(1), allowRepair = new CountDownLatch(1);
-    private static volatile boolean partialPreview;
+    private static volatile boolean partialPreview, join;
+    private static volatile String brokenReply;
     private static final List<String> previewBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private static final class Fixture extends HttpsURLConnection {
@@ -82,9 +83,14 @@ public final class CaptionTranslatorChecks {
                     if (!proof && partialPreview && i == 1) { partialPreview = false; continue; }
                     reversed.put(cue.put("text", (proof ? "精 " : "译 ") + cue.getString("text")));
                 }
+                if (proof && join && cues.length() == 3) {
+                    require(cues.getJSONObject(0).getInt("joinThrough") == 1, "Only short adjacent lines may join");
+                    reversed = new JSONArray("[{ids:[0,1],text:'他昨天来过。'},{id:2,text:'真的吗？'}]");
+                }
                 JSONObject message = new JSONObject().put("content", new JSONObject().put("cues", reversed).toString());
                 String reply = new JSONObject().put("choices",
                         new JSONArray().put(new JSONObject().put("message", message))).toString();
+                if (proof && proofBatches.size() == 1) brokenReply = reply;
                 return new ByteArrayInputStream(reply.getBytes(StandardCharsets.UTF_8));
             } catch (Exception e) { throw new IOException(e); }
         }
@@ -185,6 +191,8 @@ public final class CaptionTranslatorChecks {
     private static void reviewChecks(File cache, TranslationSettings settings) throws Exception {
         List<CaptionCue> lines = Arrays.asList(new CaptionCue(0, 1200, "first"),
                 new CaptionCue(1200, 2500, "second"), new CaptionCue(2500, 4000, "third"));
+        File audit = new File(cache, "evidence");
+        CaptionAudit.use(audit);
         previewBatches.clear();
         partialPreview = true;
         try (CaptionTranslator t = new CaptionTranslator(cache)) {
@@ -211,6 +219,50 @@ public final class CaptionTranslatorChecks {
             require(!t.takeCompletion() && total == requests.get(), "Cached proof needs no retry or notification");
         }
 
+        File[] records = audit.listFiles();
+        require(records != null && records.length == 2, "Only two faulty replies are logged");
+        boolean previewSeen = false, reviewed = false;
+        for (File record : records) {
+            String raw = new String(java.nio.file.Files.readAllBytes(record.toPath()), StandardCharsets.UTF_8);
+            require(!raw.contains("test-key") && !raw.contains("Authorization"), "No auth in evidence");
+            JSONObject issue = new JSONObject(raw);
+            require(issue.getString("reason").equals("missing_1"), "Exact missing ID recorded");
+            require(issue.getJSONArray("source").length() == 3, "Failure includes all sources");
+            require(issue.getString("requestBody").contains("second"), "Complete request included");
+            if (issue.getString("stage").equals("review")) {
+                require(issue.getString("responseBody").equals(brokenReply), "Unmodified provider envelope");
+                reviewed = true;
+            } else previewSeen = true;
+        }
+        require(reviewed && previewSeen, "Both channels traced");
+        CaptionAudit.use(null);
+        List<CaptionCue> joinable = Arrays.asList(new CaptionCue(0, 1100, "He was here"),
+                new CaptionCue(1300, 2300, "yesterday."), new CaptionCue(3600, 4600, "Really?"));
+        join = true;
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            t.setTrack("join", "asr", joinable, settings);
+            t.resumeReview();
+            waitFor(t, 0, f -> f.translation.equals("他昨天来过。"));
+            for (long at : new long[]{1600,1200,25}) {
+                CaptionTranslator.Frame frame = t.update(at);
+                require(frame.translation.equals("他昨天来过。") && frame.source.equals("He was here yesterday."),
+                        "A merged cue covers both source intervals and the short pause");
+            }
+            require(t.update(2300).translation.isEmpty() && t.update(3600).translation.equals("真的吗？"),
+                    "Boundary and subsequent sentence preserved");
+            int total = requests.get();
+            t.setTrack("join", "asr", joinable, settings);
+            t.resumeReview();
+            waitFor(t, 1200, f -> f.translation.equals("他昨天来过。"));
+            require(t.update(100).source.equals("He was here yesterday.") && requests.get() == total, "Merged cache playback");
+            List<CaptionCue> changed = new ArrayList<>(joinable);
+            changed.set(1, new CaptionCue(1300,2300,"today."));
+            CaptionCache edited = CaptionCache.open(cache,"join","asr/proof-v2",settings,changed);
+            String[] reused = edited.read(3);
+            require(reused[0] == null && reused[1] == null && "真的吗？".equals(reused[2]), "Edited phrase invalidates only its group");
+        }
+        join = false;
+        System.out.println("Exact response evidence, no credentials and bilingual joined timelines passed.");
         CaptionRefiner queue = CaptionRefiner.SHARED;
         queue.reset();
         CaptionRefiner.Job skip = queue.focus(cache, "short", "manual", lines, settings);

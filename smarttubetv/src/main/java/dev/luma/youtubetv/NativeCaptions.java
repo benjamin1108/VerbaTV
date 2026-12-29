@@ -37,7 +37,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private CaptionStyle style;
     private final TextView banner;
     private final Runnable dismissBanner = () -> hideBanner();
-    private boolean errorNotified;
+    private boolean errorNotified, simplified;
     private final PlaybackView player;
     private final Runnable onStateChanged;
     private final Context app;
@@ -194,6 +194,14 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         final EnglishCaptions.Result existingTrack =
                 (!forceTrack && vid.equals(cachedVideoId)) ? cachedTrack : null;
         request = loader.submit(() -> {
+            java.io.File logs = null;
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 30) logs = app.getExternalFilesDir("caption-diagnostics");
+            } catch (RuntimeException unavailable) { /* Fall back to the app's internal directory. */ }
+            try {
+                if (logs == null) logs = new java.io.File(app.getNoBackupFilesDir(), "caption-diagnostics");
+            } catch (RuntimeException unavailable) { /* Never block playback on diagnostic storage. */ }
+            CaptionAudit.use(logs);
             TranslationSettings settings;
             CaptionStyle loadedStyle;
             try {
@@ -216,7 +224,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             try {
                 EnglishCaptions.Result track = existingTrack != null
                         ? existingTrack
-                        : SpeechCues.prepare(EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch));
+                        : CaptionText.prepare(EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch));
                 if (Thread.currentThread().isInterrupted()) return;
                 if (track.cues.isEmpty()) {
                     if (!track.error.isEmpty()) notice(epoch, track.error);
@@ -237,6 +245,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     cachedVideoId = vid;
                     cachedTrack = track;
                     style = loadedStyle;
+                    simplified = "简体中文".equals(settings.targetLanguage);
                     style.apply(overlay, english, translated, 1f);
                     english.setTag(null);
                     translated.setTag(null);
@@ -361,7 +370,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private void setText(TextView view, String value) {
         if (view.getTag() == value) return;
         view.setTag(value);
-        String line = value.isEmpty() ? "" : value.replaceAll("[\\s\\u00a0]+", " ").trim();
+        String line = CaptionText.display(value);
+        if (view == translated && simplified) line = ChineseDisplay.simplify(line);
         if (!line.isEmpty() && style != null) {
             int width = overlay.getParent() instanceof View ? ((View) overlay.getParent()).getWidth() : 0;
             style.fitLine(view, line, view == translated, width);

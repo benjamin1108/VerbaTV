@@ -62,10 +62,10 @@ public final class ProgressBarManager {
     };
 
     private static View createProgressBar(ViewGroup rootView, int position) {
-        View progressBarView = new LoadingLine(rootView.getContext());
+        View progressBarView = new LoadingIndicator(rootView.getContext(), false);
         float density = rootView.getResources().getDisplayMetrics().density;
         FrameLayout.LayoutParams progressBarParams = new FrameLayout.LayoutParams(
-                Math.round(88 * density), Math.round(12 * density));
+                Math.round(42 * density), Math.round(24 * density));
         progressBarParams.gravity = position;
         rootView.addView(progressBarView, progressBarParams);
 
@@ -142,9 +142,19 @@ public final class ProgressBarManager {
         mPosition = position;
     }
 
-    public static void setup(androidx.leanback.app.ProgressBarManager manager, ViewGroup rootView) {
-        if (rootView != null) {
-            manager.setProgressBarView(createProgressBar(rootView, Gravity.CENTER));
-        }
+    public static LoadingIndicator setup(androidx.leanback.app.ProgressBarManager manager, ViewGroup rootView) {
+        if (rootView == null) return null;
+        LoadingIndicator indicator = new LoadingIndicator(rootView.getContext(), true);
+        OpeningScene opening = new OpeningScene(rootView.getContext());
+        rootView.addView(opening, new FrameLayout.LayoutParams(-1, -1));
+        indicator.attach(opening);
+        float dp = rootView.getResources().getDisplayMetrics().density;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.round(149 * dp), Math.round(44 * dp));
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.setMargins(Math.round(33 * dp), Math.round(26 * dp), 0, 0);
+        rootView.addView(indicator, lp);
+        manager.setInitialDelay(650);
+        manager.setProgressBarView(indicator);
+        return indicator;
     }
 }

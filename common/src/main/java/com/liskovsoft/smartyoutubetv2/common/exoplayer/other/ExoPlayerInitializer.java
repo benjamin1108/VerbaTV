@@ -28,6 +28,8 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import java.util.UUID;
 
 public class ExoPlayerInitializer {
+    public static final int START_MS = 1250;
+    public static final int REBUFFER_MS = 5000;
     private final int mMaxBufferBytes;
     private final boolean mSmallMemory;
     private final PlayerData mPlayerData;
@@ -115,8 +117,8 @@ public class ExoPlayerInitializer {
         int minBufferMs = 30_000;
         int maxBufferMs = 30_000;
         // Shorten initial startup. Keep the deeper rebuffer threshold and live-edge protection.
-        int bufferForPlaybackMs = 1_250;
-        int bufferForPlaybackAfterRebufferMs = 5_000;
+        int bufferForPlaybackMs = START_MS;
+        int bufferForPlaybackAfterRebufferMs = REBUFFER_MS;
 
         // The samples from the keyframe before the position are kept: a resume goes back to it inside the buffer, rather than loading
         // its segment again (see ExoPlayerController#setResumePositionMs). Up to a keyframe interval of video played.

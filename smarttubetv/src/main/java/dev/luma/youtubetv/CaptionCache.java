@@ -26,6 +26,7 @@ final class CaptionCache {
     private final File file, legacy;
     private final List<CaptionCue> cues;
     private final String[] keys;
+    private int[] widths;
 
     private CaptionCache(File file, File legacy, List<CaptionCue> cues, String[] keys) {
         this.file = file;
@@ -104,7 +105,11 @@ final class CaptionCache {
         }
     }
 
+    int width(int i) { return widths == null ? 1 : widths[i]; }
+
     String[] read(int count) {
+        widths = new int[count];
+        Arrays.fill(widths, 1);
         String[] saved = new String[count];
         if (file == null) return saved;
         readFile(legacy, saved, null);
@@ -153,7 +158,23 @@ final class CaptionCache {
                             long delta = Math.abs(cues.get(i).startMs - start);
                             if (delta < best) { best = delta; found = i; }
                         }
-                        if (found >= 0) saved[found] = text;
+                        if (found < 0) continue;
+                        JSONArray members = row.optJSONArray(3);
+                        if (members == null) {
+                            if (widths[found] == 1) saved[found] = text;
+                        } else {
+                            int n = members.length();
+                            if (n < 2 || n > 3 || !CaptionText.canJoin(cues, found, found + n - 1)) continue;
+                            boolean match = true;
+                            for (int j = 0; j < n; j++) {
+                                if (!keys[found+j].equals(members.optString(j)) || widths[found+j] != 1) match = false;
+                            }
+                            if (!match) continue;
+                            for (int j = 0; j < n; j++) {
+                                widths[found+j] = j == 0 ? n : 0;
+                                saved[found+j] = text;
+                            }
+                        }
                     }
                 } catch (JSONException ignored) {
                     // Power loss may leave one torn record. Other cues remain usable.
@@ -172,7 +193,15 @@ final class CaptionCache {
             // Leading newline isolates each record from any interrupted previous write.
             if (translated.get(i) == null) continue;
             int index = indices.get(i);
-            batch.append('\n').append(new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated.get(i)));
+            int span = CaptionBatch.width(translated, i);
+            if (span == 0) continue;
+            JSONArray row = new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated.get(i));
+            if (span > 1) {
+                JSONArray keysInGroup = new JSONArray();
+                for (int j = 0; j < span; j++) keysInGroup.put(keys[indices.get(i+j)]);
+                row.put(keysInGroup);
+            }
+            batch.append('\n').append(row);
         }
         if (batch.length() == 0) return;
         byte[] bytes = batch.toString().getBytes(StandardCharsets.UTF_8);

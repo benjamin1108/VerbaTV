@@ -17,7 +17,7 @@ final class StudioPreview {
     static final String[] LANGUAGES = {
             "简体中文", "繁體中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español"
     };
-    private static final String SOURCE = "At dusk, the lighthouse comes alive.";
+    private static final String SOURCE = "At dusk, the lighthouse comes alive";
     private static final String[] SAMPLES = {
             "暮色降临，灯塔亮了。", "暮色降臨，燈塔亮了。", SOURCE, "夕暮れに灯台が輝き始める。",
             "해 질 녘, 등대가 빛나기 시작한다.", "Au crépuscule, le phare s’allume.",
@@ -85,7 +85,7 @@ final class StudioPreview {
         tag.bottomMargin = ui.dp(14);
         previewLabel.setLayoutParams(tag);
         stack.setVisibility(off && !editingStyle ? View.GONE : View.VISIBLE);
-        target.setText(SAMPLES[language]);
+        target.setText(CaptionText.display(SAMPLES[language]));
         original.setVisibility(single ? View.GONE : View.VISIBLE);
         style.apply(stack, original, target, ui.previewScale());
     }

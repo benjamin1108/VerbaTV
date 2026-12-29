@@ -70,6 +70,15 @@ public class LocaleManager {
         }
 
         mCountry = locale.getCountry();
+        if (GlobalPreferences.isInitialized() && "zh".equals(locale.getLanguage()) &&
+                "dev.luma.verba.smarttv".equals(GlobalPreferences.sInstance.getContext().getPackageName())) {
+            // A language tag selects the script, the independent territory selects the catalogue.
+            String selected = GlobalPreferences.sInstance.getPreferredCountry();
+            String region = selected == null || selected.isEmpty()
+                    ? android.content.res.Resources.getSystem().getConfiguration().locale.getCountry()
+                    : selected.substring(selected.lastIndexOf('_') + 1);
+            if (!region.isEmpty()) mCountry = region.toUpperCase(Locale.US);
+        }
     }
 
     private void initUtcOffset() {

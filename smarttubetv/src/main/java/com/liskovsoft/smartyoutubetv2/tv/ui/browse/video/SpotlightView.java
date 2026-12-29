@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
+import dev.luma.youtubetv.ChineseDisplay;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -76,7 +77,7 @@ final class SpotlightView extends FrameLayout {
     }
 
     void bind(Video video, boolean firstRow) {
-        copy.setPadding(dp(55), firstRow ? dp(52) : 0, 0, dp(6));
+        copy.setPadding(dp(55), firstRow ? dp(73) : 0, 0, dp(6));
         int category = video.isLive ? R.string.badge_live :
                 video.isUpcoming ? R.string.verba_upcoming :
                 video.isShorts ? R.string.header_shorts :
@@ -86,9 +87,12 @@ final class SpotlightView extends FrameLayout {
         if (!TextUtils.isEmpty(video.badge) && !label.equals(video.badge)) {
             label += "    ·    " + video.badge;
         }
+        contextLine.setVisibility(firstRow ? GONE : VISIBLE);
         contextLine.setText(label);
-        headline.setText(video.getTitle());
-        metadata.setText(video.getSecondTitle());
+        headline.setTextSize(firstRow ? 22 : 24);
+        headline.setText(ChineseDisplay.title(getContext(), video.getTitle()));
+        CharSequence details = ChineseDisplay.metadata(getContext(), video.getSecondTitle());
+        metadata.setText(firstRow ? TextUtils.isEmpty(details) ? label : TextUtils.concat(label, "   ·   ", details) : details);
         if (TextUtils.equals(backdrop, video.bgImageUrl) && TextUtils.equals(thumbnail, video.getCardImageUrl())) return;
         removeCallbacks(loadImage);
         backdrop = video.bgImageUrl;

@@ -113,13 +113,19 @@ public final class CaptionTranslator implements AutoCloseable {
         if (job != null) {
             job.position = priority;
             if (job.complete) {
+                // Keep both lines on the very same interval, including short gaps between words.
+                int index = current >= 0 ? current : following - 1;
+                CaptionCue joined = index < 0 ? null : job.joined.get(index);
+                if (joined != null && positionMs >= joined.startMs && positionMs < joined.endMs) {
+                    return new Frame(joined.text, job.lines.get(index), "", t.cues.size(), t.cues.size());
+                }
                 return new Frame(current < 0 ? "" : t.cues.get(current).text,
                         current < 0 ? "" : job.lines.get(current), "", t.cues.size(), t.cues.size());
             }
             // A polished line may fill a gap. Never replace an existing preview mid-sentence.
             for (int i = priority; i < Math.min(priority + 9, t.cues.size()); i++) {
                 String line = job.lines.get(i);
-                if (line != null && t.translations[i] == null) {
+                if (line != null && job.joined.get(i) == null && t.translations[i] == null) {
                     t.pending.set(i); // A repaired line can also restore an isolated preview failure.
                     t.store(i, line);
                 }

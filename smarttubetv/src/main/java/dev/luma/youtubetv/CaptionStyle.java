@@ -21,10 +21,21 @@ public final class CaptionStyle {
             0xFF89CEFF, 0xFFFF947A, 0xFFD4B2FF, 0xFFCCF88A};
     static final String[] PLACEMENTS = {"底部", "底部偏上", "下三分之一", "居中", "顶部"};
     static final String[] SIZES = {"小", "较小", "标准", "较大", "大"};
-    private static final int[] TARGET_SP = {21, 24, 28, 32, 37};
+    private static final int[] TARGET_SP = {21, 24, 27, 31, 36};
     private static final int[] SOURCE_SP = {13, 15, 17, 20, 23};
     private static final int[] MARGIN_DP = {34, 61, 104, 0, 40};
-    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static volatile Typeface chinese, latin;
+
+    private static synchronized void loadFonts(Context context) {
+        if (latin != null && chinese != null) return;
+        try {
+            latin = androidx.core.content.res.ResourcesCompat.getFont(context, R.font.jakarta_medium);
+            chinese = androidx.core.content.res.ResourcesCompat.getFont(context, R.font.noto_sc_semibold);
+        } catch (RuntimeException unsupported) {
+            latin = Typeface.DEFAULT;
+            chinese = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        }
+    }
 
     int targetColor;
     int sourceColor = 1;
@@ -42,6 +53,7 @@ public final class CaptionStyle {
     }
 
     static CaptionStyle load(Context context, String accountId) {
+        loadFonts(context.getApplicationContext());
         SharedPreferences p = prefs(context, accountId);
         CaptionStyle s = new CaptionStyle();
         s.targetColor = range(p, "target.color", s.targetColor, COLORS.length);
@@ -72,6 +84,7 @@ public final class CaptionStyle {
             stack.removeView(translated);
             stack.addView(translated, 0);
         }
+        if (chinese == null) loadFonts(overlay.getContext().getApplicationContext());
         format(translated, TARGET_SP[targetSize] * scale, COLORS[targetColor], true, unit);
         format(english, SOURCE_SP[sourceSize] * scale, COLORS[sourceColor], false, unit);
         GradientDrawable bg = new GradientDrawable();
@@ -97,10 +110,14 @@ public final class CaptionStyle {
         if (android.os.Build.VERSION.SDK_INT >= 23) {
             label.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
         }
-        label.setTypeface(primary ? MEDIUM : Typeface.DEFAULT);
-        label.setShadowLayer(2.6f * unit, 0, unit, 0xEF000000);
+        label.setTypeface(primary ? chinese : latin);
+        label.getPaint().setFakeBoldText(false);
+        label.setLetterSpacing(primary ? .014f : .004f);
+        label.setLineSpacing(0, 1.04f);
+        label.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        label.setShadowLayer(2.2f * unit, 0, 1.1f * unit, 0xED000000);
         label.setGravity(Gravity.CENTER);
-        int gap = primary ? 0 : Math.round(2 * unit);
+        int gap = primary ? 0 : Math.round(4 * unit);
         label.setPadding(0, gap, 0, 0);
     }
 

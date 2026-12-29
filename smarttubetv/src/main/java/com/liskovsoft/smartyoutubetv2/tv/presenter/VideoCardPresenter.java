@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.tv.presenter;
 
+import dev.luma.youtubetv.ChineseDisplay;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -104,8 +105,8 @@ public class VideoCardPresenter extends LongClickPresenter {
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
         Context context = cardView.getContext();
 
-        cardView.setTitleText(video.getTitle());
-        cardView.setContentText(video.getSecondTitle());
+        cardView.setTitleText(ChineseDisplay.title(context, video.getTitle()));
+        cardView.setContentText(ChineseDisplay.metadata(context, video.getSecondTitle()));
         // Count progress that very close to zero. E.g. when user closed video immediately.
         cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
         cardView.setBadgeText(
