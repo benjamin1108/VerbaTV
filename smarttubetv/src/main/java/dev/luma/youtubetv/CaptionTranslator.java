@@ -97,6 +97,26 @@ public final class CaptionTranslator implements AutoCloseable {
         });
     }
 
+    // update() drives preview and cache work. Only displayAt() publishes a choice to the player.
+    synchronized Frame displayAt(long positionMs) {
+        Frame latest = update(positionMs);
+        Track t = track;
+        if (t == null || t.cues.isEmpty()) return EMPTY;
+        CaptionRefiner.Job job = review;
+        int i = t.active;
+        // Give asynchronously loaded local caches one tick before committing the first on-screen cue.
+        if (job != null && !job.loaded && !job.cancelled && now() - reviewStarted < 150
+                && i >= 0 && t.cues.get(i).endMs - positionMs > 400 && !t.window.started()) return EMPTY;
+        CaptionWindow.Line line = t.window.at(positionMs, i, t.preceding,
+                i < 0 ? null : t.translations[i], job == null ? null : job.lines,
+                job == null ? null : job.joined, job != null && job.complete);
+        return new Frame(line == null ? "" : line.cue.text, line == null ? "" : line.text,
+                latest.status, latest.translatedCount, latest.totalCount);
+    }
+
+    synchronized boolean usingReview() { return track != null && track.window.reviewing(); }
+    synchronized long bufferedSpeech() { return track == null ? 0 : track.window.buffered(); }
+
     /** Call with the player's media clock, also while paused so finished results become visible. */
     public synchronized Frame update(long positionMs) {
         Track t = track;
@@ -106,6 +126,8 @@ public final class CaptionTranslator implements AutoCloseable {
         while (current >= 0 && t.prefixEnd[current] > positionMs
                 && t.cues.get(current).endMs <= positionMs) current--;
         if (current >= 0 && t.cues.get(current).endMs <= positionMs) current = -1;
+        t.active = current;
+        t.preceding = following - 1;
         int priority = current < 0 ? following : current;
         if (priority >= t.cues.size()) priority = 0;
 
@@ -122,17 +144,14 @@ public final class CaptionTranslator implements AutoCloseable {
                 return new Frame(current < 0 ? "" : t.cues.get(current).text,
                         current < 0 ? "" : job.lines.get(current), "", t.cues.size(), t.cues.size());
             }
-            // A polished line may fill a gap. Never replace an existing preview mid-sentence.
-            for (int i = priority; i < Math.min(priority + 9, t.cues.size()); i++) {
-                String line = job.lines.get(i);
-                if (line != null && job.joined.get(i) == null && t.translations[i] == null) {
-                    t.pending.set(i); // A repaired line can also restore an isolated preview failure.
-                    t.store(i, line);
-                }
-            }
+            // Partial proof belongs to the review buffer, never to the preview slots.
         }
         boolean canPreview = job == null || ((job.loaded || job.cancelled || now() - reviewStarted > 300)
                 && !CaptionRefiner.SHARED.throttled());
+        // Skip redundant preview calls deep inside a contiguous refined stretch. Resume lookahead
+        // before reaching the low water mark, and immediately on any uncovered seek.
+        if (job != null && t.window.reviewing() && t.window.buffered() > 16000
+                && job.lines.get(priority) != null && Math.abs(t.lastPosition - positionMs) < 1500) canPreview = false;
         if (canPreview && t.ready && !t.pending.isEmpty() && !t.stopped) {
             boolean seek = t.lastPosition >= 0 && Math.abs(positionMs - t.lastPosition) > 5000;
             // Don't let a replay of translated lines schedule unrelated work elsewhere.
@@ -234,6 +253,8 @@ public final class CaptionTranslator implements AutoCloseable {
         CaptionCache cache;
         List<Integer> flight;
         int completed, failures, tooLong;
+        int active = -1, preceding = -1;
+        final CaptionWindow window;
         int batchSize = TranslationService.MAX_BATCH_CUES;
         boolean ready, stopped, replaying, credentialsRejected;
         int lastVisible = -1;
@@ -249,6 +270,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 }
             }
             Collections.sort(cues, (a, b) -> Long.compare(a.startMs, b.startMs));
+            window = new CaptionWindow(cues);
             prefixEnd = new long[cues.size()];
             translations = new String[cues.size()];
             long latestEnd = Long.MIN_VALUE;

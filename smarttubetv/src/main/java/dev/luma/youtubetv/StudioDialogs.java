@@ -43,7 +43,7 @@ final class StudioDialogs {
 
     StudioDialogs(StudioUi ui) { this.ui = ui; }
 
-    private class Sheet {
+    class Sheet {
         final Dialog dialog = new Dialog(ui.activity, android.R.style.Theme_Material_Dialog_NoActionBar);
         final LinearLayout panel = ui.strip();
         final int width;
@@ -105,6 +105,10 @@ final class StudioDialogs {
             dialog.setOnDismissListener(ignored -> {
                 if (visible == dialog) visible = null;
             });
+            showNested(target);
+        }
+
+        void showNested(View target) {
             Window w = dialog.getWindow();
             if (left) {
                 w.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);

@@ -33,14 +33,25 @@ final class ModelDirectory {
 
     // The UI displays exception messages. Only pass through locally written messages, never raw
     // transport exceptions, response bodies, headers or pagination tokens.
+    static final class CredentialsRejected extends IOException {
+        CredentialsRejected() { super("无法访问模型，请检查 API 密钥、地域和权限。"); }
+    }
+
     private static final class DirectoryError extends IOException {
         DirectoryError(String message) { super(message); }
     }
 
     String[] fetch(TranslationSettings draft) throws IOException {
+        List<ModelInfo> items = discover(draft);
+        String[] ids = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) ids[i] = items.get(i).id;
+        return ids;
+    }
+
+    List<ModelInfo> discover(TranslationSettings draft) throws IOException {
         draft.validateKey();
         draft.requireCurrent();
-        Catalog catalog = new Catalog();
+        Catalog catalog = new Catalog(draft.provider);
         try {
             if (draft.provider == TranslationSettings.Provider.GEMINI) {
                 gemini(draft, catalog);
@@ -51,7 +62,7 @@ final class ModelDirectory {
             }
         } catch (JSONException e) {
             throw new IOException("服务返回了无法读取的模型列表。");
-        } catch (DirectoryError | TranslationSettings.AccountChanged e) {
+        } catch (DirectoryError | CredentialsRejected | TranslationSettings.AccountChanged e) {
             throw e;
         } catch (SocketTimeoutException e) {
             throw new IOException("获取模型超时，请检查网络后重试。");
@@ -79,7 +90,7 @@ final class ModelDirectory {
                 String id = name.substring("models/".length());
                 JSONArray output = row.optJSONArray("outputModalities");
                 if (output == null ? NON_CHAT.matcher(id).find() : !contains(output, "text")) continue;
-                if (TranslationSettings.validModel(id, draft.provider)) catalog.add(id, "");
+                if (TranslationSettings.validModel(id, draft.provider)) catalog.add(id, "", row);
             }
             if (response.isNull("nextPageToken")) return;
             token = response.getString("nextPageToken");
@@ -109,7 +120,7 @@ final class ModelDirectory {
                 if (row.has("capabilities") && !contains(row.optJSONArray("capabilities"), "TG")) continue;
                 JSONObject meta = row.optJSONObject("inference_metadata");
                 if (meta != null && (!allowsText(meta, "request_modality") || !allowsText(meta, "response_modality"))) continue;
-                catalog.add(row.opt("model"), row.optString("published_time", ""));
+                catalog.add(row.opt("model"), row.optString("published_time", ""), row);
             }
             received += rows.length();
             if (received >= output.getInt("total")) return;
@@ -134,26 +145,35 @@ final class ModelDirectory {
             JSONObject row = rows.optJSONObject(i);
             if (row == null || NON_CHAT.matcher(row.optString("id")).find()) continue;
             long created = row.optLong("created", 0);
-            catalog.add(row.opt("id"), created > 0 ? String.format(Locale.ROOT, "%019d", created) : "");
+            catalog.add(row.opt("id"), created > 0 ? String.format(Locale.ROOT, "%019d", created) : "", row);
         }
     }
 
     private static final class Catalog {
         private final Map<String, String> dates = new LinkedHashMap<>();
 
-        void add(Object id, String date) {
+        private final Map<String, ModelInfo> items = new LinkedHashMap<>();
+        private final TranslationSettings.Provider provider;
+        Catalog(TranslationSettings.Provider provider) { this.provider = provider; }
+
+        void add(Object id, String date, JSONObject row) {
             if (!(id instanceof String)) return;
             String value = ((String) id).trim();
-            if (TranslationSettings.validModel(value, null) && !dates.containsKey(value)) dates.put(value, date);
+            if (TranslationSettings.validModel(value, provider) && !dates.containsKey(value)) {
+                dates.put(value, date);
+                items.put(value, ModelInfo.of(provider, value, row));
+            }
         }
 
-        String[] sorted(String current) throws IOException {
+        List<ModelInfo> sorted(String current) throws IOException {
             if (dates.isEmpty()) throw new IOException("当前密钥没有可用于字幕的文本模型。");
             List<String> ids = new ArrayList<>(dates.keySet());
             // Stable sort keeps the provider's order when it has no release dates.
             Collections.sort(ids, (a, b) -> dates.get(b).compareTo(dates.get(a)));
             if (ids.remove(current)) ids.add(0, current);
-            return ids.toArray(new String[0]);
+            List<ModelInfo> results = new ArrayList<>();
+            for (String id : ids) results.add(items.get(id));
+            return results;
         }
     }
 
@@ -175,7 +195,7 @@ final class ModelDirectory {
             int status = call.getResponseCode();
             if (allowMissing && (status == 404 || status == 405)) return null;
             if (status == 400 || status == 401 || status == 403)
-                throw new DirectoryError("无法访问模型，请检查 API 密钥、地域和权限。");
+                throw new CredentialsRejected();
             if (status == 429) throw new DirectoryError("请求过于频繁，请稍后刷新。");
             if (status < 200 || status >= 300) throw new DirectoryError("服务未提供模型列表（HTTP " + status + "）。");
             try (InputStream in = call.getInputStream()) {

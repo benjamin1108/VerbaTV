@@ -171,6 +171,9 @@ public final class ProviderChecks {
             responses.add(status);
             denied(() -> new ModelDirectory().fetch(intl));
         }
+        responses.add("{\"models\":[{\"name\":\"models/gemini-day-one\",\"displayName\":\"Day One\",\"supportedGenerationMethods\":[\"generateContent\"]}]}");
+        ModelInfo latest = new ModelDirectory().discover(g).get(0);
+        check(latest.title.equals("Day One") && latest.id.equals("gemini-day-one"), "Keep live names and IDs separate");
         ModelDirectory canceled = new ModelDirectory();
         canceled.cancel();
         denied(() -> canceled.fetch(intl));

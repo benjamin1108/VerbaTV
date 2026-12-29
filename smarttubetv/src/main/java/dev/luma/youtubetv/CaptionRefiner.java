@@ -47,7 +47,7 @@ final class CaptionRefiner {
         volatile int position;
         private CaptionCache cache;
         private long entered, expires, readyAt;
-        private int batch = 8, remaining, failures;
+        private int batch = 8, remaining, failures, separateBatches;
         private boolean retained;
 
         Job(File directory, String video, String kind, List<CaptionCue> cues, TranslationSettings settings) {
@@ -127,8 +127,9 @@ final class CaptionRefiner {
             try (TranslationService client = new TranslationService()) {
                 if (cancelled) return;
                 List<String> result = client.translate(settings, source, context(first - 1), context(first + source.size()),
-                        CaptionBatch.limits(cues, first, indices.size()));
+                        separateBatches > 0 ? null : CaptionBatch.limits(cues, first, indices.size()));
                 if (cancelled) return;
+                if (separateBatches > 0) separateBatches--;
                 accept(indices, result);
                 failures = 0;
                 batch = Math.min(8, batch + 2);
@@ -136,7 +137,10 @@ final class CaptionRefiner {
                 if (cancelled) return;
                 logFailure("review", e, indices.size(), now() - started);
                 if (e instanceof TranslationService.InvalidReply) {
-                    List<String> partial = ((TranslationService.InvalidReply) e).partial;
+                    TranslationService.InvalidReply invalid = (TranslationService.InvalidReply) e;
+                    if (invalid.reason.startsWith("unsafe_merge") || invalid.reason.startsWith("invalid_span")
+                            || invalid.reason.startsWith("non_adjacent")) separateBatches = 4;
+                    List<String> partial = invalid.partial;
                     if (partial != null) accept(indices, partial);
                     batch = Math.max(1, indices.size() / 2);
                     if (indices.size() == 1 && ++attempts[first] >= 2) pending.clear(first);

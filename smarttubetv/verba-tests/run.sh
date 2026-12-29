@@ -10,8 +10,10 @@ if [ -z "$json" ]; then
 fi
 cp="$classes:$json:$ANDROID_HOME/platforms/android-34/android.jar"
 base=../src/main/java/dev/luma
-javac -encoding UTF-8 -cp "$cp" -d "$classes" fixtures/*.java "$base"/youtubetv/{CaptionCache,CaptionText,CaptionBatch,CaptionAudit,CaptionCue,TranslationService,TranslationSettings,ModelDirectory,EnglishCaptions,CaptionTranslator,CaptionRefiner,SpeechCues}.java ../../common/src/main/java/dev/luma/verba/updates/ReleaseInfo.java ../../exoplayer-amzn-2.10.6/library/core/src/main/java/com/google/android/exoplayer2/util/ShieldVideoFormats.java *Checks.java
-for suite in EnglishCaptionChecks SpeechCueChecks CaptionTextChecks CaptionTranslatorChecks ModelDirectoryChecks ProviderChecks ShieldChecks; do
+javac -encoding UTF-8 -cp "$cp" -d "$classes" fixtures/*.java "$base"/youtubetv/{CaptionCache,CaptionWindow,CaptionText,CaptionBatch,CaptionAudit,CaptionCue,TranslationService,TranslationSettings,ModelDirectory,ModelInfo,PairingSession,PhoneServer,PhonePage,EnglishCaptions,CaptionTranslator,CaptionRefiner,SpeechCues}.java ../../common/src/main/java/dev/luma/verba/updates/ReleaseInfo.java ../../exoplayer-amzn-2.10.6/library/core/src/main/java/com/google/android/exoplayer2/util/ShieldVideoFormats.java *Checks.java
+for suite in EnglishCaptionChecks SpeechCueChecks CaptionTextChecks CaptionWindowChecks CaptionTranslatorChecks ModelDirectoryChecks ModelGuideChecks ProviderChecks ShieldChecks; do
     java -cp "$cp" "dev.luma.youtubetv.$suite" "$classes"
 done
 java -cp "$cp" dev.luma.verba.updates.ReleaseInfoChecks
+keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -keystore "$classes/test.p12" -storetype PKCS12 -storepass temporary-fixture -dname CN=127.0.0.1 -ext SAN=ip:127.0.0.1 -validity 1 >/dev/null 2>&1
+java -cp "$cp" dev.luma.youtubetv.PairingChecks "$classes/test.p12"

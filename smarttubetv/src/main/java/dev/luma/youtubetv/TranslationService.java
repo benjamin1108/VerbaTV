@@ -118,13 +118,25 @@ public final class TranslationService implements AutoCloseable {
         if ("简体中文".equals(settings.targetLanguage)) {
             instruction += " Write conversational Simplified Chinese (zh-Hans). Use mainland simplified characters.";
         }
+        JSONArray allowed = new JSONArray();
         if (before != null) {
-            instruction += " Final subtitle edit: translate whole thoughts rather than literal fragments. Resolve names, "
-                    + "pronouns and terminology across the dialogue. before/after are context only. "
-                    + "Where adjacent fragments make one natural sentence, combine them into ONE cue. "
-                    + "For a combined cue replace id with ids, for example {\"ids\":[0,1],\"text\":\"one fluent sentence\"}. "
-                    + "Only combine consecutive IDs up to joinThrough on the first input cue. "
-                    + "Do not cross speakers. Use id for an unmerged cue. Do not output joinThrough.";
+            instruction += " Final subtitle edit. Use before/after only for context. Respect the timing of each cue."
+                    + " Resolve names and pronouns consistently. Output only the cues array inside the JSON object.";
+            if (limits != null) for (int a = 0; a < limits.length; a++) {
+                for (int b = a + 1; b <= limits[a]; b++) {
+                    JSONArray span = new JSONArray();
+                    for (int n = a; n <= b; n++) span.put(n);
+                    allowed.put(span);
+                }
+            }
+            if (allowed.length() == 0) {
+                instruction += " Never combine IDs. Return exactly " + sources.size()
+                        + " objects, each with the original numeric id and its own translated text.";
+            } else {
+                instruction += " Use a single numeric id per translation by default. Only if adjacent fragments"
+                        + " form one sentence, you may replace id with ids copied exactly from one allowedMerges entry."
+                        + " Never group any other IDs. Do not repeat the same words across cues.";
+            }
         } else {
             instruction += " One output per input ID. Keep the original timing.";
         }
@@ -144,6 +156,7 @@ public final class TranslationService implements AutoCloseable {
             }
             JSONObject data = new JSONObject().put("cues", cues);
             if (before != null) data.put("before", before).put("after", after);
+            if (allowed.length() > 0) data.put("allowedMerges", allowed);
             String input = data.toString();
             if (settings.provider == TranslationSettings.Provider.GEMINI) {
                 JSONObject system = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", instruction)));

@@ -36,6 +36,7 @@ final class SpeechCues {
             if (Thread.currentThread().isInterrupted()) return raw;
             String text = clean(cue.text);
             if (text.isEmpty()) continue;
+            String fullWindow = text;
             boolean speaker = text.startsWith(">>") || text.startsWith("– ") || text.startsWith("- ");
             boolean sound = SOUND.matcher(text).matches();
             long gap = cue.startMs - lastEnd;
@@ -44,8 +45,11 @@ final class SpeechCues {
             if (!speaker && !sound && gap <= 100 && !previous.isEmpty()) {
                 String lower = text.toLowerCase(Locale.US);
                 String old = previous.toLowerCase(Locale.US);
+                int overlap = previous.length() >= 7 && text.length() >= 9 ? partialOverlap(previous, text) : 0;
                 if (lower.startsWith(old + " ") && old.contains(" ")) {
                     text = text.substring(previous.length()).trim();
+                } else if (overlap > 0) {
+                    text = text.substring(overlap);
                 } else if (cue.text.indexOf('\n') >= 0) {
                     String first = clean(cue.text.substring(0, cue.text.indexOf('\n')));
                     if (!first.isEmpty() && previous.endsWith(first) && text.startsWith(first + " "))
@@ -53,7 +57,7 @@ final class SpeechCues {
                 }
             }
             lastEnd = cue.endMs;
-            previous = sound ? "" : text;
+            previous = sound ? "" : fullWindow;
             if (text.isEmpty()) continue;
             if (sound) {
                 output.add(new CaptionCue(cue.startMs, cue.endMs, text));
@@ -75,7 +79,64 @@ final class SpeechCues {
             }
         }
         flush(sentence, output);
-        return new EnglishCaptions.Result(output, raw.kind, raw.error);
+        return new EnglishCaptions.Result(readable(output), raw.kind, raw.error);
+    }
+
+    // Some ASR windows slide by a few words. Compare against the entire prior window,
+    // not just its novel suffix. Require several exact words and new material.
+    private static int partialOverlap(String previous, String next) {
+        if (END.matcher(previous).matches()) return 0;
+        String[] old = previous.split(" "), words = next.split(" ");
+        int limit = Math.min(Math.min(old.length, words.length - 1), 32);
+        outer: for (int n = limit; n >= 4; n--) {
+            int offset = 0;
+            for (int k = 0; k < n; k++) {
+                if (!words[k].equalsIgnoreCase(old[old.length - n + k])) continue outer;
+                offset += words[k].length() + 1;
+            }
+            return offset;
+        }
+        return 0;
+    }
+
+    // JSON3 or VTT can split the same rolling window across individually timed words.
+    private static void dedupeWords(List<Word> words) {
+        for (int i = 5; i + 5 < words.size(); i++) {
+            if (words.get(i).start - words.get(i-1).end > 100) continue;
+            int limit = Math.min(24, Math.min(i, words.size() - i - 1));
+            outer: for (int n = limit; n >= 5; n--) {
+                for (int k = 0; k < n; k++)
+                    if (!words.get(i-n+k).text.equalsIgnoreCase(words.get(i+k).text)) continue outer;
+                // Don't compress short emphatic repetitions such as "no no no".
+                java.util.Set<String> unique = new java.util.HashSet<>();
+                for (int k = 0; k < n; k++) unique.add(words.get(i+k).text.toLowerCase(Locale.US));
+                if (unique.size() < 4) continue;
+                words.subList(i, i+n).clear();
+                i--;
+                break;
+            }
+        }
+    }
+
+    private static List<CaptionCue> readable(List<CaptionCue> input) {
+        List<CaptionCue> result = new ArrayList<>();
+        for (CaptionCue next : input) {
+            if (!result.isEmpty()) {
+                int last = result.size()-1;
+                CaptionCue prev = result.get(last);
+                long gap = next.startMs - prev.endMs;
+                if (gap >= 0 && gap <= 160 && next.endMs - prev.startMs <= 4500
+                        && (next.endMs - next.startMs < 950 || prev.endMs - prev.startMs < 950)
+                        && prev.text.length() + 1 + next.text.length() <= MAX_CHARS
+                        && !SOUND.matcher(prev.text).matches() && !SOUND.matcher(next.text).matches()
+                        && !next.text.startsWith(">>") && !next.text.startsWith("– ") && !next.text.startsWith("- ")) {
+                    result.set(last, new CaptionCue(prev.startMs, next.endMs, prev.text + " " + next.text));
+                    continue;
+                }
+            }
+            result.add(next);
+        }
+        return result;
     }
 
     static String clean(String s) {
@@ -87,6 +148,7 @@ final class SpeechCues {
     // Prefer a complete sentence. For longer speech choose all breaks together so the final
     // caption does not consist of a single stranded word or a fast flash.
     private static void flush(List<Word> words, List<CaptionCue> output) {
+        dedupeWords(words);
         int n = words.size();
         if (n == 0) return;
         int[] next = new int[n];
@@ -100,7 +162,7 @@ final class SpeechCues {
                 long duration = last.end - words.get(i).start;
                 if (j > i && (width > MAX_CHARS || duration > MAX_MS)) break;
                 double score = cost[j + 1] + 100 + Math.pow((MAX_CHARS - width) / 13.0, 2);
-                if (duration < 850) score += 50;
+                if (duration < 1100) score += 130;
                 if (j == i) score += 55;
                 if (j + 1 < n) {
                     Word following = words.get(j + 1);

@@ -89,6 +89,7 @@ public final class SettingsActivity extends Activity {
     private FrameLayout page;
     private Draft draft;
     private ModelDirectory pending;
+    private PhoneDialog phone;
     private Dialog waiting;
     private GlobalKeyTranslator keyTranslator;
     private boolean saving;
@@ -353,7 +354,7 @@ public final class SettingsActivity extends Activity {
         status.setTextColor(hasKey && hasModel && draft.mode != 2 ? MINT : SECONDARY);
         for (Field f : SECTIONS[draft.tab]) {
             StudioUi.Row row = rows.get(f);
-            if (f == Field.KEY) row.set(hasKey ? "••••••••" : "输入密钥", null);
+            if (f == Field.KEY) row.set(hasKey ? "••••••••" : "手机扫码输入", null);
             else if (f == Field.MODEL) row.set(hasModel ? account.model : "获取模型", null);
             else row.set(choices(f)[index(f)], f == Field.TARGET_COLOR || f == Field.SOURCE_COLOR
                     ? CaptionStyle.COLORS[index(f)] : null);
@@ -374,11 +375,11 @@ public final class SettingsActivity extends Activity {
                 break;
             case KEY:
                 title = draft.provider.label + " 的密钥";
-                description = "密钥在这台电视上按账号加密保存。切换账号或服务时，不会把密钥交给另一家服务商。";
+                description = "手机扫码粘贴密钥，也可使用遥控器输入。密钥按账号和服务加密保存在这台电视上。";
                 break;
             case MODEL:
                 title = c.model.isEmpty() ? "选择可用模型" : c.model;
-                description = "每次打开都会从服务商重新获取模型。使用上下键选择，左右键快速翻页。";
+                description = "实时获取模型。左右切换系列，上下选择，移到顶部可搜索或输入自定义型号。";
                 break;
             case MODE:
                 description = "双语字幕将译文放在上方，英文原文放在下方。关闭翻译后使用播放器原有的字幕设置。";
@@ -417,25 +418,36 @@ public final class SettingsActivity extends Activity {
     }
 
     private void editKey() {
-        editKey("");
+        TranslationSettings original = draft.current();
+        phone = new PhoneDialog(ui, dialogs, original, worker, () -> editKey(""),
+                original.apiKey.isEmpty() ? () -> {} : () -> clearCredential(original.provider), this::browseModels);
     }
 
-    private void editKey(String initialValue) {
-        Provider p = draft.provider;
-        TranslationSettings before = draft.current();
-        dialogs.key(p.label, !before.apiKey.isEmpty(), initialValue, key -> {
-            // Validate using a snapshot. Failed requests must never replace a working credential.
-            draft.profile.put(p, key, "");
-            TranslationSettings candidate = draft.profile.get(p);
-            draft.profile.put(p, before.apiKey, before.model);
-            fetchModels(candidate);
-        }, () -> dialogs.ask("清除 " + p.label + " 的凭证？",
+    private void clearCredential(Provider p) {
+        dialogs.ask("清除 " + p.label + " 的凭证？",
                 "保存后，当前账号在这台电视上的该服务密钥和模型选择会一并清除。其他服务不受影响。",
                 "保留", () -> {}, "清除凭证", () -> {
                     draft.profile.put(p, "", "");
                     draft.changed = true;
                     render();
-                }));
+                });
+    }
+
+    private void editKey(String initialValue) {
+        TranslationSettings before = draft.current();
+        dialogs.key(before.provider.label, !before.apiKey.isEmpty(), initialValue,
+                key -> fetchModels(before.withKey(key)), () -> clearCredential(before.provider));
+    }
+
+    private void browseModels(TranslationSettings candidate, java.util.List<ModelInfo> choices) {
+        if (isDestroyed() || isFinishing() || checkOnStart || draft.provider != candidate.provider) return;
+        new ModelBrowser(ui, dialogs, candidate, choices, chosen -> {
+            draft.profile.put(candidate.provider, candidate.apiKey, chosen);
+            draft.changed = true;
+            render();
+            rows.get(Field.MODEL).view.requestFocus();
+            explain(Field.MODEL);
+        }, () -> fetchModels(candidate));
     }
 
     private void fetchModels(TranslationSettings candidate) {
@@ -446,19 +458,10 @@ public final class SettingsActivity extends Activity {
         worker.execute(() -> {
             try {
                 candidate.requireCurrent();
-                String[] ids = request.fetch(candidate);
+                java.util.List<ModelInfo> choices = request.discover(candidate);
                 candidate.requireCurrent();
-                if (ids == null || ids.length == 0) throw new IOException("没有可用于翻译的模型。");
                 runOnUiThread(() -> {
-                    if (!complete(request)) return;
-                    int selected = Arrays.asList(ids).indexOf(candidate.model);
-                    dialogs.picker(candidate.provider.label + " · 选择模型", ids, selected, null, i -> {
-                        draft.profile.put(candidate.provider, candidate.apiKey, ids[i]);
-                        draft.changed = true;
-                        render();
-                        rows.get(Field.MODEL).view.requestFocus();
-                        explain(Field.MODEL);
-                    }, () -> fetchModels(candidate));
+                    if (complete(request)) browseModels(candidate, choices);
                 });
             } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> {
@@ -593,6 +596,8 @@ public final class SettingsActivity extends Activity {
 
     @Override protected void onStop() {
         checkOnStart = true;
+        if (phone != null) phone.dismiss();
+        phone = null;
         super.onStop();
     }
 

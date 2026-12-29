@@ -73,6 +73,10 @@ public final class TranslationSettings {
         this.mode = BILINGUAL.equals(mode) || TRANSLATION.equals(mode) ? mode : OFF;
     }
 
+    TranslationSettings withKey(String key) {
+        return new TranslationSettings(accountId, provider, endpoint, key, apiKey.equals(key) ? model : "", targetLanguage, mode);
+    }
+
     public static TranslationSettings defaults() {
         return new TranslationSettings(null, Provider.DASHSCOPE_CN, null, "", "", DEFAULT_LANGUAGE, BILINGUAL);
     }

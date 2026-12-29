@@ -68,6 +68,12 @@ public final class CaptionTranslatorChecks {
                 boolean proof = data.has("before");
                 String first = cues.getJSONObject(0).getString("text");
                 if (proof) {
+                    String prompt = body.getJSONArray("messages").getJSONObject(0).getString("content");
+                    boolean canJoin = false;
+                    for (int n = 0; n < cues.length(); n++)
+                        canJoin |= cues.getJSONObject(n).optInt("joinThrough", n) > n;
+                    require(canJoin ? data.has("allowedMerges") : prompt.contains("Never combine"),
+                            "Merge instructions match real time boundaries");
                     proofBatches.add(first + "/" + cues.length());
                     if (proofBatches.size() == 2) {
                         repairing.countDown();
@@ -206,8 +212,13 @@ public final class CaptionTranslatorChecks {
                     && t.update(2600).translation.equals("译 third"), "No early replacement");
             require(!t.takeCompletion(), "No success for partial response");
             require(proofBatches.equals(Arrays.asList("first/3", "second/1")), "Proofreader keeps correct IDs");
+            require(t.displayAt(1500).translation.equals("译 second"), "Preview visible before completion");
             allowRepair.countDown();
             waitFor(t, 1200, f -> f.translation.equals("精 second"));
+            for (long at : new long[]{1500,1500,1550,1710,2499})
+                require(t.displayAt(at).translation.equals("译 second"), "Keep current preview even when proof changed");
+            require(t.displayAt(2500).translation.equals("精 third"), "Active proof begins at next cue");
+            require(t.displayAt(1299).translation.equals("精 second"), "Seek back uses completed proof");
             require(t.takeCompletion() && !t.takeCompletion(), "Exactly one notification");
             require(t.update(0).translation.equals("精 first") && t.update(2600).translation.equals("精 third"),
                     "All positions switch together");

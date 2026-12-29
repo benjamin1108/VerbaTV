@@ -46,6 +46,32 @@ public final class SpeechCueChecks {
             rebuilt.append(p.text).append(' ');
         }
         require(rebuilt.toString().trim().equals(text), "Splitting must not lose words");
+        List<CaptionCue> slide = asr(Arrays.asList(
+                line(0,2600,"We walked past the red lighthouse on the north shore"),
+                line(2600,4000,"the red lighthouse on the north shore before sunset"),
+                line(4000,6000,"on the north shore before sunset and went home.")));
+        StringBuilder all = new StringBuilder();
+        for (CaptionCue cue : slide) all.append(cue.text).append(' ');
+        require(all.toString().trim().equals("We walked past the red lighthouse on the north shore before sunset and went home."),
+                "Rolling partial suffix repeated in ASR: " + all);
+        List<CaptionCue> repeat = asr(Arrays.asList(line(0,1000,"Never give up."),line(1000,2100,"Never give up."),
+                line(2100,3200,">> Never give up.")));
+        require(repeat.size()==3, "Real repeats and speakers retained");
+        List<CaptionCue> shortAsr = asr(Arrays.asList(line(0,2100,"I am ready."),line(2100,2550,"Now.")));
+        require(shortAsr.size()==1 && shortAsr.get(0).text.equals("I am ready. Now.") && shortAsr.get(0).endMs==2550,
+                "Read short tails with their neighbour without overstaying");
+        List<CaptionCue> isolated=asr(Arrays.asList(line(0,600,"Go!"), line(2000,2500,">> Wait!")));
+        require(isolated.size()==2 && isolated.get(0).endMs==600, "Never extend into silence");
+        List<CaptionCue> wordTimed = new java.util.ArrayList<>();
+        long now = 0;
+        for(String word : "The red train passed over the old bridge passed over the old bridge this morning.".split(" ")) {
+            wordTimed.add(line(now,now+250,word)); now+=250;
+        }
+        List<CaptionCue> once=asr(wordTimed);
+        require(once.size()==1 && once.get(0).text.equals("The red train passed over the old bridge this morning."),
+                "Partial rolling window split into timed words");
+        List<CaptionCue> intentional = asr(Arrays.asList(line(0,1100,"no no no"),line(1100,2200,"no no no")));
+        require(intentional.size()==1 && intentional.get(0).text.equals("no no no no no no"),"Preserve short emphatic repeats");
         System.out.println("ASR grouping, timed speech, speaker breaks, wrapping and manual cues passed.");
     }
 }

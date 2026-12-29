@@ -53,7 +53,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private String cachedVideoId;
     private EnglishCaptions.Result cachedTrack;
     private String activeSignature;
-    private boolean resumed, bilingual, firstTranslation, active;
+    private boolean resumed, bilingual, firstTranslation, active, displayingReview;
     private boolean sessionVisible = true;
     private int generation;
     private String status = "";
@@ -155,6 +155,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         active = false;
         activeSignature = null;
         translator.clear();
+        displayingReview = false;
         ui.removeCallbacks(tick);
         original.setAlpha(1f);
         overlay.setVisibility(View.GONE);
@@ -335,7 +336,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         if (!resumed || source == null || !active || !sessionVisible || style == null) return;
         long now = player.getPositionMs();
         if (now >= 0) {
-            CaptionTranslator.Frame frame = translator.update(now);
+            CaptionTranslator.Frame frame = translator.displayAt(now);
             boolean hasTranslation = !frame.translation.isEmpty();
             setText(english, bilingual || !hasTranslation ? frame.source : "");
             setText(translated, frame.translation);
@@ -348,8 +349,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     firstTranslation = true;
                 }
             }
-            if (!player.isSuggestionsShown() && translator.takeCompletion()) {
-                notice(generation, "精校字幕已完成，已自动切换");
+            if (visible && displayingReview != translator.usingReview()) {
+                displayingReview = translator.usingReview();
+                Log.i("VerbaCaptions", "stage=display mode=" + (displayingReview ? "review" : "preview")
+                        + " positionMs=" + now + " bufferedSpeechMs=" + translator.bufferedSpeech());
+            }
+            if (visible && displayingReview && translator.takeCompletion()) {
+                notice(generation, "精校字幕已完成");
                 Log.i("VerbaCaptions", "stage=review complete");
             }
             if (!frame.status.equals(status)) {
@@ -368,7 +374,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     }
 
     private void setText(TextView view, String value) {
-        if (view.getTag() == value) return;
+        if (value.equals(view.getTag())) return;
         view.setTag(value);
         String line = CaptionText.display(value);
         if (view == translated && simplified) line = ChineseDisplay.simplify(line);
