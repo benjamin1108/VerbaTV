@@ -1,6 +1,6 @@
 # Verba TV · Apple 平台
 
-当前移植基线为 [Android TV 0.3.5 / 14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)。两个 Apple 版本均在验收中。已在 Apple 播放器中验证短片和字幕。部分长视频在继续取片时需要 YouTube 额外验证，暂时无法保证全程原生播放。下表列出移植范围，验收结论与实现分开记录。
+当前移植基线为 [Android TV 0.3.5 / 14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)。另同步 Android 0.3.6 的模型目录滚动。两个 Apple 版本均在验收中。已在 Apple 播放器中验证短片和字幕。部分长视频在继续取片时需要 YouTube 额外验证，暂时无法保证全程原生播放。下表列出移植范围，验收结论与实现分开记录。
 
 | 平台 | Scheme | Bundle ID | 仅触发本平台的标签 | 操作 |
 |---|---|---|---|---|
@@ -24,7 +24,7 @@
 
 ## 实现与验收
 
-两份迁移说明书分别描述 [Android TV 到 tvOS](../docs/porting/android-to-tvos.md) 和 [tvOS 到 iOS](../docs/porting/tvos-to-ios.md)。配套 [Android 函数和资源索引](../docs/porting/android-index.md) 给出上游定位点。完整操作对照见[功能差异审计](../docs/porting/functional-audit.md)和[电视视觉参照](../docs/porting/tvos-visuals/README.md)。
+两份迁移说明书分别描述 [Android TV 到 tvOS](../docs/porting/android-to-tvos.md) 和 [tvOS 到 iOS](../docs/porting/tvos-to-ios.md)。配套 [Android 函数和资源索引](../docs/porting/android-index.md) 给出上游定位点。完整操作对照见[功能差异审计](../docs/porting/functional-audit.md)、[验收记录](../docs/porting/acceptance.md)和[电视视觉参照](../docs/porting/tvos-visuals/README.md)。
 
 | 范围 | Apple 实现 | 验收和差异 |
 |---|---|---|

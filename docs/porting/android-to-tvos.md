@@ -2,6 +2,10 @@
 
 **初始输入版本**为 [d351ee0](https://github.com/benjamin1108/VerbaTV/tree/d351ee092f2ced4c2ad3485a4362cb9a0af26b35)，Android TV 0.3.4（2504），上游 SmartTube 33.07。本文描述移植前的基线、目标和验收方式。它本身不能证明实现情况。先读 [函数与视觉资源索引](android-index.md)，再沿实际入口检查调用方和条件分支。上游有些功能在当前构建、地区、账号或设备上隐藏，验收时需注明。
 
+## 0.3.6 模型滚动与导航
+
+Android [eb32de9](https://github.com/benjamin1108/VerbaTV/commit/eb32de9830e699e96caeea509abd63ac34131ac6) 调整了导航、设置与模型滚动。Apple 的非播放页延用已验收布局，保持首焦点可见，弹窗返回同一个入口。工作台中列表首行要按 `max(0, min(index − floor(rows / 2), count − rows))` 计算，替换按整页切换的旧公式。五个可见位、九个模型时，最后一项选中后首行索引为 4。空结果、少于五条、改分组、搜索重置、翻页和最后一行向下均需验证。执行 `ModelWindowChecks.java` 与 `apple/Tests/ModelGuide.swift`，检查 3、4、5、7 个可见位和 0 到 299 个模型，确保光标不出屏、可填满时无空尾、相邻索引最多移动一行。
+
 ## 0.3.5 增补，优先于下文同名规则
 
 Android [14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)（2505）更新了字幕与工作台。先按下文建立 0.3.4 基线，再用本节替换已变化分支。V 包下新增类须逐个追踪，保留原有账号、服务分槽及缓存边界。

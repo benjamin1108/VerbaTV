@@ -2,6 +2,11 @@
 
 本索引按 [d351ee0](https://github.com/benjamin1108/VerbaTV/tree/d351ee092f2ced4c2ad3485a4362cb9a0af26b35) 的 Java 声明与资源指纹生成。每项函数后附行号，重载与内部类保留。使用时从调用点追至数据源和界面，区分当前版本可达路径与上游可选路径。函数名只能用来定位，不能作为移植成功的证据。
 
+## 0.3.6 增量
+
+- [ModelWindow.first](../../smarttubetv/src/main/java/dev/luma/youtubetv/ModelWindow.java#L5) 与 [ModelBrowser.first](../../smarttubetv/src/main/java/dev/luma/youtubetv/ModelBrowser.java#L121) 控制列表窗口和末尾对齐。对应 Apple 的 ModelBrowser.windowStart 与 TVModelBrowser.list。
+- [Android TV 页面布局与焦点检查](../android-tv-layout.md) 和 [模型窗口遍历](../../smarttubetv/verba-tests/ModelWindowChecks.java) 与原有字幕和配对测试分别执行。
+
 ## 0.3.5 新增和调整的方法
 
 以下增量定位到 [14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)。与同名旧条目冲突时使用本节，完整变更和状态迁移见 [移植说明](android-to-tvos.md)。
