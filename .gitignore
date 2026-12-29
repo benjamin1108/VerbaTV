@@ -1,0 +1,13 @@
+.gradle/
+**/build/
+local.properties
+.local-tools/
+*.jks
+*.keystore
+*.apk
+*.aab
+*oauth-client*.json
+.env
+.env.*
+.idea/
+*.iml
