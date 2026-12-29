@@ -1,6 +1,6 @@
 # Verba TV
 
-面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.0 开发快照**，仍有待修复的问题。
+面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.1 开发快照**，仍有待修复的问题。
 
 - 支持遥控器浏览、搜索、扫码登录和原生播放。
 - 在「AI 双语字幕」中配置阿里云百炼或 Gemini，实时获取模型列表。密钥在电视本地按当前 YouTube 账号加密保存。

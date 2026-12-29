@@ -1,6 +1,6 @@
 # Verba TV
 
-Android TV 版 0.3.0，包名 `dev.luma.verba.smarttv`。本次更新沿用 0.2.2 的签名和应用数据。另一个包名为 `dev.luma.youtubetv` 的早期应用有独立的数据目录。
+Android TV 版 0.3.1，包名 `dev.luma.verba.smarttv`。本次更新沿用 0.3.0 的签名和应用数据，并修复了首页列表在界面挂载前读取屏幕参数导致的启动崩溃。另一个包名为 `dev.luma.youtubetv` 的早期应用有独立的数据目录。
 
 ## 在电视上使用
 

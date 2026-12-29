@@ -7,6 +7,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import androidx.annotation.Nullable;
+import androidx.leanback.widget.VerticalGridView;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.interfaces.VideoGroupPresenter;
 
@@ -41,15 +42,22 @@ public class VideoRowsFragment extends MultipleRowsFragment {
     }
 
     private void applySpotlightAlignment(boolean expanded) {
-        int fallback = Math.round(84 * getResources().getDisplayMetrics().density);
-        int collapsed = baseOffset != NO_ALIGN ? baseOffset : fallback;
-        int target = (spotlight != null && expanded)
-                ? previewHeight + Math.round(30 * getResources().getDisplayMetrics().density)
-                : collapsed;
-        super.setAlignment(target);
-        if (getVerticalGridView() != null) {
-            getVerticalGridView().requestLayout();
+        // BrowseSupportFragment can set the offset before the fragment is attached.
+        // RowsSupportFragment stores it and replays it in onViewCreated.
+        VerticalGridView grid = getVerticalGridView();
+        if (grid == null || spotlight == null) {
+            super.setAlignment(baseOffset);
+            return;
         }
+
+        float density = grid.getResources().getDisplayMetrics().density;
+        int collapsed = baseOffset != NO_ALIGN ? baseOffset : Math.round(84 * density);
+        // Keep the permanent offset independent of the current view's temporary preview.
+        super.setAlignment(collapsed);
+        if (expanded) {
+            grid.setWindowAlignmentOffset(previewHeight + Math.round(30 * density));
+        }
+        grid.requestLayout();
     }
 
     private void setSpotlightExpanded(boolean expand, boolean animate) {
