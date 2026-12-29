@@ -26,6 +26,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class YouTubeAccountManager {
     private static final String TAG = YouTubeAccountManager.class.getSimpleName();
     private static YouTubeAccountManager sInstance;
+    private volatile boolean mInitialized;
+    private volatile boolean mInSignIn;
     private boolean mStorageSynced;
     private final YouTubeSignInService mSignInService;
     private final WeakHashSet<OnAccountChange> mListeners = new WeakHashSet<>();
@@ -98,6 +100,7 @@ public class YouTubeAccountManager {
 
     @Nullable
     public List<Account> getAccounts() {
+        ensureInitialized();
         return mAccounts;
     }
 
@@ -110,34 +113,61 @@ public class YouTubeAccountManager {
             return;
         }
 
-        // Create initial account (with only refresh key)
-        YouTubeAccount tempAccount = YouTubeAccount.fromToken(refreshToken);
-        addAccount(tempAccount);
+        ensureInitialized();
+        mInSignIn = true;
+        try {
+            // Create initial account (with only refresh key)
+            YouTubeAccount tempAccount = YouTubeAccount.fromToken(refreshToken);
+            addAccount(tempAccount);
 
-        // Use initial account to create auth header and fetch the accounts below
-        mSignInService.invalidateCache();
-        mSignInService.checkAuth();
+            // Use initial account to create auth header and fetch the accounts below
+            mSignInService.invalidateCache();
+            mSignInService.checkAuth();
 
-        // Remove initial account (with only refresh key)
-        mAccounts.remove(tempAccount); // multi thread fix
+            List<AccountInt> accountsInt = getAuthService().getAccounts(); // runs under auth header from above
 
-        List<AccountInt> accountsInt = getAuthService().getAccounts(); // runs under auth header from above
+            if (accountsInt != null && !accountsInt.isEmpty()) {
+                // Remove initial account only after real account metadata has been fetched
+                mAccounts.remove(tempAccount);
 
-        if (accountsInt != null) {
-            for (AccountInt accountInt : accountsInt) {
-                YouTubeAccount account = YouTubeAccount.from(accountInt);
-                account.setRefreshToken(refreshToken);
-                addAccount(account);
+                YouTubeAccount firstNewAccount = null;
+                boolean anyNewSelected = false;
+                for (AccountInt accountInt : accountsInt) {
+                    YouTubeAccount account = YouTubeAccount.from(accountInt);
+                    account.setRefreshToken(refreshToken);
+                    if (firstNewAccount == null) {
+                        firstNewAccount = account;
+                    }
+                    if (account.isSelected()) {
+                        anyNewSelected = true;
+                    }
+                    addAccount(account);
+                }
+
+                if (!anyNewSelected && firstNewAccount != null) {
+                    for (Account account : mAccounts) {
+                        ((YouTubeAccount) account).setSelected(firstNewAccount.equals(account));
+                    }
+                }
+                mStorageSynced = true;
+            } else {
+                Log.e(TAG, "Accounts list is empty; keeping refresh token session with fallback profile");
+                tempAccount.setName("YouTube");
+                tempAccount.setSelected(true);
+                mStorageSynced = false;
             }
+
+            fixSelectedAccount();
+
+            // Invalidate tempAccount auth cache so X-Goog-Pageid and final account headers are applied
+            mSignInService.invalidateCache();
+            mSignInService.checkAuth();
+
+            persistAccounts();
+            onAccountChanged();
+        } finally {
+            mInSignIn = false;
         }
-
-        fixSelectedAccount();
-
-        // Apply merged tokens
-        mSignInService.checkAuth();
-
-        persistAccounts();
-        onAccountChanged();
     }
 
     private void addAccount(Account newAccount) {
@@ -174,6 +204,7 @@ public class YouTubeAccountManager {
     }
 
     public Account getSelectedAccount() {
+        ensureInitialized();
         for (Account account : mAccounts) {
             if (account != null && account.isSelected()) {
                 return account;
@@ -224,8 +255,21 @@ public class YouTubeAccountManager {
         return GlobalPreferences.sInstance.getMediaServiceAccountData();
     }
 
-    public void init() {
+    private void ensureInitialized() {
+        if (!mInitialized && GlobalPreferences.sInstance != null) {
+            init();
+        }
+    }
+
+    public synchronized void init() {
+        if (mInitialized || GlobalPreferences.sInstance == null) {
+            return;
+        }
         restoreAccounts();
+        mInitialized = true;
+        if (!mAccounts.isEmpty()) {
+            notifyListeners();
+        }
     }
 
     public void addOnAccountChange(OnAccountChange listener) {
@@ -264,7 +308,7 @@ public class YouTubeAccountManager {
      * Sync avatars, names and emails
      */
     public void syncStorage() {
-        if (mStorageSynced)
+        if (mStorageSynced || mInSignIn)
             return;
 
         List<Account> storedAccounts = getAccounts();
@@ -274,17 +318,47 @@ public class YouTubeAccountManager {
 
             Account selectedAccount = getSelectedAccount();
 
-            if (newAccounts != null) {
+            if (newAccounts != null && !newAccounts.isEmpty()) {
+                String fallbackToken = selectedAccount instanceof YouTubeAccount
+                        ? ((YouTubeAccount) selectedAccount).getRefreshToken() : null;
+                boolean placeholderSelected = selectedAccount instanceof YouTubeAccount
+                        && "YouTube".equals(selectedAccount.getName())
+                        && selectedAccount.getEmail() == null
+                        && ((YouTubeAccount) selectedAccount).getChannelName() == null;
+                if (placeholderSelected) {
+                    mAccounts.remove(selectedAccount);
+                }
+                YouTubeAccount firstSynced = null;
+                boolean anySelected = false;
                 for (AccountInt newAccount : newAccounts) {
                     YouTubeAccount account = YouTubeAccount.from(newAccount);
-                    account.setSelected(account.equals(selectedAccount));
+                    if (placeholderSelected && fallbackToken != null) {
+                        account.setRefreshToken(fallbackToken);
+                        account.setSelected(newAccount.isSelected());
+                    } else {
+                        account.setSelected(account.equals(selectedAccount));
+                    }
+                    if (firstSynced == null) {
+                        firstSynced = account;
+                    }
+                    if (account.isSelected()) {
+                        anySelected = true;
+                    }
                     addAccount(account);
                 }
+                if (placeholderSelected && !anySelected && firstSynced != null) {
+                    firstSynced.setSelected(true);
+                }
+                fixSelectedAccount();
                 persistAccounts();
+                if (placeholderSelected) {
+                    onAccountChanged();
+                }
+                mStorageSynced = true;
             }
+        } else {
+            mStorageSynced = true;
         }
-
-        mStorageSynced = true;
     }
 
     private void notifyListeners() {

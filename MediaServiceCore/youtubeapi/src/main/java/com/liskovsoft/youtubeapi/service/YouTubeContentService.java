@@ -266,8 +266,38 @@ class YouTubeContentService implements ContentService {
         return RxHelper.create(emitter -> {
             checkSigned();
 
-            emitGroups(emitter, getBrowseService2().getHome());
+            kotlin.Pair<List<MediaGroup>, String> home = getBrowseService2().getHome();
+            if (!getSignInService().isSigned() && isFeedEmpty(home)) {
+                List<MediaGroup> trending = getBrowseService2().getTrending();
+                if (hasNonEmptyGroup(trending)) {
+                    emitGroups(emitter, trending);
+                    return;
+                }
+                kotlin.Pair<List<MediaGroup>, String> music = getBrowseService2().getMusic();
+                if (!isFeedEmpty(music)) {
+                    emitGroups(emitter, music);
+                    return;
+                }
+            }
+
+            emitGroups(emitter, home);
         });
+    }
+
+    private static boolean isFeedEmpty(kotlin.Pair<List<MediaGroup>, String> pair) {
+        return pair == null || !hasNonEmptyGroup(pair.getFirst());
+    }
+
+    private static boolean hasNonEmptyGroup(List<MediaGroup> groups) {
+        if (groups == null || groups.isEmpty()) {
+            return false;
+        }
+        for (MediaGroup group : groups) {
+            if (group != null && (!group.isEmpty() || group.getNextPageKey() != null || group.getChannelId() != null)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

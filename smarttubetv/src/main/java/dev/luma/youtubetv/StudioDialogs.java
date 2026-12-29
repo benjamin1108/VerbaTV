@@ -17,6 +17,8 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.content.Context;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -34,7 +36,10 @@ final class StudioDialogs {
     private final StudioUi ui;
     private Dialog visible;
     private static final int[][] SELECTION = {
-            {android.R.attr.state_selected}, {android.R.attr.state_pressed}, {}};
+            {android.R.attr.state_selected},
+            {android.R.attr.state_focused},
+            {android.R.attr.state_pressed},
+            {}};
 
     StudioDialogs(StudioUi ui) { this.ui = ui; }
 
@@ -120,11 +125,13 @@ final class StudioDialogs {
         sheet.show(sheet.actions(primary, accept, other, alternative));
     }
 
-    void key(String provider, boolean exists, Key use, Runnable clear) {
+    void key(String provider, boolean exists, String initialValue, Key use, Runnable clear) {
         Sheet s = new Sheet(provider + " · API 密钥", exists
                 ? "已保存的密钥不会回显。输入新密钥并验证，或清除本机保存的该服务凭证。"
-                : "请输入该服务的 API 密钥。验证后即可选择模型，保存时密钥会按当前账号加密保存在本机。", 536);
+                : "请输入该服务的 API 密钥。验证后即可选择模型，保存时密钥会按当前账号加密保存在本机。", 548);
+        LinearLayout inputRow = ui.strip();
         EditText entry = new EditText(ui.activity);
+        entry.setId(View.generateViewId());
         entry.setSingleLine();
         entry.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -141,7 +148,32 @@ final class StudioDialogs {
         entry.setPadding(ui.dp(14), 0, ui.dp(14), 0);
         entry.setBackground(ui.tile(INK, 10, MINT));
         entry.setOnFocusChangeListener((v, on) -> v.setBackground(ui.tile(INK, 10, on ? MINT : EDGE)));
-        s.add(entry, 48, 19);
+        entry.setOnClickListener(v -> {
+            InputMethodManager imm = (InputMethodManager) ui.activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(entry, InputMethodManager.SHOW_IMPLICIT);
+        });
+        if (!TextUtils.isEmpty(initialValue)) {
+            entry.setText(initialValue);
+            entry.setSelection(initialValue.length());
+        }
+        final boolean[] revealed = {false};
+        final TextView[] revealRef = new TextView[1];
+        TextView reveal = ui.button("显示", false, () -> {
+            revealed[0] = !revealed[0];
+            int cursor = Math.max(0, entry.getSelectionEnd());
+            entry.setTransformationMethod(revealed[0] ? null : PasswordTransformationMethod.getInstance());
+            entry.setSelection(Math.min(cursor, entry.getText().length()));
+            revealRef[0].setText(revealed[0] ? "隐藏" : "显示");
+        });
+        revealRef[0] = reveal;
+        reveal.setId(View.generateViewId());
+        entry.setNextFocusRightId(reveal.getId());
+        reveal.setNextFocusLeftId(entry.getId());
+        inputRow.addView(entry, new LinearLayout.LayoutParams(0, ui.dp(48), 1));
+        LinearLayout.LayoutParams revealParams = new LinearLayout.LayoutParams(ui.dp(74), ui.dp(48));
+        revealParams.leftMargin = ui.dp(10);
+        inputRow.addView(reveal, revealParams);
+        s.add(inputRow, 48, 19);
         Runnable submit = () -> {
             String value = entry.getText().toString().trim();
             if (value.isEmpty()) {
@@ -214,6 +246,7 @@ final class StudioDialogs {
                     StateListDrawable bg = new StateListDrawable();
                     bg.addState(SELECTION[0], ui.tile(0xFF1C4049, 10, MINT));
                     bg.addState(SELECTION[1], ui.tile(0xFF1C4049, 10, MINT));
+                    bg.addState(SELECTION[2], ui.tile(0xFF1C4049, 10, MINT));
                     row.setBackground(bg);
                     View chip = new View(ui.activity);
                     LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(ui.dp(17), ui.dp(17));
@@ -247,6 +280,16 @@ final class StudioDialogs {
         }) : null;
         if (models) {
             s.add(reload, 41, 12);
+            reload.setOnKeyListener((v, code, event) -> {
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                        list.requestFocus();
+                        if (names.length > 0) list.setSelection(names.length - 1);
+                    }
+                    return true;
+                }
+                return false;
+            });
             list.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
                     s.subtitle.setText((i + 1) + " / " + names.length + "    ·    左右翻页，上下选择");
@@ -255,9 +298,10 @@ final class StudioDialogs {
             });
         }
         list.setOnKeyListener((v, code, event) -> {
-            // Let the remote reach Refresh from either end of a long catalogue.
-            if (models && ((code == KeyEvent.KEYCODE_DPAD_UP && list.getSelectedItemPosition() == 0)
-                    || (code == KeyEvent.KEYCODE_DPAD_DOWN && list.getSelectedItemPosition() == names.length - 1))) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP && list.getSelectedItemPosition() <= 0) {
+                return true;
+            }
+            if (models && code == KeyEvent.KEYCODE_DPAD_DOWN && list.getSelectedItemPosition() >= names.length - 1) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) reload.requestFocus();
                 return true;
             }

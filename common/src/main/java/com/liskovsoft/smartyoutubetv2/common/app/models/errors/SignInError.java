@@ -26,7 +26,7 @@ public class SignInError implements ErrorFragmentData {
     @Override
     public void onAction() {
         if (guestHome) SearchPresenter.instance(mContext).startSearch("");
-        else YTSignInPresenter.instance(mContext).start();
+        else YTSignInPresenter.instance(mContext).startOrSelectAccount();
     }
 
     @Override

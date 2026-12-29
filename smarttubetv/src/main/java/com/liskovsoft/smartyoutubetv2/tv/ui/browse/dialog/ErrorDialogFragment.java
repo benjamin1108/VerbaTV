@@ -66,6 +66,10 @@ public class ErrorDialogFragment extends ErrorSupportFragment implements BrowseS
         }
 
         if (mDialogData instanceof SignInError && ((SignInError) mDialogData).isGuestHome()) {
+            Button mButton = (Button) Helpers.getField(this, "mButton");
+            if (mButton != null) {
+                mButton.setVisibility(View.GONE);
+            }
             ViewGroup frame = getView().findViewById(R.id.error_frame);
             if (frame.findViewById(R.id.verba_guest_home) == null) {
                 LayoutInflater.from(getContext()).inflate(R.layout.verba_guest_home, frame, true);
@@ -84,7 +88,7 @@ public class ErrorDialogFragment extends ErrorSupportFragment implements BrowseS
                     }
                 });
                 frame.findViewById(R.id.verba_guest_sign_in).setOnClickListener(
-                        v -> YTSignInPresenter.instance(v.getContext()).start());
+                        v -> YTSignInPresenter.instance(v.getContext()).startOrSelectAccount());
                 frame.findViewById(R.id.verba_guest_studio).setOnClickListener(v ->
                         SettingsGridFragment.openSetting(v.getContext(),
                                 () -> AppDataSourceManager.openCaptionSettings(v.getContext())));

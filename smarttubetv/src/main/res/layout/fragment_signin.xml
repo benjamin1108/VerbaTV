@@ -30,10 +30,12 @@
             android:layout_marginTop="34dp">
             <TextView android:id="@+id/signin_later" android:focusable="true" android:clickable="true"
                 android:layout_width="130dp" android:layout_height="46dp" android:gravity="center"
+                android:nextFocusRight="@+id/signin_browser"
                 android:background="@drawable/verba_button" android:textSize="16sp"
                 android:textColor="#F4FAFF" android:text="稍后登录"/>
             <TextView android:id="@+id/signin_browser" android:focusable="true" android:clickable="true"
                 android:layout_width="166dp" android:layout_height="46dp" android:gravity="center"
+                android:nextFocusLeft="@+id/signin_later"
                 android:background="@drawable/verba_button" android:textSize="16sp" android:visibility="gone"
                 android:layout_marginStart="12dp" android:textColor="#F4FAFF" android:text="在浏览器中打开"/>
         </LinearLayout>

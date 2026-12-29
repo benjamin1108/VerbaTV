@@ -65,7 +65,9 @@
 
         <activity android:name="dev.luma.youtubetv.SettingsActivity"
                   android:exported="false"
-                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
+                  android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection"
+                  android:screenOrientation="unspecified"
+                  android:theme="@style/Verba.Theme.Studio"/>
         <!-- Lazy WorkManager init. See MainApplication#getWorkManagerConfiguration -->
         <provider
             android:name="androidx.startup.InitializationProvider"

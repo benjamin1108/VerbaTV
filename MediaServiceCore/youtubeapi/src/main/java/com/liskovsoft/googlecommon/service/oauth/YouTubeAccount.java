@@ -16,6 +16,7 @@ public class YouTubeAccount implements Account {
     private boolean mHasChannel;
     private String mPageIdToken;
     private String mChannelName;
+    private String mDatasyncIdToken;
 
     public static YouTubeAccount from(AccountInt accountInt) {
         YouTubeAccount account = new YouTubeAccount();
@@ -27,6 +28,7 @@ public class YouTubeAccount implements Account {
         account.mHasChannel = accountInt.hasChannel();
         account.mPageIdToken = accountInt.getPageIdToken();
         account.mChannelName = accountInt.getChannelName();
+        account.mDatasyncIdToken = accountInt.getDatasyncIdToken();
 
         return account;
     }
@@ -49,6 +51,7 @@ public class YouTubeAccount implements Account {
         account.mHasChannel = Helpers.parseBoolean(split, 6, true);
         account.mPageIdToken = Helpers.parseStr(split, 7);
         account.mChannelName = Helpers.parseStr(split, 8);
+        account.mDatasyncIdToken = Helpers.parseStr(split, 9);
 
         account.mImageUrl = YouTubeHelper.avatarBlockFix(account.mImageUrl);
 
@@ -68,10 +71,14 @@ public class YouTubeAccount implements Account {
         return account;
     }
 
+    public void setName(String name) {
+        mName = name;
+    }
+
     @NonNull
     @Override
     public String toString() {
-        return Helpers.mergeData(mId, mName, mImageUrl, mIsSelected, mRefreshToken, mEmail, mHasChannel, mPageIdToken, mChannelName);
+        return Helpers.mergeData(mId, mName, mImageUrl, mIsSelected, mRefreshToken, mEmail, mHasChannel, mPageIdToken, mChannelName, mDatasyncIdToken);
     }
 
     @Override
@@ -154,6 +161,10 @@ public class YouTubeAccount implements Account {
      */
     public String getPageIdToken() {
         return mPageIdToken;
+    }
+
+    public String getDatasyncIdToken() {
+        return mDatasyncIdToken;
     }
 
     public void merge(Account account) {

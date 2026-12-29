@@ -20,11 +20,7 @@
     android:layout_height="match_parent"
     android:focusable="true"
     android:focusableInTouchMode="true"
-    android:descendantFocusability="afterDescendants"
-    android:nextFocusLeft="@id/error_frame"
-    android:nextFocusRight="@id/error_frame"
-    android:nextFocusUp="@id/error_frame"
-    android:nextFocusDown="@id/error_frame">
+    android:descendantFocusability="afterDescendants">
 
     <LinearLayout
         android:layout_width="wrap_content"
@@ -52,9 +48,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:visibility="gone"
-            android:nextFocusLeft="@id/button"
             android:nextFocusRight="@id/button"
-            android:nextFocusUp="@id/button"
             android:nextFocusDown="@id/button"
             style="?android:attr/buttonStyle"/>
     </LinearLayout>

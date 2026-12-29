@@ -152,6 +152,11 @@ public class PlayerUIController extends BasePlayerController {
             return;
         }
 
+        if (getPlayer().toggleAiCaptions()) {
+            setSubtitleButtonState();
+            return;
+        }
+
         boolean enabled = buttonState == PlayerUI.BUTTON_ON;
 
         // First run
@@ -199,7 +204,7 @@ public class PlayerUIController extends BasePlayerController {
 
         AppDialogPresenter settingsPresenter = getAppDialogPresenter();
 
-        settingsPresenter.appendSingleButton(UiOptionItem.from("AI 双语字幕", item -> {
+        settingsPresenter.appendSingleButton(UiOptionItem.from(getContext().getString(R.string.verba_captions), item -> {
             settingsPresenter.closeDialog();
             com.liskovsoft.smartyoutubetv2.common.misc.AppDataSourceManager.openCaptionSettings(getContext());
         }));
@@ -213,6 +218,9 @@ public class PlayerUIController extends BasePlayerController {
                     UiOptionItem.from(subtitleOrigFormats,
                             option -> {
                                 FormatItem format = UiOptionItem.toFormat(option);
+                                if (!format.isDefault()) {
+                                    getPlayer().setAiCaptionsEnabled(false);
+                                }
                                 enableSubtitleForChannel(!format.isDefault());
                                 getPlayer().setFormat(format);
                                 getPlayerData().setFormat(format);
@@ -230,6 +238,9 @@ public class PlayerUIController extends BasePlayerController {
                     UiOptionItem.from(subtitleAutoFormats,
                             option -> {
                                 FormatItem format = UiOptionItem.toFormat(option);
+                                if (!format.isDefault()) {
+                                    getPlayer().setAiCaptionsEnabled(false);
+                                }
                                 enableSubtitleForChannel(!format.isDefault());
                                 getPlayer().setFormat(format);
                                 getPlayerData().setFormat(format);
@@ -355,6 +366,7 @@ public class PlayerUIController extends BasePlayerController {
         getPlayer().setChannelIcon(null);
         getPlayer().setButtonState(R.id.action_playlist_add, PlayerUI.BUTTON_OFF);
         getPlayer().setButtonState(R.id.lb_control_closed_captioning, PlayerUI.BUTTON_OFF);
+        getPlayer().setButtonState(R.id.verba_ai_settings, PlayerUI.BUTTON_OFF);
         getPlayer().setButtonState(R.id.action_video_speed, PlayerUI.BUTTON_OFF);
         getPlayer().setButtonState(R.id.action_chat, PlayerUI.BUTTON_OFF);
         getPlayer().setButtonState(R.id.action_subscribe, PlayerUI.BUTTON_OFF);
@@ -890,7 +902,10 @@ public class PlayerUIController extends BasePlayerController {
             return;
         }
 
-        getPlayer().setButtonState(R.id.lb_control_closed_captioning, isSubtitleEnabled() && isSubtitleSelected() ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+        boolean aiEnabled = getPlayer().isAiCaptionsEnabled();
+        getPlayer().setButtonState(R.id.verba_ai_settings, aiEnabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+        getPlayer().setButtonState(R.id.lb_control_closed_captioning,
+                (aiEnabled || (isSubtitleEnabled() && isSubtitleSelected())) ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
     }
 
     private void startTempBackgroundMode(Class<?> clazz) {

@@ -172,7 +172,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         // We should use internal progress manager because it's used in many places like Exo engine etc.
         // ProgressBar.setRootView already called at this moment.
         ProgressBarManager.setup(getProgressBarManager(), (ViewGroup) root);
-        mCaptions = new dev.luma.youtubetv.NativeCaptions(root, this);
+        mCaptions = new dev.luma.youtubetv.NativeCaptions(root, this, this::syncAiCaptionButtons);
 
         return root;
     }
@@ -847,6 +847,34 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public void setCaptionSource(String videoId, MediaItemFormatInfo info) {
         if (mCaptions != null) mCaptions.bind(videoId, info);
+    }
+
+    @Override
+    public boolean hasAiCaptions() {
+        return mCaptions != null && mCaptions.hasAiCaptions();
+    }
+
+    @Override
+    public boolean isAiCaptionsEnabled() {
+        return mCaptions != null && mCaptions.isAiCaptionsEnabled();
+    }
+
+    @Override
+    public boolean toggleAiCaptions() {
+        return mCaptions != null && mCaptions.toggleAiCaptions();
+    }
+
+    @Override
+    public void setAiCaptionsEnabled(boolean enabled) {
+        if (mCaptions != null) mCaptions.setAiCaptionsEnabled(enabled);
+    }
+
+    private void syncAiCaptionButtons() {
+        boolean aiEnabled = isAiCaptionsEnabled();
+        setButtonState(R.id.verba_ai_settings, aiEnabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+        FormatItem subtitleFormat = getSubtitleFormat();
+        boolean nativeSelected = subtitleFormat != null && !subtitleFormat.isDefault();
+        setButtonState(R.id.lb_control_closed_captioning, (aiEnabled || nativeSelected) ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
     }
 
     @Override

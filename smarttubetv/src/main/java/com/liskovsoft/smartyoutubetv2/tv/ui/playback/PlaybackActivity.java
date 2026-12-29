@@ -201,7 +201,7 @@ public class PlaybackActivity extends LeanbackActivity {
 
     @Override
     protected void onPause() {
-        boolean hasDialogBug = AppDialogPresenter.instance(this).isDialogShown() && Build.VERSION.SDK_INT <= 23;
+        boolean hasDialogBug = (AppDialogPresenter.instance(this).isDialogShown() || getViewManager().isNewViewPending()) && Build.VERSION.SDK_INT <= 23;
         boolean isScreenOff = getPlayerData().getBackgroundMode() != PlayerData.BACKGROUND_MODE_DEFAULT && Utils.isHardScreenOff(this);
 
         if (hasDialogBug || isScreenOff) {

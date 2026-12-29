@@ -82,9 +82,15 @@ public final class ProviderChecks {
     private static void profiles() throws Exception {
         Identity owner = Identity.signed("Identical display", "One@example.invalid", null, null);
         Identity brand = Identity.signed("Identical display", "one@example.invalid", "page-two", null);
+        Identity personal = Identity.signed("Personal User", "12 位订阅者", null, null, "datasync:108001||");
+        Identity personalRenamed = Identity.signed("New Name", "13 位订阅者", null, null, "datasync:108001||");
+        Identity personalOther = Identity.signed("Personal User", "12 位订阅者", null, null, "datasync:108002||");
         check(owner.id.equals(Identity.signed("Renamed", "one@example.invalid", null, null).id), "stable identity");
         check(!owner.id.equals(brand.id), "brand isolation");
+        check(personal.id.equals(personalRenamed.id), "personal account without email/handle stays stable");
+        check(!personal.id.equals(personalOther.id) && !personal.id.equals(brand.id), "personal fallback isolation");
         denied(() -> Identity.signed("Identical display", null, null, null));
+        denied(() -> Identity.signed("Personal User", "12 位订阅者", null, null, "   "));
         String legacy = "youtube.translation.settings.v1";
         JSONObject old = new JSONObject().put("endpoint", "https://unrelated.invalid/v1")
                 .put("apiKey", "fixture-legacy").put("model", "manual").put("targetLanguage", "中文");

@@ -40,18 +40,18 @@ final class SpotlightView extends FrameLayout {
         addView(artwork, new LayoutParams(width * 62 / 100, -1, Gravity.RIGHT));
         scrim(GradientDrawable.Orientation.LEFT_RIGHT, width * 62 / 100, -1, Gravity.RIGHT,
                 0xff080e17, 0xdf080e17, 0x55080e17, 0x00080e17, 0x00080e17);
-        scrim(GradientDrawable.Orientation.TOP_BOTTOM, -1, dp(92), Gravity.TOP, 0xd0080e17, 0x00080e17);
-        scrim(GradientDrawable.Orientation.BOTTOM_TOP, -1, dp(83), Gravity.BOTTOM, 0xff080e17, 0x00080e17);
+        scrim(GradientDrawable.Orientation.TOP_BOTTOM, -1, dp(96), Gravity.TOP, 0xe8080e17, 0x00080e17);
+        scrim(GradientDrawable.Orientation.BOTTOM_TOP, -1, dp(72), Gravity.BOTTOM, 0xff080e17, 0x00080e17);
 
         copy = new LinearLayout(context);
         copy.setOrientation(LinearLayout.VERTICAL);
         copy.setGravity(Gravity.CENTER_VERTICAL);
         addView(copy, new LayoutParams(width * 56 / 100, -1, Gravity.START));
-        contextLine = line(copy, 14, 0xff5de8d0, 1);
-        headline = line(copy, 27, 0xfff4f8fa, 2);
+        contextLine = line(copy, 13, 0xff5de8d0, 1);
+        headline = line(copy, 24, 0xfff4f8fa, 2);
         headline.setTypeface(Typeface.DEFAULT_BOLD);
-        headline.setPadding(0, dp(5), 0, dp(8));
-        metadata = line(copy, 15, 0xffb4c4d3, 1);
+        headline.setPadding(0, dp(4), 0, dp(6));
+        metadata = line(copy, 14, 0xffb4c4d3, 1);
     }
 
     private void scrim(GradientDrawable.Orientation direction, int w, int h, int gravity, int... colors) {
@@ -76,7 +76,7 @@ final class SpotlightView extends FrameLayout {
     }
 
     void bind(Video video, boolean firstRow) {
-        copy.setPadding(dp(55), firstRow ? dp(65) : 0, 0, 0);
+        copy.setPadding(dp(55), firstRow ? dp(52) : 0, 0, dp(6));
         int category = video.isLive ? R.string.badge_live :
                 video.isUpcoming ? R.string.verba_upcoming :
                 video.isShorts ? R.string.header_shorts :
@@ -95,6 +95,17 @@ final class SpotlightView extends FrameLayout {
         thumbnail = video.getCardImageUrl();
         // Avoid a full-size fetch for every key repeat when holding the D-pad.
         postDelayed(loadImage, 130);
+    }
+
+    void clear() {
+        removeCallbacks(loadImage);
+        backdrop = null;
+        thumbnail = null;
+        contextLine.setText("");
+        headline.setText("");
+        metadata.setText("");
+        requests.clear(artwork);
+        artwork.setImageDrawable(null);
     }
 
     private void loadImage() {

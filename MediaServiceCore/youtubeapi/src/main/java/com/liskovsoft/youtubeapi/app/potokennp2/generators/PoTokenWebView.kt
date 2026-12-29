@@ -92,7 +92,7 @@ internal class PoTokenWebView private constructor(
             Log.e(TAG, "The WebView's renderer is gone, crashed: %s", didCrash)
 
             // What failed before stays the error: the renderer may have died of it
-            if (initError == null) onInitializationErrorCloseAndCancel(RendererGoneException(didCrash)) else close()
+            if (initError == null) onInitializationErrorCloseAndCancel(RendererGoneException(didCrash)) else runOnMainThread { close() }
         }
     }
 

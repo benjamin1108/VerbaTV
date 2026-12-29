@@ -79,13 +79,29 @@ public class YTSignInPresenter extends SignInPresenter {
                                 getView().close();
                             }
 
-                            AccountSelectionPresenter.instance(getContext()).show(true);
+                            java.util.List<com.liskovsoft.mediaserviceinterfaces.oauth.Account> accounts =
+                                    mService.getSignInService().getAccounts();
+                            if (accounts != null && accounts.size() > 1) {
+                                AccountSelectionPresenter.instance(getContext()).show(true);
+                            } else {
+                                BrowsePresenter.instance(getContext()).refresh(false);
+                            }
                         }
                  );
     }
 
     public void start() {
-        super.start();
         RxHelper.disposeActions(mSignInAction);
+        super.start();
+    }
+
+    public void startOrSelectAccount() {
+        java.util.List<com.liskovsoft.mediaserviceinterfaces.oauth.Account> accounts =
+                mService.getSignInService().getAccounts();
+        if (accounts != null && !accounts.isEmpty() && mService.getSignInService().getSelectedAccount() == null) {
+            AccountSelectionPresenter.instance(getContext()).show(true);
+        } else {
+            start();
+        }
     }
 }

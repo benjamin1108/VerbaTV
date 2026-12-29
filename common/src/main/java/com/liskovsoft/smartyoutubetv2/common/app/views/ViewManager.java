@@ -420,6 +420,11 @@ public class ViewManager {
     //    mIsMoveToBackEnabled = enable;
     //}
 
+    public void markPendingExternalView() {
+        mPendingActivityMs = System.currentTimeMillis();
+        mPendingActivityClass = null;
+    }
+
     public boolean isNewViewPending() {
         return System.currentTimeMillis() - mPendingActivityMs < 1_000;
     }

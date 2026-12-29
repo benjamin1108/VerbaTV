@@ -101,14 +101,20 @@ public final class TranslationSettings {
         }
 
         static Identity signed(String name, String byline, String page, String channel) throws IOException {
+            return signed(name, byline, page, channel, null);
+        }
+
+        static Identity signed(String name, String byline, String page, String channel, String fallbackKey) throws IOException {
             String email = clean(byline).toLowerCase(Locale.ROOT);
             String handle = clean(channel).toLowerCase(Locale.ROOT);
             String pageId = clean(page);
+            String fallback = clean(fallbackKey);
             String key;
             if (!pageId.isEmpty()) key = "page:" + pageId;
             else if (email.indexOf('@') > 0) key = "email:" + email;
             else if (handle.startsWith("@") && handle.length() > 1) key = "channel:" + handle;
             else if (email.startsWith("@") && email.length() > 1) key = "channel:" + email;
+            else if (!fallback.isEmpty()) key = "account:" + fallback;
             else throw new IOException("账号标识尚未就绪，请稍后再试。");
             return new Identity(clean(name).isEmpty() ? "YouTube 账号" : clean(name), key, false);
         }

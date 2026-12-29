@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 public final class NativeCaptions implements AutoCloseable, MediaServiceManager.AccountChangeListener {
     private CaptionStyle style;
     private final PlaybackView player;
+    private final Runnable onStateChanged;
     private final Context app;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final View overlay, original;
@@ -47,12 +48,21 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private Future<?> request;
     private String videoId;
     private MediaItemFormatInfo source;
-    private boolean resumed, bilingual, firstTranslation;
+    private String cachedVideoId;
+    private EnglishCaptions.Result cachedTrack;
+    private String activeSignature;
+    private boolean resumed, bilingual, firstTranslation, active;
+    private boolean sessionVisible = true;
     private int generation;
     private String status = "";
 
     public NativeCaptions(View root, PlaybackView player) {
+        this(root, player, null);
+    }
+
+    public NativeCaptions(View root, PlaybackView player, Runnable onStateChanged) {
         this.player = player;
+        this.onStateChanged = onStateChanged;
         app = root.getContext().getApplicationContext();
         translator = new CaptionTranslator(app);
         overlay = root.findViewById(R.id.verba_captions);
@@ -64,13 +74,36 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     @Override public void onAccountChanged(Account account) {
         ui.post(() -> {
-            if (resumed && source != null) load();
+            if (resumed && source != null) reload(false);
         });
+    }
+
+    public boolean hasAiCaptions() {
+        return active;
+    }
+
+    public boolean isAiCaptionsEnabled() {
+        return active && sessionVisible;
+    }
+
+    public boolean toggleAiCaptions() {
+        if (!active) return false;
+        sessionVisible = !sessionVisible;
+        applyVisibilityState(false);
+        return true;
+    }
+
+    public void setAiCaptionsEnabled(boolean enabled) {
+        if (!active) return;
+        if (sessionVisible != enabled || !enabled) {
+            sessionVisible = enabled;
+            applyVisibilityState(!enabled);
+        }
     }
 
     public void select(String id) {
         if (TextUtils.equals(videoId, id)) return;
-        cancel();
+        resetVideoState();
         source = null;
         videoId = id;
     }
@@ -79,26 +112,40 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         if (id == null || (info.getVideoId() != null && !id.equals(info.getVideoId()))) return;
         select(id);
         source = info;
-        if (resumed) load();
+        if (resumed) reload(false);
     }
 
     public void resume() {
-        if (resumed) return;
         resumed = true;
-        if (source != null) load();
+        if (source != null) reload(false);
     }
 
     public void stop() {
         resumed = false;
-        cancel();
-    }
-
-    private void cancel() {
         generation++;
         ui.removeCallbacks(tick);
         if (request != null) request.cancel(true);
         request = null;
+        original.setAlpha(1f);
+        overlay.setVisibility(View.GONE);
+    }
+
+    private void resetVideoState() {
+        generation++;
+        ui.removeCallbacks(tick);
+        if (request != null) request.cancel(true);
+        request = null;
+        cachedVideoId = null;
+        cachedTrack = null;
+        sessionVisible = true;
+        deactivate();
+    }
+
+    private void deactivate() {
+        active = false;
+        activeSignature = null;
         translator.clear();
+        ui.removeCallbacks(tick);
         original.setAlpha(1f);
         overlay.setVisibility(View.GONE);
         setText(english, "");
@@ -106,12 +153,34 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         style = null;
         status = "";
         firstTranslation = false;
+        notifyStateChanged();
     }
 
-    private void load() {
-        cancel();
-        final int epoch = generation;
+    private void applyVisibilityState(boolean revealNativeWhenHidden) {
+        ui.removeCallbacks(tick);
+        if (active && sessionVisible) {
+            original.setAlpha(0f);
+            if (resumed) render();
+        } else {
+            overlay.setVisibility(View.GONE);
+            original.setAlpha(!active || revealNativeWhenHidden ? 1f : 0f);
+        }
+        notifyStateChanged();
+    }
+
+    private void notifyStateChanged() {
+        if (onStateChanged != null) onStateChanged.run();
+    }
+
+    private void reload(boolean forceTrack) {
+        final int epoch = ++generation;
+        if (request != null) request.cancel(true);
+        request = null;
         final MediaItemFormatInfo info = source;
+        final String vid = videoId;
+        if (info == null || vid == null) return;
+        final EnglishCaptions.Result existingTrack =
+                (!forceTrack && vid.equals(cachedVideoId)) ? cachedTrack : null;
         request = loader.submit(() -> {
             TranslationSettings settings;
             CaptionStyle loadedStyle;
@@ -121,30 +190,64 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 settings.requireCurrent();
             } catch (IOException e) {
                 notice(epoch, "无法读取 AI 字幕设置，请重新保存");
+                ui.post(() -> {
+                    if (generation == epoch) deactivate();
+                });
                 return;
             }
-            if (TranslationSettings.OFF.equals(settings.mode) || !settings.isConfigured()) return;
+            if (TranslationSettings.OFF.equals(settings.mode) || !settings.isConfigured()) {
+                ui.post(() -> {
+                    if (generation == epoch) deactivate();
+                });
+                return;
+            }
             try {
-                JSONArray candidates = asTracks(info.getSubtitles());
-                EnglishCaptions.Result track = EnglishCaptions.loadTracks(candidates, this::fetch);
+                EnglishCaptions.Result track = existingTrack != null
+                        ? existingTrack
+                        : EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch);
                 if (Thread.currentThread().isInterrupted()) return;
                 if (track.cues.isEmpty()) {
-                    notice(epoch, track.error.isEmpty() ? "本视频没有可翻译的英文字幕" : track.error);
+                    if (!track.error.isEmpty()) notice(epoch, track.error);
+                    ui.post(() -> {
+                        if (generation != epoch) return;
+                        cachedVideoId = vid;
+                        cachedTrack = track;
+                        deactivate();
+                    });
                     return;
                 }
+                final String translatorSig = vid + "\0" + settings.accountId + "\0"
+                        + (settings.provider == null ? "" : settings.provider.name()) + "\0"
+                        + settings.endpoint + "\0" + settings.model + "\0"
+                        + settings.targetLanguage + "\0" + settings.apiKey;
                 ui.post(() -> {
                     if (generation != epoch) return;
+                    cachedVideoId = vid;
+                    cachedTrack = track;
                     style = loadedStyle;
                     style.apply(overlay, english, translated, 1f);
-                    bilingual = TranslationSettings.BILINGUAL.equals(settings.mode);
-                    translator.setTrack(videoId, track.kind, track.cues, settings);
-                    Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size());
-                    original.setAlpha(0f);
-                    render();
+                    boolean nextBilingual = TranslationSettings.BILINGUAL.equals(settings.mode);
+                    boolean modeChanged = bilingual != nextBilingual;
+                    bilingual = nextBilingual;
+                    if (!translatorSig.equals(activeSignature)) {
+                        activeSignature = translatorSig;
+                        sessionVisible = true;
+                        firstTranslation = false;
+                        status = "";
+                        translator.setTrack(vid, track.kind, track.cues, settings);
+                        Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size());
+                    } else if (!active || modeChanged) {
+                        sessionVisible = true;
+                    }
+                    active = true;
+                    applyVisibilityState(false);
                 });
             } catch (JSONException | RuntimeException failure) {
                 // Never log the signed URL, the subtitle text, or a provider response.
                 notice(epoch, "英文字幕加载失败，已保留播放器原字幕");
+                ui.post(() -> {
+                    if (generation == epoch) deactivate();
+                });
             }
         });
     }
@@ -190,7 +293,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     }
 
     private void render() {
-        if (!resumed || source == null) return;
+        if (!resumed || source == null || !active || !sessionVisible || style == null) return;
         long now = player.getPositionMs();
         if (now >= 0) {
             CaptionTranslator.Frame frame = translator.update(now);
@@ -230,6 +333,10 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     @Override public void close() {
         MediaServiceManager.instance().removeAccountListener(this);
         stop();
+        cachedVideoId = null;
+        cachedTrack = null;
+        activeSignature = null;
+        active = false;
         source = null;
         translator.close();
         loader.shutdownNow();

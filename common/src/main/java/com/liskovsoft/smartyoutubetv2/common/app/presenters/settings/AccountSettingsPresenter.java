@@ -86,13 +86,6 @@ public class AccountSettingsPresenter extends BasePresenter<Void> {
 
         List<OptionItem> optionItems = new ArrayList<>();
 
-        optionItems.add(UiOptionItem.from(
-                getContext().getString(R.string.dialog_account_none), optionItem -> {
-                    AccountSelectionPresenter.instance(getContext()).selectAccount(null);
-                    settingsPresenter.closeDialog();
-                }, true
-        ));
-
         CharSequence accountName = " (" + getContext().getString(R.string.dialog_account_none) + ")";
 
         int index = -1;
@@ -111,6 +104,13 @@ public class AccountSettingsPresenter extends BasePresenter<Void> {
                 accountName = " (" + getSimpleName(account) + ")";
             }
         }
+
+        optionItems.add(UiOptionItem.from(
+                getContext().getString(R.string.dialog_account_none), optionItem -> {
+                    AccountSelectionPresenter.instance(getContext()).selectAccount(null);
+                    settingsPresenter.closeDialog();
+                }, getSignInService().getSelectedAccount() == null
+        ));
 
         String categoryTitle = getContext().getString(R.string.dialog_account_list);
         settingsPresenter.appendRadioCategory(categoryTitle, optionItems);

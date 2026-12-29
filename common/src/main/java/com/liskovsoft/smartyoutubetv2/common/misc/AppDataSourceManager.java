@@ -18,6 +18,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.PlayerSetti
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.RemoteControlSettingsPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SearchSettingsPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SubtitleSettingsPresenter;
+import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem.VideoPreset;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 
@@ -39,6 +40,7 @@ public class AppDataSourceManager {
     }
 
     public static void openCaptionSettings(Context context) {
+        ViewManager.instance(context).markPendingExternalView();
         android.content.Intent intent = new android.content.Intent()
                 .setClassName(context, "dev.luma.youtubetv.SettingsActivity");
         if (!(context instanceof android.app.Activity)) intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -50,7 +52,8 @@ public class AppDataSourceManager {
 
         settingItems.add(new SettingsItem(
                 context.getString(R.string.settings_accounts), () -> AccountSettingsPresenter.instance(context).show(), R.drawable.settings_account));
-        settingItems.add(new SettingsItem("AI 双语字幕", () -> openCaptionSettings(context), R.drawable.settings_subtitles));
+        settingItems.add(new SettingsItem(
+                context.getString(R.string.verba_captions), () -> openCaptionSettings(context), R.drawable.settings_subtitles));
         settingItems.add(new SettingsItem(
                 context.getString(R.string.settings_remote_control), () -> RemoteControlSettingsPresenter.instance(context).show(), R.drawable.settings_cast));
         settingItems.add(new SettingsItem(

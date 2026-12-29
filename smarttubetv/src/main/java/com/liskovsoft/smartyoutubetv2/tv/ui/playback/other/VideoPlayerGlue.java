@@ -8,6 +8,7 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.drawable.DrawableCompat;
 import androidx.leanback.media.PlaybackGlueHost;
 import androidx.leanback.media.PlaybackTransportControlGlue;
 import androidx.leanback.media.PlayerAdapter;
@@ -134,6 +135,26 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         putAction(new RotateAction(context));
         putAction(new FlipAction(context));
         putAction(new SoundOffAction(context));
+        putAction(createAiCaptionsAction(context));
+    }
+
+    private Action createAiCaptionsAction(Context context) {
+        MultiAction action = new MultiAction(R.id.verba_ai_settings) {};
+        Drawable baseOff = ContextCompat.getDrawable(context, R.drawable.verba_cc_spark);
+        Drawable baseOn = ContextCompat.getDrawable(context, R.drawable.verba_cc_spark);
+        Drawable offDrawable = baseOff == null ? null : DrawableCompat.wrap(baseOff.mutate());
+        Drawable onDrawable = baseOn == null ? null : DrawableCompat.wrap(baseOn.mutate());
+        if (offDrawable != null) {
+            DrawableCompat.setTint(offDrawable, 0xFFF4F8FA);
+        }
+        if (onDrawable != null) {
+            DrawableCompat.setTint(onDrawable, ActionHelpers.getIconHighlightColor(context));
+        }
+        action.setDrawables(new Drawable[]{offDrawable, onDrawable});
+        String label = context.getString(R.string.verba_captions);
+        action.setLabels(new String[]{label, label});
+        action.setIndex(TwoStateAction.INDEX_OFF);
+        return action;
     }
 
     @Override
@@ -200,8 +221,7 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         // Does nothing
         super.onCreateSecondaryActions(adapter);
 
-        adapter.add(new Action(R.id.verba_ai_settings, "AI 双语字幕", null,
-                ContextCompat.getDrawable(getContext(), R.drawable.verba_cc_spark)));
+        adapter.add(mActions.get(R.id.verba_ai_settings));
 
         // MAX: 7 items. But with custom modification it supports more.
         // Origin: {@link androidx.leanback.widget.ControlBarPresenter#MAX_CONTROLS}
@@ -554,7 +574,13 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
 
     private void disableAction(Action action) {
         Drawable icon = action.getIcon();
-        action.setIcon(ActionHelpers.createDrawable(getContext(), (BitmapDrawable) icon, ActionHelpers.getIconGrayedOutColor(getContext())));
+        if (icon instanceof BitmapDrawable) {
+            action.setIcon(ActionHelpers.createDrawable(getContext(), (BitmapDrawable) icon, ActionHelpers.getIconGrayedOutColor(getContext())));
+        } else if (icon != null) {
+            Drawable wrapped = DrawableCompat.wrap(icon.mutate());
+            DrawableCompat.setTint(wrapped, ActionHelpers.getIconGrayedOutColor(getContext()));
+            action.setIcon(wrapped);
+        }
         invalidateUi(action);
     }
 

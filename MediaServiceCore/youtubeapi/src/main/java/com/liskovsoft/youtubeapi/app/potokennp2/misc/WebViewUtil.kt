@@ -20,13 +20,9 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "WebViewUtil"
 
-// This offscreen WebView never joins the Activity view tree. Keep all creation, callbacks
-// and disposal on the same Looper. Chromium may still dispatch its own work to the main thread.
-private val viewHandler by lazy {
-    val thread = android.os.HandlerThread("VerbaView")
-    thread.start()
-    Handler(thread.looper)
-}
+// Android binds WebView (and Chromium's process-wide UI state) to the main Looper, and
+// onRenderProcessGone is delivered there. Keep creation, callbacks and disposal on it.
+private val viewHandler by lazy { Handler(Looper.getMainLooper()) }
 
 internal const val potLibPrefix = "potokennp2/"
 

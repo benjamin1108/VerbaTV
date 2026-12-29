@@ -2,6 +2,7 @@ package dev.luma.youtubetv;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -13,6 +14,11 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.liskovsoft.sharedutils.locale.LocaleContextWrapper;
+import com.liskovsoft.sharedutils.locale.LocaleUpdater;
+import com.liskovsoft.smartyoutubetv2.common.misc.GlobalKeyTranslator;
+import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -79,20 +85,28 @@ public final class SettingsActivity extends Activity {
     private StudioUi ui;
     private StudioDialogs dialogs;
     private StudioPreview preview;
-    private TextView status, save, secondary;
+    private TextView status, save, resetStyle, secondary;
     private FrameLayout page;
     private Draft draft;
     private ModelDirectory pending;
     private Dialog waiting;
+    private GlobalKeyTranslator keyTranslator;
     private boolean saving;
     private boolean checkOnStart;
-    private boolean checkingAccount;
+
+    @Override protected void attachBaseContext(Context base) {
+        Context wrapped = base == null ? null
+                : LocaleContextWrapper.wrap(base, LocaleUpdater.getSavedLocale(base), MotherActivity.getCachedDisplayMetrics());
+        super.attachBaseContext(wrapped);
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setResult(RESULT_CANCELED);
+        keyTranslator = new GlobalKeyTranslator(this);
+        keyTranslator.apply();
         ui = new StudioUi(this);
         dialogs = new StudioDialogs(ui);
         page = ui.canvas();
@@ -173,22 +187,31 @@ public final class SettingsActivity extends Activity {
             panels[i].setClipChildren(false);
             ui.place(page, panels[i], 36, 137, 358, 296);
         }
+        tabs[0].setNextFocusLeftId(tabs[0].getId());
+        tabs[0].setNextFocusRightId(tabs[1].getId());
+        tabs[1].setNextFocusLeftId(tabs[0].getId());
+        tabs[1].setNextFocusRightId(tabs[1].getId());
 
         save = ui.button("保存并返回", true, this::save);
-        secondary = ui.button("取消", false, () -> {
-            if (draft.tab == 1) {
-                draft.style = new CaptionStyle();
-                draft.changed = true;
-                render();
-                preview.explain("已恢复默认样式", "保存后生效，翻译服务和密钥保持不变。", OPEN);
-            } else finish();
-        });
+        resetStyle = ui.button("默认样式", false, () -> dialogs.ask(
+                "恢复默认字幕样式？",
+                "还原字幕颜色、字号、位置和背景透明度。当前翻译服务、模型与密钥不会改变。",
+                "恢复默认", () -> {
+                    draft.style = new CaptionStyle();
+                    draft.changed = true;
+                    render();
+                    preview.explain("已恢复默认样式", "保存后生效，翻译服务和密钥保持不变。", OPEN);
+                }, "取消", () -> {}));
+        secondary = ui.button("取消", false, this::onBackPressed);
         save.setId(View.generateViewId());
+        resetStyle.setId(View.generateViewId());
         secondary.setId(View.generateViewId());
         ui.place(page, save, 36, 456, 218, 46);
+        ui.place(page, resetStyle, 190, 456, 104, 46);
         ui.place(page, secondary, 265, 456, 129, 46);
-        save.setOnFocusChangeListener(actionListener(save, true));
-        secondary.setOnFocusChangeListener(actionListener(secondary, false));
+        save.setOnFocusChangeListener(actionListener(save, 0));
+        resetStyle.setOnFocusChangeListener(actionListener(resetStyle, 1));
+        secondary.setOnFocusChangeListener(actionListener(secondary, 2));
 
         for (int tab = 0; tab < 2; tab++) {
             int height = tab == 0 ? 58 : 49;
@@ -215,15 +238,15 @@ public final class SettingsActivity extends Activity {
         rows.get(SECTIONS[draft.tab][0]).view.requestFocus();
     }
 
-    private View.OnFocusChangeListener actionListener(TextView action, boolean primary) {
+    private View.OnFocusChangeListener actionListener(TextView action, int role) {
         View.OnFocusChangeListener standard = action.getOnFocusChangeListener();
         return (v, focused) -> {
             standard.onFocusChange(v, focused);
             if (!focused) return;
-            if (primary) preview.explain("保存到当前账号",
+            if (role == 0) preview.explain("保存到当前账号",
                     "此电视会记住你为每个服务配置的密钥和模型。开启后，英文字幕将发往所选的翻译服务，可能产生费用。", OPEN);
-            else if (draft.tab == 1) preview.explain("恢复默认样式", "还原字幕颜色、字号、位置和背景。翻译服务不受影响。", OPEN);
-            else preview.explain("放弃本次修改", "退出并保留上次保存的设置。", OPEN);
+            else if (role == 1) preview.explain("恢复默认样式", "还原字幕颜色、字号、位置和背景。翻译服务不受影响。", OPEN);
+            else preview.explain("取消并返回", draft != null && draft.changed ? "若有未保存修改，将询问是否保存或放弃。" : "退出并保留上次保存的设置。", OPEN);
         };
     }
 
@@ -231,10 +254,25 @@ public final class SettingsActivity extends Activity {
         draft.tab = tab;
         panels[tab].setVisibility(View.VISIBLE);
         panels[1 - tab].setVisibility(View.GONE);
-        secondary.setText(tab == 1 ? "恢复默认" : "取消");
+        boolean styleTab = tab == 1;
+        resetStyle.setVisibility(styleTab ? View.VISIBLE : View.GONE);
+        FrameLayout.LayoutParams saveLayout = (FrameLayout.LayoutParams) save.getLayoutParams();
+        saveLayout.width = ui.dp(styleTab ? 146 : 218);
+        save.setLayoutParams(saveLayout);
+        FrameLayout.LayoutParams cancelLayout = (FrameLayout.LayoutParams) secondary.getLayoutParams();
+        cancelLayout.leftMargin = ui.dp(styleTab ? 302 : 265);
+        cancelLayout.width = ui.dp(styleTab ? 92 : 129);
+        secondary.setLayoutParams(cancelLayout);
+        save.setNextFocusLeftId(save.getId());
+        save.setNextFocusRightId(styleTab ? resetStyle.getId() : secondary.getId());
+        resetStyle.setNextFocusLeftId(save.getId());
+        resetStyle.setNextFocusRightId(secondary.getId());
+        secondary.setNextFocusLeftId(styleTab ? resetStyle.getId() : save.getId());
+        secondary.setNextFocusRightId(secondary.getId());
         Field[] fields = SECTIONS[tab];
         int last = rows.get(fields[fields.length - 1]).view.getId();
         save.setNextFocusUpId(last);
+        resetStyle.setNextFocusUpId(last);
         secondary.setNextFocusUpId(last);
         paintTabs();
         render();
@@ -379,9 +417,13 @@ public final class SettingsActivity extends Activity {
     }
 
     private void editKey() {
+        editKey("");
+    }
+
+    private void editKey(String initialValue) {
         Provider p = draft.provider;
         TranslationSettings before = draft.current();
-        dialogs.key(p.label, !before.apiKey.isEmpty(), key -> {
+        dialogs.key(p.label, !before.apiKey.isEmpty(), initialValue, key -> {
             // Validate using a snapshot. Failed requests must never replace a working credential.
             draft.profile.put(p, key, "");
             TranslationSettings candidate = draft.profile.get(p);
@@ -427,7 +469,8 @@ public final class SettingsActivity extends Activity {
                     }
                     String reason = e instanceof IOException && !TextUtils.isEmpty(e.getMessage())
                             ? e.getMessage() : "请检查网络和服务地域。";
-                    dialogs.ask("获取模型失败", reason, "重试", () -> fetchModels(candidate), "更换密钥", this::editKey);
+                    String draftPrefill = TextUtils.equals(candidate.apiKey, draft.current().apiKey) ? "" : candidate.apiKey;
+                    dialogs.ask("获取模型失败", reason, "重试", () -> fetchModels(candidate), "更换密钥", () -> editKey(draftPrefill));
                 });
             }
         });
@@ -485,7 +528,12 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        if (saving || checkingAccount) return true;
+        if (keyTranslator != null) {
+            KeyEvent translated = keyTranslator.translate(event);
+            if (translated == null) return true;
+            event = translated;
+        }
+        if (saving) return true;
         if (preview != null) {
             int key = event.getKeyCode();
             boolean toggle = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PLAY
@@ -517,11 +565,15 @@ public final class SettingsActivity extends Activity {
                 "保存并返回", this::save, "放弃修改", this::finish);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (keyTranslator != null) keyTranslator.apply();
+    }
+
     @Override protected void onStart() {
         super.onStart();
         if (!checkOnStart) return;
         checkOnStart = false;
-        checkingAccount = true;
         worker.execute(() -> {
             String id;
             try {
@@ -532,22 +584,15 @@ public final class SettingsActivity extends Activity {
             final String currentId = id;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing() || checkOnStart) return;
-                if (draft != null && !draft.profile.accountId.equals(currentId)) {
+                if (draft != null && currentId != null && !draft.profile.accountId.equals(currentId)) {
                     recreate();
-                    return;
                 }
-                checkingAccount = false;
-                page.setAlpha(1f);
             });
         });
     }
 
     @Override protected void onStop() {
-        // Never reveal a previous account's profile to a user returning from the account switcher.
         checkOnStart = true;
-        page.setAlpha(0f);
-        cancelRequest();
-        dialogs.close();
         super.onStop();
     }
 

@@ -36,13 +36,12 @@ final class StudioUi {
 
     FrameLayout canvas() {
         FrameLayout root = new FrameLayout(activity);
-        root.setBackgroundColor(INK);
         root.addView(new View(activity) {
             final Paint paint = new Paint();
             @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
                 if (w == 0) return;
                 paint.setShader(new RadialGradient(w * .78f, h * .2f, w * .65f,
-                        new int[]{0xFF183140, 0xFF0E1A29, INK}, null, Shader.TileMode.CLAMP));
+                        new int[]{0xF5183140, 0xF50E1A29, 0xF5080E17}, null, Shader.TileMode.CLAMP));
             }
             @Override protected void onDraw(Canvas canvas) {
                 canvas.drawRect(0, 0, getWidth(), getHeight(), paint);

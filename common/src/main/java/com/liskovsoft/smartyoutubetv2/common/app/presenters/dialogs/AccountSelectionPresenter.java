@@ -13,6 +13,7 @@ import com.liskovsoft.smartyoutubetv2.common.R;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.UiOptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
+import com.liskovsoft.smartyoutubetv2.common.app.presenters.YTSignInPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.base.BasePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AccountSettingsPresenter;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
@@ -71,7 +72,7 @@ public class AccountSelectionPresenter extends BasePresenter<Void> {
     }
 
     private void createAndShowDialog(List<Account> accounts, List<Drawable> icons, boolean force) {
-        if (accounts.size() <= 1 && !force) {
+        if ((accounts == null || accounts.isEmpty()) || (accounts.size() <= 1 && !force)) {
             return;
         }
 
@@ -84,13 +85,6 @@ public class AccountSelectionPresenter extends BasePresenter<Void> {
 
     private void appendAccountSelection(List<Account> accounts, List<Drawable> icons, AppDialogPresenter settingsPresenter) {
         List<OptionItem> optionItems = new ArrayList<>();
-
-        optionItems.add(UiOptionItem.from(
-                getContext().getString(R.string.dialog_account_none), optionItem -> {
-                    selectAccount(null);
-                    settingsPresenter.closeDialog();
-                }, true
-        ));
 
         int index = -1;
 
@@ -105,30 +99,30 @@ public class AccountSelectionPresenter extends BasePresenter<Void> {
             ));
         }
 
+        optionItems.add(UiOptionItem.from(
+                getContext().getString(R.string.dialog_add_account), optionItem -> {
+                    settingsPresenter.closeDialog();
+                    YTSignInPresenter.instance(getContext()).start();
+                }, false
+        ));
+
+        optionItems.add(UiOptionItem.from(
+                getContext().getString(R.string.dialog_account_none), optionItem -> {
+                    selectAccount(null);
+                    settingsPresenter.closeDialog();
+                }, mSignInService.getSelectedAccount() == null
+        ));
+
         settingsPresenter.appendRadioCategory(getContext().getString(R.string.dialog_account_list), optionItems);
     }
 
     private void nextAccountOrDialog(List<Account> accounts) {
         if (accounts == null || accounts.isEmpty()) {
-            AccountSettingsPresenter.instance(getContext()).show();
+            YTSignInPresenter.instance(getContext()).start();
             return;
         }
 
-        Account current = null;
-
-        for (Account account : accounts) {
-            if (account.isSelected()) {
-                current = account;
-                break;
-            }
-        }
-
-        int index = accounts.indexOf(current);
-
-        int nextIndex = index + 1;
-        // null == 'without account'
-        selectAccount(nextIndex == accounts.size() ? null : accounts.get(nextIndex));
-        //selectAccount(accounts.get(nextIndex == accounts.size() ? 0 : nextIndex));
+        show(true);
     }
 
     public void selectAccount(Account account) {
