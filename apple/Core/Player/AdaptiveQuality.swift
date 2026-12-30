@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 extension Movie {
@@ -19,6 +20,7 @@ extension Movie {
 final class AdaptiveQuality {
     private var pending: Task<Void, Never>?
     private var candidate: LocalStream?
+    private var standby: AVPlayer?
     private var nextCheck = 0.0
     private var generation = UUID()
 
@@ -26,13 +28,16 @@ final class AdaptiveQuality {
         generation = UUID()
         pending?.cancel()
         pending = nil
+        standby?.currentItem?.cancelPendingSeeks()
+        standby?.replaceCurrentItem(with: nil)
+        standby = nil
         candidate?.stop()
         candidate = nil
         if reset { nextCheck = 0 }
     }
 
-    func prepare(movie: Movie, source: LocalStream, budget: Int, clock: @escaping () -> Double,
-                 commit: @escaping (LocalStream, URL) -> Bool) {
+    func prepare(movie: Movie, source: LocalStream, budget: Int, speed: Double,
+                 clock: @escaping () -> Double, commit: @escaping (LocalStream, AVPlayer) -> Bool) {
         guard pending == nil, ProcessInfo.processInfo.systemUptime >= nextCheck else { return }
         nextCheck = ProcessInfo.processInfo.systemUptime + 30
         let token = generation
@@ -41,6 +46,8 @@ final class AdaptiveQuality {
             defer {
                 if generation == token {
                     pending = nil
+                    standby?.replaceCurrentItem(with: nil)
+                    standby = nil
                     candidate?.stop()
                     candidate = nil
                 }
@@ -56,6 +63,12 @@ final class AdaptiveQuality {
                 candidate = alternate
                 let url = try await alternate.start()
                 try Task.checkCancellation()
+                let item = AVPlayerItem(url: url)
+                item.preferredForwardBufferDuration = 2
+                let player = AVPlayer(playerItem: item)
+                player.isMuted = true
+                player.actionAtItemEnd = .pause
+                standby = player
                 // AVPlayer requests preceding fragments when attaching a new HLS
                 // item. Include decoder preroll and follow the moving playhead.
                 let start = max(0, clock() - 16)
@@ -68,8 +81,10 @@ final class AdaptiveQuality {
                     try await alternate.store.prepareChapter(at: start + ready + 0.002)
                 }
                 guard await alternate.store.contiguous(from: clock()) >= 1,
+                      try await align(player, speed: speed, clock: clock),
                       await source.store.canAdapt,
-                      generation == token, !Task.isCancelled, commit(alternate, url) else { return }
+                      generation == token, !Task.isCancelled, commit(alternate, player) else { return }
+                standby = nil
                 candidate = nil
                 #if STREAM_LAB
                 Lab.log("switch \(spec.video.height) \(lower.video.height) \(budget)")
@@ -80,5 +95,46 @@ final class AdaptiveQuality {
                 #endif
             }
         }
+    }
+
+
+    // The original player keeps running until the new item can start at the
+    // same position. Never commit a stale seek or a large forward jump.
+    private func align(_ player: AVPlayer, speed: Double, clock: () -> Double) async throws -> Bool {
+        guard let item = player.currentItem else { return false }
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            if item.status != .unknown { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard item.status == .readyToPlay else { return false }
+        for lead in [0.15, 0.30, 0.50] {
+            try Task.checkCancellation()
+            let target = clock() + lead * speed
+            guard target.isFinite else { return false }
+            let time = CMTime(seconds: target, preferredTimescale: 600)
+            guard await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) else { return false }
+            for _ in 0..<70 {
+                try Task.checkCancellation()
+                let position = player.currentTime().seconds
+                let current = clock()
+                if position < current { break }
+                if HandoffTiming.aligned(from: current, to: position),
+                   ReservePolicy.loaded(at: position, ranges: item.loadedTimeRanges.map(\.timeRangeValue)) >= 0.4 {
+                    #if STREAM_LAB
+                    Lab.log("aligned \(current) \(position)")
+                    #endif
+                    return true
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        return false
+    }
+}
+
+enum HandoffTiming {
+    static func aligned(from: Double, to: Double) -> Bool {
+        from.isFinite && to.isFinite && from >= 0 && to >= from && to - from <= 0.05
     }
 }

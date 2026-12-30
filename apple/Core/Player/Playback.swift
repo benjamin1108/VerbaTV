@@ -3,7 +3,7 @@ import Combine
 import Foundation
 
 @MainActor final class Playback: ObservableObject {
-    let av = AVPlayer()
+    @Published private(set) var av = AVPlayer()
     let clip: Clip
     @Published var official = false
     @Published var playing = false
@@ -133,6 +133,10 @@ import Foundation
             item.preferredMaximumResolution = CGSize(width: preferences.quality * 16 / 9, height: preferences.quality)
         }
         av.replaceCurrentItem(with: item)
+        observe(item)
+    }
+
+    private func observe(_ item: AVPlayerItem) {
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
@@ -367,6 +371,7 @@ import Foundation
     }
 
     func setSpeed(_ speed: Double) {
+        adaptation.cancel()
         preferences.speed = max(0.25, min(speed, 4))
         if intended { resume() }
     }
@@ -434,21 +439,29 @@ import Foundation
         guard preferences.quality == 0, intended, firstFrame, navigation.pending == nil,
               !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live else { return }
         let epoch = seekEpoch
-        adaptation.prepare(movie: movie, source: source, budget: budget, clock: { [weak self] in
+        adaptation.prepare(movie: movie, source: source, budget: budget, speed: preferences.speed, clock: { [weak self] in
             self?.av.currentTime().seconds ?? .nan
-        }) { [weak self] alternate, url in
+        }) { [weak self] alternate, ready in
             guard let self, stream === source, epoch == seekEpoch, intended, error == nil,
                   navigation.pending == nil, preferences.quality == 0 else { return false }
             let clock = av.currentTime().seconds
             guard clock.isFinite, clock >= 0, clock + 5 < duration else { return false }
-            startPosition = clock
-            initialSeek = true
+            guard let item = ready.currentItem, item.status == .readyToPlay,
+                  HandoffTiming.aligned(from: clock, to: ready.currentTime().seconds) else { return false }
+            let previous = av
+            let muted = previous.isMuted
+            let volume = previous.volume
             stall = Date()
             ticker?.cancel()
             if let endToken { NotificationCenter.default.removeObserver(endToken) }
+            previous.pause()
             stream = alternate
-            av.pause()
-            attach(url, live: false)
+            ready.volume = volume
+            ready.isMuted = muted
+            item.preferredForwardBufferDuration = 12
+            av = ready
+            observe(item)
+            previous.replaceCurrentItem(with: nil)
             source.stop()
             show("网络波动，已自动调低画质")
             return true

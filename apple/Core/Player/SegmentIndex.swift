@@ -54,7 +54,9 @@ actor SegmentStore {
     private var cookie: Data?
     private var requestNumber = 0
     private var indexes = [Int: SegmentIndex]()
-    private var cache = MediaCache()
+    private var cache = MediaCache(limit: MemoryAllowance.current(retained: 0).maximum)
+    private var memory = MemoryAllowance.current(retained: 0)
+    private var memoryCheckedAt = 0.0
     private var policy = ReservePolicy()
     private var throughput = StreamBandwidth()
     private var rate = 1.0
@@ -199,7 +201,7 @@ actor SegmentStore {
                     let id = "\(part.track)-\(part.index)"
                     let end = index.starts[part.index-1] + index.durations[part.index-1]
                     let saved = cache.insert(id, data: part.data, end: end, consumed: consumed,
-                                             speculative: speculative)
+                                             speculative: speculative, prefetchBudget: memory.prefetch)
                     if !saved && speculative { reachedLimit = true }
                 }
             }
@@ -211,7 +213,9 @@ actor SegmentStore {
         throw StreamFault.expired
     }
 
-    var canAdapt: Bool { !stopped && refusedSegments.isEmpty && !deliveryDenied }
+    var canAdapt: Bool {
+        !stopped && refusedSegments.isEmpty && !deliveryDenied && memory.prefetch >= 4 * MemoryAllowance.mib
+    }
 
     // Give the lower-rate stream the link while this item still has playable
     // data. Deadlines are monotonic and apply only to misses on the old item.
@@ -374,7 +378,18 @@ actor SegmentStore {
         let snapshot = Snapshot(seconds: reserve, budget: budget, bytes: cache.size)
         let now = ProcessInfo.processInfo.systemUptime
         let next = video.0 <= audio.0 ? video.1 : audio.1
+        if now - memoryCheckedAt >= 1 {
+            memoryCheckedAt = now
+            memory = MemoryAllowance.current(retained: cache.size)
+        }
+        if cache.size > memory.prefetch {
+            cache.trimPlayed(through: position, budget: memory.prefetch)
+        }
+        let target = ReserveTarget(network: throughput, speed: rate,
+                                   bitsPerSecond: spec.video.rate + spec.audio.rate, memory: memory)
+        let wantsData = policy.fill(seconds: reserve, target: target)
         #if STREAM_LAB
+        Lab.log("window \(position) \(reserve) \(target.resume) \(target.high) \(throughput.tail) \(memory.prefetch) \(wantsData) \(inflight != nil) \(now < handoffUntil) \(now < backingOffUntil)")
         Lab.log("reserve \(video.0) \(audio.0) \(cache.size) \(throughput.estimate ?? 0) \(budget ?? 0) \(active) \(awaitingDemand) \(reachedLimit) \(deliveryDenied)")
         #endif
         // Leave one scheduling turn for the main actor to start a handoff
@@ -385,7 +400,7 @@ actor SegmentStore {
         }
         guard active, now >= handoffUntil, !deliveryDenied, !reachedLimit, now >= backingOffUntil,
               reserveTask == nil, inflight == nil, awaitingDemand == 0,
-              policy.fill(seconds: reserve, speed: rate), let next, !refusedSegments.contains(next)
+              wantsData, let next, !refusedSegments.contains(next)
         else { return snapshot }
         let id = UUID()
         reserveID = id

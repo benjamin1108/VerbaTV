@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run one real-time AVPlayer scenario into a fresh, private result folder.
-# Usage: bash apple/Scripts/test-buffer.sh normal|wave|retry|abr|shared|real|mit WORKDIR [seconds]
+# Usage: bash apple/Scripts/test-buffer.sh normal|wave|roaming|retry|abr|shared|real|mit WORKDIR [seconds]
 set -euo pipefail
 umask 077
 mode=${1:?scenario required}
@@ -11,7 +11,7 @@ seconds=${3:-1801}
 cd "$(dirname "$0")/../.."
 case "$mode" in
   real|mit) ;;
-  normal|wave|retry|abr|shared)
+  normal|wave|roaming|retry|abr|shared)
     python3 apple/Benchmarks/fixture.py "$work/source"
     if [[ $mode == abr || $mode == shared ]]; then
       python3 apple/Benchmarks/fixture.py --low "$work/low"

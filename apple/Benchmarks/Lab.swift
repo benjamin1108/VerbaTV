@@ -3,7 +3,8 @@ import Foundation
 
 enum Lab {
     #if os(tvOS) && targetEnvironment(simulator)
-    static let mode = "wave"
+    static let mode = CommandLine.arguments.contains("--shared") ? "shared"
+        : CommandLine.arguments.contains("--roaming") ? "roaming" : "wave"
     static let origin = URL.cachesDirectory.appendingPathComponent("source")
     #else
     static let mode = CommandLine.arguments[1]
@@ -87,13 +88,17 @@ actor Fixture {
     func send(milliseconds ms: Int, low: Bool) async throws -> (Data, Double) {
         let n = max(1, ms / 4000 + 1)
         let bucket = (ms - 28000) / 120000
-        let slow = ms >= 28000 && ["wave","retry"].contains(Lab.mode) && seen.insert(bucket).inserted
+        let slow = ms >= 28000 && ["wave","retry","roaming"].contains(Lab.mode) && seen.insert(bucket).inserted
         if slow, Lab.mode == "retry" { throw HTTPFailure(status: 503) }
-        let latency = slow ? 20.11 : 0.11
+        // Independent long-tail latency and changing transfer capacity.
+        let region = (ms / 20_000) % 4
+        let variable = Lab.mode == "roaming"
+        let latency = slow ? 20.11 : variable ? [0.11, 0.45, 1.35, 0.32][region] : 0.11
         try await Task.sleep(for: .seconds(latency))
         let bytes = try packet(n: n, initial: ms == 0, low: low)
         let limited = ["abr", "shared"].contains(Lab.mode) && Lab.now > 3
-        let bandwidth: Double = limited ? 310_000 : 5_000_000
+        let path: [Double] = [5_000_000, 1_400_000, 680_000, 2_200_000]
+        let bandwidth: Double = variable ? path[region] : limited ? 310_000 : 5_000_000
         let queue = Lab.mode == "shared" ? max(0, available - Lab.now) : 0
         let duration = Double(bytes.count * 8) / bandwidth
         available = Lab.now + queue + duration

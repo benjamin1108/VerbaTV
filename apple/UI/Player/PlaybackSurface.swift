@@ -31,7 +31,7 @@ final class PictureWindow: ObservableObject {
 }
 
 struct PlaybackSurface: UIViewRepresentable {
-    let playback: Playback
+    @ObservedObject var playback: Playback
     let picture: PictureWindow
     var fill = false
 
@@ -50,6 +50,7 @@ struct PlaybackSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: AVSurfaceView, context: Context) {
+        if view.playerLayer.player !== playback.av { view.playerLayer.player = playback.av }
         view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     }
 

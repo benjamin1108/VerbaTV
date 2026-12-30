@@ -11,11 +11,12 @@ extension Checks {
         require(ReservePolicy.loaded(at: 3, ranges: ranges) == 6, "ignore non-contiguous future data")
         require(ReservePolicy.loaded(at: 10, ranges: ranges) == 0, "do not bridge a gap")
         var policy = ReservePolicy()
-        require(policy.fill(seconds: 12, speed: 1), "fill before short outage")
-        require(policy.fill(seconds: 32, speed: 1), "retain hysteresis up to target")
-        require(!policy.fill(seconds: 50, speed: 1), "bounded high water")
-        require(!policy.fill(seconds: 32, speed: 1), "no high-water oscillation")
-        require(policy.fill(seconds: 32, speed: 2), "account for speed")
+        let original = ReserveTarget(high: 42, resume: 27)
+        require(policy.fill(seconds: 12, target: original), "fill before short outage")
+        require(policy.fill(seconds: 32, target: original), "retain hysteresis up to target")
+        require(!policy.fill(seconds: 50, target: original), "bounded high water")
+        require(!policy.fill(seconds: 32, target: original), "no high-water oscillation")
+        require(policy.fill(seconds: 32, target: ReserveTarget(high: 84, resume: 54)), "account for speed")
         var cache = MediaCache(limit: 32)
         cache.insert("1", data: Data(count: 25), end: 4)
         cache.insert("2", data: Data(count: 23), end: 8)
@@ -33,6 +34,10 @@ extension Checks {
 
 extension Checks {
     static func adaptationSafety() throws {
+        require(HandoffTiming.aligned(from: 10, to: 10.04), "aligned player can take over")
+        require(!HandoffTiming.aligned(from: 10, to: 9.999), "no backward step")
+        require(!HandoffTiming.aligned(from: 10, to: 10.051), "no forward leap")
+        require(!HandoffTiming.aligned(from: .nan, to: 10), "no invalid clock")
         var pressure = StreamBandwidth()
         pressure.record(bytes: 40_000, elapsed: 5)
         require(pressure.budget(speed: 1, demand: 550_000, reserve: 4) == nil, "isolated slow response")

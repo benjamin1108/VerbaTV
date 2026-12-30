@@ -110,7 +110,8 @@ def summary(path, output=None):
             writer.writerows(rows)
     mode = by_kind["start"][0][1][0] if by_kind["start"] else None
     first = by_kind["advancing"][0][0] if by_kind["advancing"] else None
-    last = records[-1][0] if records else 0
+    terminal = by_kind["complete"] or by_kind["fatal"]
+    last = terminal[0][0] if terminal else records[-1][0] if records else 0
     frames = by_kind["decoded"]
     seeks = seek_data(records, bool(frames))
     samples = [(t, float(a[0]), float(a[1]), int(a[2])) for t, a in by_kind["sample"]
@@ -138,23 +139,30 @@ def summary(path, output=None):
     if waiting is not None:
         waits.append((waiting, round(last - waiting, 3)))
     stalls = [(t, duration) for t, duration in waits if duration >= .75]
-    # Use the last sampled playhead, never the greatest future loaded timestamp.
+    # Dynamic windows carry the exact playhead used by the store. Earlier
+    # comparison runs only had a recent sample and the two track endpoints.
     reserve, recovery = [], []
-    low = None
-    position = None
+    low, position = None, None
+    has_windows = bool(by_kind["window"])
     for t, kind, args in records:
+        if first is None or t < first or t > last:
+            continue
         if kind in ("seek", "item"):
             position = None
         elif kind == "sample":
             position = (t, float(args[0]))
-        elif kind == "reserve" and position and t - position[0] <= .4 and args[5] == "true":
+        if has_windows and kind == "window":
+            value = float(args[1])
+        elif not has_windows and kind == "reserve" and position and t - position[0] <= .4 and args[5] == "true":
             value = max(0, min(float(args[0]), float(args[1])) - position[1])
-            reserve.append(value)
-            if value < 10 and low is None:
-                low = t
-            elif value >= 10 and low is not None:
-                recovery.append(round(t - low, 3))
-                low = None
+        else:
+            continue
+        reserve.append(value)
+        if value < 10 and low is None:
+            low = t
+        elif value >= 10 and low is not None:
+            recovery.append(round(t - low, 3))
+            low = None
     duration = round(last - first, 3) if first is not None else 0
     cache = max((r["retained_bytes"] or 0 for r in rows), default=0)
     refusals = [int(d[0]) for _, d in by_kind["refused"]]
@@ -182,8 +190,25 @@ def summary(path, output=None):
         reasons.append("quality")
     if mode == "retry" and not any(r["error"] == 503 for r in rows):
         reasons.append("no_503")
-    if mode == "wave" and not any((r["ttfb_s"] or 0) > 20 for r in rows):
+    if mode in ("wave", "roaming") and not any((r["ttfb_s"] or 0) > 20 for r in rows):
         reasons.append("no_wave")
+    if mode == "roaming" and len({round(r["ttfb_s"], 2) for r in rows if r["ttfb_s"]}) < 4:
+        reasons.append("no_variability")
+    if mode in ("normal", "wave", "roaming", "retry") and by_kind["switch"]:
+        reasons.append("unexpected_switch")
+    if any(float(d[1]) < float(d[0]) or float(d[1]) - float(d[0]) > .05 for _, d in by_kind["aligned"]):
+        reasons.append("misaligned_switch")
+    if mode in ("normal", "wave", "roaming", "retry", "shared", "abr") and not reserve:
+        reasons.append("no_reserve_probe")
+    if any(a[1] - b[1] > .25 and not any(a[0] <= s["at_s"] < b[0] for s in seeks)
+           for a, b in zip(samples, samples[1:])):
+        reasons.append("clock_regression")
+    # Treat a long gap in decoded samples as inconclusive if there is no
+    # corresponding clock advance. Preserve both maxima in the report.
+    if any((b[0] - a[0]) - (float(b[1][0]) - float(a[1][0])) >= .75
+           and not any(a[0] <= s["at_s"] < b[0] for s in seeks)
+           for a, b in zip(frames, frames[1:])):
+        reasons.append("decode_gap")
     return dict(mode=mode, passed=not reasons, failures=reasons, observed_s=duration,
                 startup_s=first, first_decoded_s=frames[0][0] if frames else None,
                 last_decoded_clock=float(frames[-1][1][0]) if frames else None,
@@ -193,7 +218,12 @@ def summary(path, output=None):
                 stalls=stalls, stall_s=round(sum(d for t, d in stalls), 3),
                 short_waits=[(t, d) for t, d in waits if d < .75],
                 buffer_s=distribution(active_buffer), proxy_s=distribution(reserve),
+                high_water_s=distribution([float(d[3]) for _, d in by_kind["window"]]),
+                resume_s=distribution([float(d[2]) for _, d in by_kind["window"]]),
+                tail_s=distribution([float(d[4]) for _, d in by_kind["window"]]),
                 low_recovery_s=recovery, peak_bytes=cache, seeks=seeks,
+                alignment_s=[round(float(d[1])-float(d[0]), 5) for _, d in by_kind["aligned"]],
+                first_28s_request=next((r["start_s"] for r in rows if r["target_ms"] >= 28000), None),
                 batches=len(rows), payload_bytes=sum(r["bytes"] or 0 for r in rows),
                 mbps=distribution([r["mbps"] for r in rows if r["mbps"] and not r["refused"]]),
                 ttfb_s=distribution([r["ttfb_s"] for r in rows if r["ttfb_s"] is not None]),

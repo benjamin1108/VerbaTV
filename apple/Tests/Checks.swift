@@ -203,6 +203,7 @@ struct Checks {
         try wire()
         try chapterNavigation()
         try bufferPolicy()
+        dynamicWindow()
         try adaptationSafety()
         try await bufferRecovery()
         try await mediaTransport()

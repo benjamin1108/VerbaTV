@@ -6,9 +6,12 @@ umask 077
 mkdir -p "${1:?work folder required}"
 work=$(cd "$1" && pwd)
 cd "$(dirname "$0")/../.."
-result=$(mktemp -d "$work/tvos-wave.XXXXXX")
+mode=${2:-wave}
+[[ "$mode" == "wave" || "$mode" == "roaming" || "$mode" == "shared" ]] || exit 2
+result=$(mktemp -d "$work/tvos-$mode.XXXXXX")
 echo "Results saved in $result"
 python3 apple/Benchmarks/fixture.py "$work/source"
+if [[ $mode == shared ]]; then python3 apple/Benchmarks/fixture.py --low "$work/low"; fi
 sim=
 cleanup() {
   if [[ -n "$sim" ]]; then
@@ -29,8 +32,8 @@ mkdir -p "$result/apple" "$result/$fonts"
 cp "$fonts"/{jakarta_medium,noto_sc_semibold}.ttf "$result/$fonts/"
 cp -R apple/{Verba.xcodeproj,Core,TV,UI,TV-Info.plist,Mobile.xcconfig} "$result/apple"
 cp apple/Benchmarks/Lab.swift "$result/apple/TV/Player/PlayerAcceptance.swift"
-shasum -a 256 apple/Core/Player/*.swift >"$result/sources.sha256"
-xcodebuild -project "$result/apple/Verba.xcodeproj" -scheme VerbaTV -configuration Debug -jobs 2 \
+shasum -a 256 apple/Core/Player/*.swift apple/UI/Player/PlaybackSurface.swift >"$result/sources.sha256"
+xcodebuild -project "$result/apple/Verba.xcodeproj" -scheme VerbaTV -configuration Debug -jobs 2 ARCHS="$(uname -m)" \
   -destination 'generic/platform=tvOS Simulator' -derivedDataPath "$result/build" CODE_SIGN_IDENTITY=- \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG VERBA_PLAYER_QA STREAM_LAB' build >"$result/build.log" 2>&1
 (cd "$result" && shasum -a 256 -c sources.sha256)
@@ -41,7 +44,8 @@ xcrun simctl install "$sim" "$result/build/Build/Products/Debug-appletvsimulator
 cache="$(xcrun simctl get_app_container "$sim" "$bundle" data)/Library/Caches"
 mkdir -p "$cache"
 cp -R "$work/source" "$cache/"
-xcrun simctl launch "$sim" "$bundle" --verba-buffer-qa
+if [[ $mode == shared ]]; then cp -R "$work/low" "$cache/"; fi
+xcrun simctl launch "$sim" "$bundle" --verba-buffer-qa "--$mode"
 for i in {1..390}; do
   sleep 5
   if [[ ! -f "$cache/verba-lab.log" ]]; then
