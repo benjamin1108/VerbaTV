@@ -33,6 +33,8 @@ public final class CaptionTranslatorChecks {
     private static final CountDownLatch repairing = new CountDownLatch(1), allowRepair = new CountDownLatch(1);
     private static volatile boolean partialPreview, join;
     private static volatile String brokenReply;
+    private static volatile JSONObject lastInput;
+    private static volatile JSONArray supplied;
     private static final List<String> previewBatches = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private static final class Fixture extends HttpsURLConnection {
@@ -64,8 +66,9 @@ public final class CaptionTranslatorChecks {
                 JSONObject body = new JSONObject(sent.toString("UTF-8"));
                 String input = body.getJSONArray("messages").getJSONObject(1).getString("content");
                 JSONObject data = new JSONObject(input);
+                lastInput = data;
                 JSONArray cues = data.getJSONArray("cues");
-                boolean proof = data.has("before");
+                boolean proof = "review".equals(data.getString("stage"));
                 String first = cues.getJSONObject(0).getString("text");
                 if (proof) {
                     String prompt = body.getJSONArray("messages").getJSONObject(0).getString("content");
@@ -87,13 +90,15 @@ public final class CaptionTranslatorChecks {
                     JSONObject cue = cues.getJSONObject(i);
                     if (proof && proofBatches.size() == 1 && i == 1) continue;
                     if (!proof && partialPreview && i == 1) { partialPreview = false; continue; }
-                    reversed.put(cue.put("text", (proof ? "精 " : "译 ") + cue.getString("text")));
+                    reversed.put(new JSONObject().put("id", cue.getInt("id"))
+                            .put("text", (proof ? "精 " : "译 ") + cue.getString("text")));
                 }
                 if (proof && join && cues.length() == 3) {
                     require(cues.getJSONObject(0).getInt("joinThrough") == 1, "Only short adjacent lines may join");
                     reversed = new JSONArray("[{ids:[0,1],text:'他昨天来过。'},{id:2,text:'真的吗？'}]");
                 }
-                JSONObject message = new JSONObject().put("content", new JSONObject().put("cues", reversed).toString());
+                JSONObject message = new JSONObject().put("content", new JSONObject().put("cues",
+                        supplied == null ? reversed : supplied).toString());
                 String reply = new JSONObject().put("choices",
                         new JSONArray().put(new JSONObject().put("message", message))).toString();
                 if (proof && proofBatches.size() == 1) brokenReply = reply;
@@ -192,7 +197,72 @@ public final class CaptionTranslatorChecks {
         }
         reviewChecks(cache, settings);
         displayChecks(cache);
+        accuracyChecks(cache, settings);
         System.out.println("Caption clock, seek cancellation, whole-track translation, cache and failure checks passed.");
+    }
+
+    private static void accuracyChecks(File cache, TranslationSettings settings) throws Exception {
+        String benchmark = "a good gross rental yield should be around 1% of the property's value per month.";
+        String actual = "This is 1.7% per year";
+        List<String> sources = Arrays.asList("Consider this example.", benchmark + " " + actual,
+                "The price", "is high.");
+        String wrong = "好的毛租金收益率应约为房价每月1%，即每年1.7%";
+        try (TranslationService client = new TranslationService()) {
+            supplied = new JSONArray().put(new JSONObject().put("id", 0).put("text", wrong));
+            try {
+                client.translate(settings, sources.subList(1, 2), "Consider this example.", "The price is high.", new int[]{0}, true);
+                throw new AssertionError("Two independent statements collapsed into one false conversion");
+            } catch (TranslationService.InvalidReply rejected) {
+                require(rejected.partial == null || rejected.partial.get(0) == null, "Never cache half a subtitle");
+            }
+            int sent = requests.get();
+            supplied = new JSONArray("[{id:2,text:'这里的年收益率只有1.7%'},{id:0,text:'举个例子'},"
+                    + "{id:1,text:'理想月租金约为房价的1%。'},{ids:[3,4],text:'房价很高'}]");
+            List<String> result = client.translate(settings, sources, "", "", new int[]{2,3,3,3}, true);
+            JSONArray sentRows = lastInput.getJSONArray("cues");
+            require(requests.get() == sent + 1 && sentRows.length() == 5
+                    && benchmark.equals(sentRows.getJSONObject(1).getString("text"))
+                    && actual.equals(sentRows.getJSONObject(2).getString("text")),
+                    "Keep both claims as independent IDs within one request");
+            require(lastInput.getJSONArray("allowedMerges").toString().equals("[[3,4]]"),
+                    "Never offer a merge across a split statement");
+            require(result.size() == 4 && result.get(1).equals("理想月租金约为房价的1%。这里的年收益率只有1.7%")
+                    && CaptionBatch.width(result, 2) == 2 && CaptionBatch.width(result, 3) == 0,
+                    "Reassemble both statements on one clock and preserve unrelated merge metadata");
+            for (String bad : new String[]{"年收益率为17%", "月收益率为1.7%", "年收益率很低", "即每年1.7%"}) {
+                supplied = new JSONArray("[{id:0,text:'举个例子'},{id:1,text:'理想月租金为房价的1%'},"
+                        + "{id:2,text:'" + bad + "'},{id:3,text:'房价'},{id:4,text:'很高'}]");
+                try {
+                    client.translateBatch(settings, sources);
+                    throw new AssertionError("Unsafe numeric translation: " + bad);
+                } catch (TranslationService.InvalidReply rejected) {
+                    require(rejected.partial != null && rejected.partial.size() == 4 && rejected.partial.get(1) == null
+                            && "举个例子".equals(rejected.partial.get(0)) && "很高".equals(rejected.partial.get(3)),
+                            "Retry only the affected original subtitle");
+                }
+            }
+            supplied = new JSONArray("[{id:0,text:'该比例为0.5％'},{id:1,text:'相当于每千人中有5人，即0.50%'}]");
+            require(client.translate(settings, "The share is .5%. That equals 5 in 1000 or 0.5%.")
+                    .equals("该比例为0.5％。相当于每千人中有5人，即0.50%"), "Permit an explicit equivalence");
+            require(CaptionPlan.units("Dr. Li lives in the U.S. today. Does he? Yes.") == 3,
+                    "Titles and initials are not sentence boundaries");
+        } finally { supplied = null; }
+        List<CaptionCue> many = new ArrayList<>();
+        for (int i = 0; i < 20; i++) many.add(new CaptionCue(1000L*i, 1000L*i+1000, "Part " + i + ". Next. End."));
+        int sent = requests.get();
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            t.setTrack("dense", "manual", many, settings);
+            waitFor(t, 0, f -> f.translatedCount == 20);
+            require(requests.get() == sent + 5 && t.displayAt(19000).translation.equals("译 Part 19.译 Next.译 End."),
+                    "Reserve three IDs per cue without splitting the timing or exceeding the request limit");
+            require(lastInput.getString("before").equals("Part 16. Next. End. Part 17. Next. End.")
+                    && lastInput.getString("after").isEmpty(), "Preview includes only neighbouring context");
+            t.setTrack("dense", "manual", many, settings);
+            waitFor(t, 19000, f -> f.translatedCount == 20);
+            require(requests.get() == sent + 5 && t.displayAt(19000).translation.equals("译 Part 19.译 Next.译 End."),
+                    "Cache complete subtitles, not individual sentences");
+        }
+        System.out.println("Multi-sentence translation, percentage facts, timing, partial recovery and remapped merges passed.");
     }
 
     private static void displayChecks(File cache) throws Exception {

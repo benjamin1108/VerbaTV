@@ -179,13 +179,14 @@ public final class CaptionTranslator implements AutoCloseable {
         if (first < 0) first = t.pending.nextSetBit(0);
         List<Integer> indices = new ArrayList<>();
         List<String> source = new ArrayList<>();
-        int chars = 0;
+        int chars = 0, units = 0;
         // Translate the currently visible line and a little context first. Larger batches fill the rest.
         int size = urgent ? Math.min(3, t.batchSize) : t.batchSize;
         for (int i = first; i >= 0 && source.size() < size; i = t.pending.nextSetBit(i + 1)) {
-            if (review != null && (i >= priority + 8 || (!indices.isEmpty() && i > first + indices.size()))) break;
+            if ((review != null && i >= priority + 8) || i > first + indices.size()) break;
             String text = t.cues.get(i).text;
-            if (chars + text.length() > TranslationService.MAX_BATCH_CHARS) break;
+            units += CaptionPlan.units(text);
+            if (units > TranslationService.MAX_BATCH_CUES || chars + text.length() > TranslationService.MAX_BATCH_CHARS) break;
             indices.add(i);
             source.add(text);
             chars += text.length();
@@ -196,7 +197,9 @@ public final class CaptionTranslator implements AutoCloseable {
             List<String> translated;
             long started = now();
             try {
-                translated = client.translateBatch(t.settings, source);
+                int start = indices.get(0), end = start + indices.size();
+                translated = client.translate(t.settings, source, TranslationService.context(t.cues, start - 2, start),
+                        TranslationService.context(t.cues, end, end + 2), null, false);
             } catch (IOException failure) {
                 List<String> valid = failure instanceof TranslationService.InvalidReply
                         ? ((TranslationService.InvalidReply) failure).partial : null;

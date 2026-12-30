@@ -101,12 +101,6 @@ final class CaptionRefiner {
             readyAt = entered + 2200; // Give the first preview and media segments priority.
         }
 
-        private String context(int index) {
-            if (index < 0 || index >= cues.size()) return "";
-            String line = cues.get(index).text;
-            return line.length() <= 240 ? line : "";
-        }
-
         private void step() {
             if (cache == null) { restore(); return; }
             int first = pending.nextSetBit(Math.max(0, position));
@@ -114,11 +108,12 @@ final class CaptionRefiner {
             if (first < 0) return;
             List<Integer> indices = new ArrayList<>();
             List<String> source = new ArrayList<>();
-            int chars = 0;
+            int chars = 0, units = 0;
             // Contiguous runs make context meaningful. Missing entries become smaller repair jobs.
             for (int i = first; pending.get(i) && indices.size() < batch; i++) {
                 String line = cues.get(i).text;
-                if (chars + line.length() > TranslationService.MAX_BATCH_CHARS) break;
+                units += CaptionPlan.units(line);
+                if (units > TranslationService.MAX_BATCH_CUES || chars + line.length() > TranslationService.MAX_BATCH_CHARS) break;
                 indices.add(i);
                 source.add(line);
                 chars += line.length();
@@ -126,8 +121,10 @@ final class CaptionRefiner {
             long started = now();
             try (TranslationService client = new TranslationService()) {
                 if (cancelled) return;
-                List<String> result = client.translate(settings, source, context(first - 1), context(first + source.size()),
-                        separateBatches > 0 ? null : CaptionBatch.limits(cues, first, indices.size()));
+                int end = first + source.size();
+                List<String> result = client.translate(settings, source, TranslationService.context(cues, first - 2, first),
+                        TranslationService.context(cues, end, end + 2),
+                        separateBatches > 0 ? null : CaptionBatch.limits(cues, first, indices.size()), true);
                 if (cancelled) return;
                 if (separateBatches > 0) separateBatches--;
                 accept(indices, result);

@@ -14,6 +14,7 @@ final class SpeechCues {
     private static final Pattern SOUND = Pattern.compile("^(?:\\[[^\\]]+\\]|\\([^)]*\\)|♪+)$");
     private static final Pattern TURN = Pattern.compile("^(?:>>|[-–—]\\s|[A-Z][\\w.'-]*(?: [A-Z][\\w.'-]*){0,2}:\\s)");
     private static final Pattern END = Pattern.compile(".*[.?!…][\\x22’”')\\]]*$");
+    private static final Pattern BOUNDARY = Pattern.compile("(?<=[.?!])\\s+(?=[A-Z0-9\\x22‘“])");
     private static final String CLAUSE = " and but so because when where while which although yet if then unless as since after before or how ";
     private static final String DANGLING = " a an the that this these those to of for in at on from with your my our is was it would will have has had and or can ";
 
@@ -126,6 +127,26 @@ final class SpeechCues {
 
     static boolean startsTurn(String text) {
         return TURN.matcher(text).lookingAt();
+    }
+
+    static boolean endsSentence(String text) {
+        String word = text.substring(text.lastIndexOf(' ') + 1);
+        return END.matcher(word).matches() && !TITLE.matcher(word).matches();
+    }
+
+    // 仅分割翻译单元，保留人工字幕的原始时间和整行英文。
+    static List<String> sentences(String text, int limit) {
+        List<String> parts = new ArrayList<>();
+        java.util.regex.Matcher boundary = BOUNDARY.matcher(text);
+        int start = 0;
+        while (parts.size() + 1 < limit && boundary.find()) {
+            String part = text.substring(start, boundary.start());
+            if (!endsSentence(part)) continue;
+            parts.add(part);
+            start = boundary.end();
+        }
+        parts.add(text.substring(start));
+        return parts;
     }
 
     private static List<CaptionCue> readable(List<CaptionCue> input, int shortMs) {

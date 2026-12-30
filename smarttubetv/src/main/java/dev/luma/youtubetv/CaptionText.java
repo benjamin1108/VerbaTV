@@ -48,7 +48,7 @@ final class CaptionText {
             CaptionCue cue = cues.get(i), previous = cues.get(i - 1);
             long gap = cue.startMs - previous.endMs;
             if (gap > 550 || gap < -100 || cue.endMs <= previous.endMs ||
-                    SpeechCues.startsTurn(cue.text)) return false;
+                    SpeechCues.endsSentence(previous.text) || SpeechCues.startsTurn(cue.text)) return false;
             total += cue.text.length() + 1;
         }
         return total <= 82;

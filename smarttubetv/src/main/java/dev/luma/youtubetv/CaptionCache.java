@@ -65,6 +65,8 @@ final class CaptionCache {
                 times.putLong(0, cue.startMs).putLong(TIME_BYTES, cue.endMs);
                 hash.update(times.array());
                 add(hash, cue.text);
+                // 只让旧版多句和百分比译文失效，普通字幕仍能直接复用。
+                if (CaptionPlan.needsRefresh(cue.text)) add(identity, "sentence-facts-v1");
                 add(identity, cue.text.trim().replaceAll("\\s+", " "));
                 keys[index++] = hex(identity.digest());
             }
@@ -138,7 +140,8 @@ final class CaptionCache {
                     if (text.trim().isEmpty() || text.length() > TranslationService.MAX_CUE_CHARS * 3) continue;
                     if (lookup == null) {
                         int index = row.getInt(0);
-                        if (index >= 0 && index < saved.length) saved[index] = text;
+                        if (index >= 0 && index < saved.length && !CaptionPlan.needsRefresh(cues.get(index).text))
+                            saved[index] = text;
                     } else {
                         List<Integer> positions = lookup.get(row.getString(0));
                         if (positions == null) continue;
