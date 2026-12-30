@@ -111,13 +111,16 @@ import Foundation
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
                 loadCaptions()
                 let url: URL
-                if let direct = media.direct {
+                if let direct = media.direct(height: preferences.quality) {
                     diagnostics.record(.direct)
                     url = direct
                 } else {
-                    diagnostics.record(.sabr)
-                    let server = try media.stream(height: preferences.quality, audio: selectedAudio, diagnostics: diagnostics)
+                    diagnostics.record(media.route == .indexed ? .indexed : .sabr)
+                    let server = try media.stream(height: preferences.quality, audio: selectedAudio,
+                                                  diagnostics: diagnostics, service: yt)
                     stream = server
+                    await server.store.setPlaybackRate(preferences.speed)
+                    try Task.checkCancellation()
                     url = try await server.start()
                 }
                 try Task.checkCancellation()
@@ -244,6 +247,14 @@ import Foundation
             return
         }
         guard !Task.isCancelled, !committingSeek, av.currentItem === item else { return }
+        if intended, !playing, -stall.timeIntervalSinceNow > 1, let stream,
+           await stream.store.waitingForServer {
+            guard !Task.isCancelled, av.currentItem === item else { return }
+            // Honor an explicit service pause without turning it into a new
+            // playback request when the generic stall timer would have fired.
+            stall = Date()
+            return
+        }
         if intended, -stall.timeIntervalSinceNow > 18 {
             let fault = await stream?.store.deliveryFailure(at: position)
             guard !Task.isCancelled, av.currentItem === item, intended, !committingSeek,
@@ -431,6 +442,9 @@ import Foundation
 
     func setSpeed(_ speed: Double) {
         preferences.speed = max(0.25, min(speed, 4))
+        if let store = stream?.store {
+            Task { [rate = preferences.speed] in await store.setPlaybackRate(rate) }
+        }
         if intended { resume() }
     }
     func setQuality(_ height: Int) {

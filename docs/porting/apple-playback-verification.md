@@ -8,15 +8,21 @@
 
 | 环节 | Android | Apple |
 |---|---|---|
-| 选流 | `VideoLoaderController.java:306–348,526–556`。在允许自适应的默认路径，先尝试 DASH，再判断 SABR，还可能使用直播清单或普通地址。强制编码、直播选项等会改变选择。 | `Core/YouTube/YouTube.swift` 的 Movie 优先采用响应中的可用 HLS 或直接 MP4，回落到本地 HLS 代理的单组 SABR 音视频轨。现场检查的长片走了代理。 |
+| 选流 | `VideoLoaderController.java:306–348,526–556`。在允许自适应的默认路径，先尝试 DASH，再判断 SABR，还可能使用直播清单或普通地址。强制编码、直播选项等会改变选择。 | `apple/Core/YouTube/Movie.swift` 的点播路径按可用性选择有索引的直接音视频双轨、HLS、SABR、合并 MP4。实际长片只有可用的 SABR 路径。 |
 | 账号 | 选中账号后，是否发送授权还取决于客户端支持、用户模式和令牌是否可用。部分端点不使用账号头。 | `Core/Account/GoogleAuth.swift` 负责官方数据接口。该身份能够获准读取资料。媒体播放请求与分片请求走独立上下文，不会把数据 API 的令牌转发给媒体主机。 |
 | 播放器验证 | `SabrProcessor.java:467–491,785–787` 区分等待与要求验证。会话可携带独立的播放器验证信息，空值不能证明已发送。 | 当前原生 Apple 分片客户端没有等价的服务端认可的验证凭据。真实设备出现 [StreamProtectionStatus](../../exoplayer-amzn-2.10.6/library/sabr/src/main/proto/sabr/videostreaming/stream_protection_status.proto) 从 2 变为 3。账号验证成功和分片交付是两项独立结果。 |
-| 续期与重试 | [PendingSessionRefresh](../../exoplayer-amzn-2.10.6/library/sabr/src/main/java/com/google/android/exoplayer2/source/sabr/PendingSessionRefresh.java) 只允许符合条件的等待状态尝试一次普通续期，明确要求验证时不进入此分支。 | 有可用媒体或双轨初始化索引时保留数据。没有可播放数据时报告等待验证，明确要求验证则停止。仅在配置明确失效、要求重新加载或特定暂时性网络故障时允许一次恢复。两端等待时的调度策略仍有差异。 |
+| 续期与重试 | [PendingSessionRefresh](../../exoplayer-amzn-2.10.6/library/sabr/src/main/java/com/google/android/exoplayer2/source/sabr/PendingSessionRefresh.java) 只允许符合条件的等待状态尝试一次普通续期，明确要求验证时不进入此分支。 | 等待时保留已交付媒体。正常点播连续三次等待且无媒体时，若服务允许且没有拒绝或退避，最多请求一次兼容的新配置。章节预检、直播、明确要求验证及 HTTP 401/403 不触发该续期。 |
 | 章节 | `WatchNextHelper.kt` 包含进度条、章节面板和章节实体三类来源。 | `ChapterMetadata.swift` 复用已经发出的 next 响应，校验时间、去重排序，缺失时保留简介解析。点击章节和未缓冲区间的手动定位先确认两条轨道可读，失败时不提交新位置。 |
 
-Android 部分基于仓库源码。无同一用户、同一时刻、同一视频的 Android 成功分片回执，因此无法认定具体使用了哪条路径或携带了有效凭据。数据 API 能力参见 [videos.list](https://developers.google.com/youtube/v3/docs/videos/list)。本次没有变更登录权限、跨主机传递认证信息、变更画质偏好或自动转到其他播放器。
+Android 基于 v0.3.10（25763c24）源码与 SHIELD 同片前台实播。Android 能播放并跳章，无法从现有日志确认当次是否携带或获准了具体的播放器验证信息。数据 API 能力参见 [videos.list](https://developers.google.com/youtube/v3/docs/videos/list)。本次没有变更登录权限、跨主机传递认证信息、变更画质偏好或自动转到其他播放器。
 
-## 冻结与复测
+## 同片复验与源码状态
+
+详见[原生播放器核查和真机同片结果](apple-native-players.md)。SHIELD 通过 90 秒和 3:18 跳章，Apple TV 诊断 Build 12 两处收到明确要求验证的状态 3。诊断后恢复 Build 11。后续源码保留先前的播放 UI 和登录方式，补入分轨索引、会话状态、实际带宽和连续缓冲范围、等待时的有限续期。状态 3 不会进入等待续期。此前冻结用例中的原片连续播放和跳章未通过，后续跳章验证要求至少继续 5 秒。
+
+最新源码的 35 组核心检查通过，VerbaTV、VerbaMobile 分别编译成功。未将后续改动安装到实体设备，未完成长片实播验收。
+
+## 历史验收记录（同片对照前）
 
 - 保留长片实播超过原停止位置、跳章后继续推进至少四秒的要求。分别验证同一真实账号选择下的资料响应、首帧、音频和视频启用状态、停顿、分片状态、章节预检和返回原位置。
 - 旧版对任意 UMP 44 以及 58 状态 3 均给出相同权限文案，拒绝过的章节片段还可能使其他未缓存片段直接失败。新增测试涵盖通用协议错误、重载、验证等待、验证要求、超时、限流和并发请求。只按已交付或失败的范围处理预检，区分正常播放中真正终止整个会话的故障。

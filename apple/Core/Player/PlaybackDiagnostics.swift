@@ -4,7 +4,7 @@ import Foundation
 /// The caller cannot pass text, identifiers, network objects or media metadata.
 final class PlaybackDiagnostics: @unchecked Sendable {
     enum Stage: String, Encodable, Sendable {
-        case request, response, direct, sabr, segment, segmentResponse, redirect
+        case request, response, direct, indexed, sabr, segment, segmentResponse, redirect, pendingWait, renewal, backoff
         case attached, firstFrame, playing, paused, waiting, stall, seek
         case preflight, preflightReady, seekApplied, seekRestored, retry, failure, cancelled, stopped
     }
