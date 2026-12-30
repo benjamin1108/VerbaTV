@@ -1,9 +1,9 @@
 package dev.luma.youtubetv;
 
 import android.content.Context;
-
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
@@ -11,9 +11,16 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
 
-/** Translates one English track in the background. Playback only reads already-timed cues. */
+/** 按播放器时钟安排请求。每个时间片只有一个写入者，读取字幕不等待网络或磁盘。 */
 public final class CaptionTranslator implements AutoCloseable {
+    private static final Logger LOG = Logger.getLogger("VerbaCaptions");
+    private static final long HALF_HOUR = 30 * 60 * 1000L;
+    private static final long START_INTERVAL = 2000;
+    private static final int PARALLEL = 6;
+    private static final int MAX_CONTEXT_CHARS = 512000;
+
     public static final class Frame {
         public final String source, translation, status;
         public final int translatedCount, totalCount;
@@ -28,248 +35,253 @@ public final class CaptionTranslator implements AutoCloseable {
     }
 
     private static final Frame EMPTY = new Frame("", "", "", 0, 0);
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService workers = Executors.newFixedThreadPool(PARALLEL);
+    private final ExecutorService closer = Executors.newSingleThreadExecutor();
     private final File directory;
     private Track track;
-    private CaptionRefiner.Job review;
-    private String video, kind;
-    private long reviewStarted;
-    private boolean announced;
+    private boolean paused, closed;
 
-    synchronized void resumeReview() {
-        if (track == null || !track.enabled || track.cues.isEmpty()) return;
-        if (review != null && !review.cancelled) return;
-        reviewStarted = now();
-        review = CaptionRefiner.SHARED.focus(directory, video, kind, track.cues, track.settings);
-    }
+    public CaptionTranslator(Context context) { this(new File(context.getCacheDir(), "ai-captions")); }
+    CaptionTranslator(File directory) { this.directory = directory; }
 
-    synchronized void leaveReview() {
-        CaptionRefiner.SHARED.leave(review);
-        review = null;
-    }
-
-    synchronized String persistentNotice() {
-        if (track == null || (review != null && review.complete)) return "";
-        if (track.credentialsRejected) return "请检查 AI 字幕的账号与密钥";
-        return track.stopped ? "部分字幕暂用原文" : "";
-    }
-
-    synchronized boolean takeCompletion() {
-        if (review == null || !review.complete || review.fromDisk || announced) return false;
-        announced = true;
-        return true;
-    }
-    private boolean closed;
-
-    public CaptionTranslator(Context context) {
-        this(new File(context.getCacheDir(), "ai-captions"));
-    }
-
-    CaptionTranslator(File directory) {
-        this.directory = directory;
-    }
-
-    public synchronized void setTrack(String videoId, String trackId, List<CaptionCue> cues,
-                                      TranslationSettings settings) {
+    public synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
+                                      long durationMs) {
         clear();
         if (closed || cues == null || settings == null) return;
-        Track next = new Track(cues, settings);
-        video = videoId;
-        kind = trackId;
-        announced = false;
-        track = next;
-        if (!next.enabled || next.pending.isEmpty()) return;
-        worker.execute(() -> {
-            synchronized (this) {
-                if (track != next) return;
+        Track t = track = new Track(cues, settings, durationMs);
+        if (!t.enabled || t.pending.isEmpty()) return;
+        workers.execute(() -> {
+            CaptionCache cache = CaptionCache.open(directory, video, kind, settings, t.cues);
+            String[] saved = cache.read(t.cues.size());
+            int size = 0;
+            for (CaptionCue cue : t.cues) {
+                size += cue.text.length() + 12;
+                if (size > MAX_CONTEXT_CHARS) break;
             }
-            CaptionCache cache = CaptionCache.open(directory, videoId, trackId, settings, next.cues);
-            String[] saved = cache.read(next.cues.size());
+            String source = size > MAX_CONTEXT_CHARS ? null : TranslationService.transcript(t.cues, 0, t.cues.size());
             synchronized (this) {
-                if (track != next) return;
-                next.cache = cache;
+                if (track != t) return;
                 for (int i = 0; i < saved.length; i++) {
-                    if (saved[i] != null && next.pending.get(i)) next.store(i, saved[i]);
+                    if (saved[i] != null && t.pending.get(i)) t.store(i, saved[i]);
                 }
-                next.replaying = next.completed > 0;
-                next.ready = true;
+                t.source = source;
+                t.cache = cache;
             }
         });
     }
 
-    // update() drives preview and cache work. Only displayAt() publishes a choice to the player.
     synchronized Frame displayAt(long positionMs) {
         Frame latest = update(positionMs);
         Track t = track;
         if (t == null || t.cues.isEmpty()) return EMPTY;
-        CaptionRefiner.Job job = review;
-        int i = t.active;
-        // Give asynchronously loaded local caches one tick before committing the first on-screen cue.
-        if (job != null && !job.loaded && !job.cancelled && now() - reviewStarted < 150
-                && i >= 0 && t.cues.get(i).endMs - positionMs > 400 && !t.window.started()) return EMPTY;
-        CaptionWindow.Line line = t.window.at(positionMs, i, t.preceding,
-                i < 0 ? null : t.translations[i], job == null ? null : job.lines,
-                job == null ? null : job.joined, job != null && job.complete);
+        if (t.enabled && t.cache == null && now() - t.created < 150 && t.active >= 0
+                && t.cues.get(t.active).endMs - positionMs > 400 && !t.window.started()) return EMPTY;
+        CaptionWindow.Line line = t.window.at(positionMs, t.active, t.preceding, latest.translation);
         return new Frame(line == null ? "" : line.cue.text, line == null ? "" : line.text,
                 latest.status, latest.translatedCount, latest.totalCount);
     }
 
-    synchronized boolean usingReview() { return track != null && track.window.reviewing(); }
-    synchronized long bufferedSpeech() { return track == null ? 0 : track.window.buffered(); }
-
-    /** Call with the player's media clock, also while paused so finished results become visible. */
-    public synchronized Frame update(long positionMs) {
+    // 播放器在暂停播放时也每 100 ms 调用；按单调时钟错开发送，与上一段何时返回无关。
+    synchronized Frame update(long positionMs) {
         Track t = track;
         if (t == null || t.cues.isEmpty()) return EMPTY;
         int following = t.firstStartingAfter(positionMs);
         int current = following - 1;
-        while (current >= 0 && t.prefixEnd[current] > positionMs
-                && t.cues.get(current).endMs <= positionMs) current--;
+        while (current >= 0 && t.prefixEnd[current] > positionMs && t.cues.get(current).endMs <= positionMs) current--;
         if (current >= 0 && t.cues.get(current).endMs <= positionMs) current = -1;
         t.active = current;
         t.preceding = following - 1;
-        int priority = current < 0 ? following : current;
-        if (priority >= t.cues.size()) priority = 0;
-
-        CaptionRefiner.Job job = review;
-        if (job != null) {
-            job.position = priority;
-            if (job.complete) {
-                // Keep both lines on the very same interval, including short gaps between words.
-                int index = current >= 0 ? current : following - 1;
-                CaptionCue joined = index < 0 ? null : job.joined.get(index);
-                if (joined != null && positionMs >= joined.startMs && positionMs < joined.endMs) {
-                    return new Frame(joined.text, job.lines.get(index), "", t.cues.size(), t.cues.size());
-                }
-                return new Frame(current < 0 ? "" : t.cues.get(current).text,
-                        current < 0 ? "" : job.lines.get(current), "", t.cues.size(), t.cues.size());
-            }
-            // Partial proof belongs to the review buffer, never to the preview slots.
-        }
-        boolean canPreview = job == null || ((job.loaded || job.cancelled || now() - reviewStarted > 300)
-                && !CaptionRefiner.SHARED.throttled());
-        // Skip redundant preview calls deep inside a contiguous refined stretch. Resume lookahead
-        // before reaching the low water mark, and immediately on any uncovered seek.
-        if (job != null && t.window.reviewing() && t.window.buffered() > 16000
-                && job.lines.get(priority) != null && Math.abs(t.lastPosition - positionMs) < 1500) canPreview = false;
-        if (canPreview && t.ready && !t.pending.isEmpty() && !t.stopped) {
+        if (!paused && t.cache != null && !t.pending.isEmpty() && !t.stopped) {
+            int priority = current >= 0 ? current : following < t.cues.size() ? following : 0;
             boolean seek = t.lastPosition >= 0 && Math.abs(positionMs - t.lastPosition) > 5000;
-            // Don't let a replay of translated lines schedule unrelated work elsewhere.
-            // Keep a completed response from an already running request, and resume on a miss.
-            if (seek || (current >= 0 && current < t.lastVisible && positionMs < t.lastPosition)) t.replaying = true;
-            if (t.pending.get(priority) && current >= 0) t.replaying = false;
-            if (seek && t.flight != null && t.pending.get(priority) && !t.flight.contains(priority)) {
-                t.client.close();
-                t.client = new TranslationService();
-                t.flight = null;
-            }
-            if (!t.replaying && t.flight == null && now() >= t.retryAt) schedule(t, priority, t.completed == 0 || seek);
+            if (t.settings.superseded()) pause();
+            else if (seek || now() >= t.nextStart) schedule(t, priority, seek);
         }
-        if (current >= 0) t.lastVisible = current;
         t.lastPosition = positionMs;
-        String source = current < 0 ? "" : t.cues.get(current).text;
         String translated = current < 0 ? null : t.translations[current];
-        return new Frame(source, translated == null ? "" : translated, t.status(), t.completed, t.cues.size());
+        return new Frame(current < 0 ? "" : t.cues.get(current).text, translated == null ? "" : translated,
+                t.status(), t.completed, t.cues.size());
     }
 
-    /** Builds one batch forward from the playhead, then covers earlier cues once the end is reached. */
-    private void schedule(Track t, int priority, boolean urgent) {
-        int first = t.pending.nextSetBit(priority);
-        if (review != null && (first < 0 || first >= priority + 4)) return;
-        if (first < 0) first = t.pending.nextSetBit(0);
-        List<Integer> indices = new ArrayList<>();
-        List<String> source = new ArrayList<>();
-        int chars = 0, units = 0;
-        // Translate the currently visible line and a little context first. Larger batches fill the rest.
-        int size = urgent ? Math.min(3, t.batchSize) : t.batchSize;
-        for (int i = first; i >= 0 && source.size() < size; i = t.pending.nextSetBit(i + 1)) {
-            if ((review != null && i >= priority + 8) || i > first + indices.size()) break;
-            String text = t.cues.get(i).text;
-            units += CaptionPlan.units(text);
-            if (units > TranslationService.MAX_BATCH_CUES || chars + text.length() > TranslationService.MAX_BATCH_CHARS) break;
-            indices.add(i);
-            source.add(text);
-            chars += text.length();
-        }
-        t.flight = indices;
-        TranslationService client = t.client;
-        worker.execute(() -> {
-            List<String> translated;
-            long started = now();
-            try {
-                int start = indices.get(0), end = start + indices.size();
-                translated = client.translate(t.settings, source, TranslationService.context(t.cues, start - 2, start),
-                        TranslationService.context(t.cues, end, end + 2), null, false);
-            } catch (IOException failure) {
-                List<String> valid = failure instanceof TranslationService.InvalidReply
-                        ? ((TranslationService.InvalidReply) failure).partial : null;
-                if (valid != null) t.cache.append(indices, valid);
-                synchronized (this) {
-                    if (track != t || t.flight != indices) return;
-                    CaptionRefiner.logFailure("preview", failure, indices.size(), now() - started);
-                    if (valid != null) {
-                        for (int i = 0; i < indices.size(); i++) {
-                            if (valid.get(i) != null) t.store(indices.get(i), valid.get(i));
-                        }
-                    }
-                    if (review != null) CaptionRefiner.SHARED.throttle(failure);
-                    t.failed(failure);
+    private void schedule(Track t, int priority, boolean seek) {
+        int start = 0;
+        while (t.segments.get(start).end <= priority) start++;
+        Segment current = t.segments.get(start);
+        if (seek && t.pending.get(priority)) {
+            if (current.client != null && current.next != priority) cancel(t, current);
+            if (current.client == null && t.running == PARALLEL) {
+                for (int n = t.segments.size() - 1; n > 0; n--) {
+                    Segment other = t.segments.get((start + n) % t.segments.size());
+                    if (other.client != null) { cancel(t, other); break; }
                 }
-                return;
             }
-            t.cache.append(indices, translated);
-            synchronized (this) {
-                if (track != t || t.flight != indices) return;
-                for (int i = 0; i < indices.size(); i++) t.store(indices.get(i), translated.get(i));
-                t.flight = null;
-                t.batchSize = Math.min(TranslationService.MAX_BATCH_CUES, t.batchSize + 2);
-                t.failures = 0;
-                t.error = "";
-                t.retryAt = 0;
+        }
+        long time = now();
+        if (time < t.nextStart || t.running >= PARALLEL) return;
+        for (int n = 0; n < t.segments.size(); n++) {
+            Segment part = t.segments.get((start + n) % t.segments.size());
+            if (part.client != null || part.stopped || time < part.retryAt) continue;
+            int low = t.pending.nextSetBit(part.start);
+            if (low < 0 || low >= part.end) continue;
+            int from = part == current ? t.pending.nextSetBit(priority) : low;
+            int first = from < 0 || from >= part.end ? low : from;
+            BitSet ids = (BitSet) t.pending.clone();
+            ids.clear(0, part.start);
+            if (ids.length() > part.end) ids.clear(part.end, ids.length());
+            // 只有服务明确拒绝长上下文时，才缩短请求，并在目标两侧保留相邻对白。
+            boolean local = t.source == null || part.local;
+            if (local) {
+                ids.clear(0, first);
+                int limit = Math.min(part.end, first + part.limit);
+                if (ids.length() > limit) ids.clear(limit, ids.length());
             }
-        });
+            TranslationService client = part.client = new TranslationService();
+            part.next = first;
+            t.running++;
+            t.nextStart = time + START_INTERVAL;
+            workers.execute(() -> translate(t, part, client, ids, first, local));
+            return;
+        }
+    }
+
+    private void translate(Track t, Segment part, TranslationService client, BitSet ids, int first, boolean local) {
+        long started = now();
+        int[] count = {0};
+        IOException failure = null;
+        try {
+            String source = local ? TranslationService.transcript(t.cues, Math.max(0, first - 12),
+                    Math.min(t.cues.size(), ids.length() + 12)) : t.source;
+            LOG.info("stage=stream first=" + first + " count=" + ids.cardinality() + " local=" + local);
+            client.stream(t.settings, source, ids, first, (id, text) -> {
+                synchronized (this) {
+                    if (track != t || part.client != client) throw new InterruptedIOException();
+                    t.store(id, text);
+                    count[0]++;
+                    part.next = t.pending.nextSetBit(id + 1);
+                    part.failures = 0;
+                    part.error = "";
+                }
+                t.cache.append(id, text);
+            });
+        } catch (IOException e) {
+            failure = e;
+        } catch (RuntimeException unexpected) {
+            failure = new IOException("字幕服务暂不可用。");
+        }
+        synchronized (this) {
+            if (track != t || part.client != client) return;
+            part.client = null;
+            t.running--;
+            if (failure != null) failed(t, part, failure, count[0] > 0, local);
+        }
+        if (failure != null) {
+            int status = failure instanceof TranslationService.HttpError ? ((TranslationService.HttpError) failure).statusCode : 0;
+            CaptionAudit.write(t.settings, ids.cardinality(), count[0], status, now() - started,
+                    failure.getClass().getSimpleName());
+        }
+    }
+
+    private void failed(Track t, Segment part, IOException failure, boolean progress, boolean local) {
+        part.error = "部分字幕尚未返回。";
+        if (progress) return;
+        part.failures++;
+        long delay = START_INTERVAL << Math.min(part.failures - 1, 5);
+        if (failure instanceof TranslationSettings.AccountChanged) {
+            t.stopped = true;
+        } else if (failure instanceof TranslationService.HttpError) {
+            TranslationService.HttpError http = (TranslationService.HttpError) failure;
+            int code = http.statusCode;
+            if (code == 401 || code == 403) t.stopped = t.credentialsRejected = true;
+            else if (code == 429) {
+                delay = Math.max(30000, http.retryAfterSeconds * 1000L);
+                t.nextStart = Math.max(t.nextStart, now() + delay);
+            } else if ((code == 400 || code == 413) && (!local || part.limit > 1)) {
+                part.local = true;
+                part.limit = Math.max(1, part.limit / 2);
+            } else if (code < 500 && code != 408) t.stopped = true;
+        }
+        if (t.stopped) cancelAll(t);
+        part.stopped = part.failures >= 5;
+        part.retryAt = now() + delay;
+    }
+
+    synchronized String persistentNotice() {
+        if (track == null) return "";
+        if (track.credentialsRejected) return "请检查 AI 字幕的账号与密钥";
+        if (track.stopped) return "部分字幕暂用原文";
+        for (Segment part : track.segments) if (part.stopped) return "部分字幕暂用原文";
+        return "";
+    }
+
+    private void cancel(Track t, Segment part) {
+        part.client.cancel(closer);
+        part.client = null;
+        t.running--;
+    }
+
+    private void cancelAll(Track t) {
+        for (Segment part : t.segments) if (part.client != null) cancel(t, part);
+    }
+
+    synchronized void resume() { paused = false; }
+    synchronized void pause() {
+        paused = true;
+        if (track != null) cancelAll(track);
     }
 
     public synchronized void clear() {
-        leaveReview();
-        if (track != null) track.client.close();
+        if (track != null) cancelAll(track);
         track = null;
     }
 
     @Override public synchronized void close() {
         closed = true;
         clear();
-        worker.shutdownNow();
+        workers.shutdownNow();
+        closer.shutdown();
     }
 
     private static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
 
+    private static final class Segment {
+        final int start, end;
+        int next, failures, limit;
+        boolean stopped, local;
+        long retryAt;
+        String error = "";
+        TranslationService client;
+
+        Segment(int start, int end) {
+            this.start = start;
+            this.end = end;
+            limit = end - start;
+        }
+    }
+
     private static final class Track {
         final List<CaptionCue> cues = new ArrayList<>();
+        final List<Segment> segments = new ArrayList<>();
         final TranslationSettings settings;
         final boolean enabled;
         final long[] prefixEnd;
         final String[] translations;
         final BitSet pending = new BitSet();
-        final BitSet singleRetry = new BitSet();
-        TranslationService client = new TranslationService();
-        CaptionCache cache;
-        List<Integer> flight;
-        int completed, failures, tooLong;
-        int active = -1, preceding = -1;
         final CaptionWindow window;
-        int batchSize = TranslationService.MAX_BATCH_CUES;
-        boolean ready, stopped, replaying, credentialsRejected;
-        int lastVisible = -1;
-        long retryAt, lastPosition = -1;
-        String error = "";
+        final long created = now();
+        CaptionCache cache;
+        String source;
+        int completed, running, tooLong;
+        int active = -1, preceding = -1;
+        boolean stopped, credentialsRejected;
+        long nextStart = created, lastPosition = -1;
 
-        Track(List<CaptionCue> input, TranslationSettings settings) {
+        Track(List<CaptionCue> input, TranslationSettings settings, long duration) {
             this.settings = settings;
-            this.enabled = !TranslationSettings.OFF.equals(settings.mode) && settings.isConfigured();
+            enabled = !TranslationSettings.OFF.equals(settings.mode) && settings.isConfigured();
             for (CaptionCue cue : input) {
                 if (cue != null && cue.endMs > cue.startMs && cue.text != null && !cue.text.trim().isEmpty()) {
                     cues.add(cue);
+                    duration = Math.max(duration, cue.endMs);
                 }
             }
             Collections.sort(cues, (a, b) -> Long.compare(a.startMs, b.startMs));
@@ -277,13 +289,19 @@ public final class CaptionTranslator implements AutoCloseable {
             prefixEnd = new long[cues.size()];
             translations = new String[cues.size()];
             long latestEnd = Long.MIN_VALUE;
+            int start = 0;
             for (int i = 0; i < cues.size(); i++) {
                 CaptionCue cue = cues.get(i);
                 latestEnd = Math.max(cue.endMs, latestEnd);
                 prefixEnd[i] = latestEnd;
                 if (cue.text.length() <= TranslationService.MAX_CUE_CHARS) pending.set(i);
                 else tooLong++;
+                if (duration > 2 * HALF_HOUR && cue.startMs / HALF_HOUR != cues.get(start).startMs / HALF_HOUR) {
+                    segments.add(new Segment(start, i));
+                    start = i;
+                }
             }
+            if (!cues.isEmpty()) segments.add(new Segment(start, cues.size()));
         }
 
         int firstStartingAfter(long position) {
@@ -297,51 +315,20 @@ public final class CaptionTranslator implements AutoCloseable {
         }
 
         void store(int index, String text) {
-            if (!pending.get(index)) return;
             translations[index] = text;
             pending.clear(index);
             completed++;
         }
 
-        void failed(IOException failure) {
-            if (failure instanceof TranslationService.InvalidReply && flight.size() == 1) {
-                int index = flight.get(0);
-                if (singleRetry.get(index)) {
-                    // One permanently malformed cue must not block the rest of the track.
-                    // Leave it out of the cache so a later proof or session can fill it.
-                    pending.clear(index);
-                } else {
-                    singleRetry.set(index);
-                }
-            }
-            flight = null;
-            failures++;
-            long delay = 2000L << Math.min(failures - 1, 5);
-            if (failure instanceof TranslationSettings.AccountChanged) {
-                stopped = credentialsRejected = true;
-            } else if (failure instanceof TranslationService.HttpError) {
-                TranslationService.HttpError http = (TranslationService.HttpError) failure;
-                credentialsRejected = http.statusCode == 401 || http.statusCode == 403;
-                if (http.statusCode == 429) delay = Math.max(30000L, http.retryAfterSeconds * 1000L);
-                else if (http.statusCode < 500 && http.statusCode != 408) stopped = true;
-            } else {
-                batchSize = Math.max(1, batchSize / 2);
-                if (failure instanceof TranslationService.InvalidReply) {
-                    batchSize = failures == 1 ? Math.min(2, batchSize) : 1;
-                    delay = 450L << Math.min(4, failures - 1);
-                }
-            }
-            stopped |= failures >= 5;
-            retryAt = now() + delay;
-            error = failure.getMessage();
-        }
-
         String status() {
             if (TranslationSettings.OFF.equals(settings.mode)) return "";
             if (!enabled) return "设置密钥并选择模型后可翻译英文字幕";
-            if (!error.isEmpty()) return error + (stopped ? " 可手动重试。" : " 将自动重试。");
-            if (pending.isEmpty() && tooLong > 0) return tooLong + " 条字幕过长，已保留原文";
-            return "";
+            if (stopped) return "翻译已停止。";
+            for (Segment part : segments) {
+                if (part.stopped) return "部分字幕暂用原文";
+                if (!part.error.isEmpty()) return part.error + " 将自动重试。";
+            }
+            return pending.isEmpty() && tooLong > 0 ? tooLong + " 条字幕过长，已保留原文" : "";
         }
     }
 }

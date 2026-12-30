@@ -9,7 +9,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -22,15 +21,12 @@ import java.util.Map;
 final class CaptionCache {
     private static final long FILE_LIMIT = 8 * 1024 * 1024;
     private static final long DIRECTORY_LIMIT = 32 * 1024 * 1024;
-    private static final int TIME_BYTES = Long.SIZE / Byte.SIZE;
-    private final File file, legacy;
+    private final File file;
     private final List<CaptionCue> cues;
     private final String[] keys;
-    private int[] widths;
 
-    private CaptionCache(File file, File legacy, List<CaptionCue> cues, String[] keys) {
+    private CaptionCache(File file, List<CaptionCue> cues, String[] keys) {
         this.file = file;
-        this.legacy = legacy;
         this.cues = cues;
         this.keys = keys;
     }
@@ -45,41 +41,27 @@ final class CaptionCache {
     static CaptionCache open(File directory, String video, String track, TranslationSettings settings,
                              List<CaptionCue> cues) {
         try {
-            MessageDigest hash = MessageDigest.getInstance("SHA-256");
-            add(hash, settings.accountId);
-            add(hash, video);
-            add(hash, track);
-            add(hash, settings.endpoint);
-            add(hash, settings.model);
-            add(hash, settings.targetLanguage);
             // One journal per account, video, source track and translation configuration.
             // A timestamp correction elsewhere in the video must not invalidate this line.
             MessageDigest identity = MessageDigest.getInstance("SHA-256");
-            for (String s : new String[] {"lines-v2", settings.accountId, video, track, settings.endpoint,
+            for (String s : new String[] {"full-context-v1", settings.accountId, video, track, settings.endpoint,
                     settings.model, settings.targetLanguage}) add(identity, s);
             String journal = hex(identity.digest());
             String[] keys = new String[cues.size()];
             int index = 0;
-            ByteBuffer times = ByteBuffer.allocate(TIME_BYTES * 2);
             for (CaptionCue cue : cues) {
-                times.putLong(0, cue.startMs).putLong(TIME_BYTES, cue.endMs);
-                hash.update(times.array());
-                add(hash, cue.text);
-                // 只让旧版多句和百分比译文失效，普通字幕仍能直接复用。
-                if (CaptionPlan.needsRefresh(cue.text)) add(identity, "sentence-facts-v1");
                 add(identity, cue.text.trim().replaceAll("\\s+", " "));
                 keys[index++] = hex(identity.digest());
             }
             if (directory.isDirectory() || directory.mkdirs()) {
                 File file = new File(directory, journal + ".cues");
-                File legacy = new File(directory, hex(hash.digest()) + ".cues");
                 prune(directory, file);
-                return new CaptionCache(file, legacy, cues, keys);
+                return new CaptionCache(file, cues, keys);
             }
         } catch (NoSuchAlgorithmException | SecurityException ignored) {
             // In-memory translation remains available if the disk cache cannot be opened.
         }
-        return new CaptionCache(null, null, cues, null);
+        return new CaptionCache(null, cues, null);
     }
 
     private static void add(MessageDigest hash, String value) {
@@ -107,14 +89,9 @@ final class CaptionCache {
         }
     }
 
-    int width(int i) { return widths == null ? 1 : widths[i]; }
-
     String[] read(int count) {
-        widths = new int[count];
-        Arrays.fill(widths, 1);
         String[] saved = new String[count];
         if (file == null) return saved;
-        readFile(legacy, saved, null);
         Map<String, List<Integer>> lookup = new HashMap<>();
         for (int i = 0; i < keys.length; i++) {
             List<Integer> positions = lookup.get(keys[i]);
@@ -134,51 +111,29 @@ final class CaptionCache {
                 if (line.isEmpty()) continue;
                 try {
                     JSONArray row = new JSONArray(line);
-                    Object value = row.get(lookup == null ? 1 : 2);
+                    Object value = row.get(2);
                     if (!(value instanceof String)) continue;
                     String text = (String) value;
                     if (text.trim().isEmpty() || text.length() > TranslationService.MAX_CUE_CHARS * 3) continue;
-                    if (lookup == null) {
-                        int index = row.getInt(0);
-                        if (index >= 0 && index < saved.length && !CaptionPlan.needsRefresh(cues.get(index).text))
-                            saved[index] = text;
-                    } else {
-                        List<Integer> positions = lookup.get(row.getString(0));
-                        if (positions == null) continue;
-                        long start = row.getLong(1);
-                        if (start < 0) continue;
-                        // Match the nearest occurrence, not every repetition of the same phrase.
-                        int lo = 0, hi = positions.size();
-                        while (lo < hi) {
-                            int mid = (lo + hi) >>> 1;
-                            if (cues.get(positions.get(mid)).startMs < start) lo = mid + 1;
-                            else hi = mid;
-                        }
-                        long best = 1201;
-                        int found = -1;
-                        for (int pos = Math.max(0, lo - 1); pos <= Math.min(lo, positions.size() - 1); pos++) {
-                            int i = positions.get(pos);
-                            long delta = Math.abs(cues.get(i).startMs - start);
-                            if (delta < best) { best = delta; found = i; }
-                        }
-                        if (found < 0) continue;
-                        JSONArray members = row.optJSONArray(3);
-                        if (members == null) {
-                            if (widths[found] == 1) saved[found] = text;
-                        } else {
-                            int n = members.length();
-                            if (n < 2 || n > 3 || !CaptionText.canJoin(cues, found, found + n - 1)) continue;
-                            boolean match = true;
-                            for (int j = 0; j < n; j++) {
-                                if (!keys[found+j].equals(members.optString(j)) || widths[found+j] != 1) match = false;
-                            }
-                            if (!match) continue;
-                            for (int j = 0; j < n; j++) {
-                                widths[found+j] = j == 0 ? n : 0;
-                                saved[found+j] = text;
-                            }
-                        }
+                    List<Integer> positions = lookup.get(row.getString(0));
+                    if (positions == null) continue;
+                    long start = row.getLong(1);
+                    if (start < 0) continue;
+                    // Match the nearest occurrence, not every repetition of the same phrase.
+                    int lo = 0, hi = positions.size();
+                    while (lo < hi) {
+                        int mid = (lo + hi) >>> 1;
+                        if (cues.get(positions.get(mid)).startMs < start) lo = mid + 1;
+                        else hi = mid;
                     }
+                    long best = 1201;
+                    int found = -1;
+                    for (int pos = Math.max(0, lo - 1); pos <= Math.min(lo, positions.size() - 1); pos++) {
+                        int i = positions.get(pos);
+                        long delta = Math.abs(cues.get(i).startMs - start);
+                        if (delta < best) { best = delta; found = i; }
+                    }
+                    if (found >= 0) saved[found] = text;
                 } catch (JSONException ignored) {
                     // Power loss may leave one torn record. Other cues remain usable.
                 }
@@ -189,25 +144,10 @@ final class CaptionCache {
         }
     }
 
-    void append(List<Integer> indices, List<String> translated) {
+    synchronized void append(int index, String translated) {
         if (file == null) return;
-        StringBuilder batch = new StringBuilder();
-        for (int i = 0; i < indices.size(); i++) {
-            // Leading newline isolates each record from any interrupted previous write.
-            if (translated.get(i) == null) continue;
-            int index = indices.get(i);
-            int span = CaptionBatch.width(translated, i);
-            if (span == 0) continue;
-            JSONArray row = new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated.get(i));
-            if (span > 1) {
-                JSONArray keysInGroup = new JSONArray();
-                for (int j = 0; j < span; j++) keysInGroup.put(keys[indices.get(i+j)]);
-                row.put(keysInGroup);
-            }
-            batch.append('\n').append(row);
-        }
-        if (batch.length() == 0) return;
-        byte[] bytes = batch.toString().getBytes(StandardCharsets.UTF_8);
+        JSONArray row = new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated);
+        byte[] bytes = ("\n" + row).getBytes(StandardCharsets.UTF_8);
         if (file.length() + bytes.length > FILE_LIMIT) return;
         try (FileOutputStream output = new FileOutputStream(file, true)) {
             output.write(bytes);

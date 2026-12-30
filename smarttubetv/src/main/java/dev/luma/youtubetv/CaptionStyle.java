@@ -104,34 +104,32 @@ public final class CaptionStyle {
     }
 
     private static void format(TextView label, float size, int color, boolean primary, float unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            label.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+            label.setJustificationMode(android.text.Layout.JUSTIFICATION_MODE_NONE);
+        }
+        label.setSingleLine(false);
+        label.setHorizontallyScrolling(false);
+        label.setEllipsize(null);
+        label.setTextScaleX(1f);
         label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
         label.setTextColor(color);
         label.setIncludeFontPadding(false);
         if (android.os.Build.VERSION.SDK_INT >= 23) {
             label.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+            label.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            label.setLineBreakStyle(android.graphics.text.LineBreakConfig.LINE_BREAK_STYLE_STRICT);
         }
         label.setTypeface(primary ? chinese : latin);
         label.getPaint().setFakeBoldText(false);
-        label.setLetterSpacing(primary ? .014f : .004f);
+        label.setLetterSpacing(0);
         label.setLineSpacing(0, 1.04f);
-        label.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
         label.setShadowLayer(2.2f * unit, 0, 1.1f * unit, 0xED000000);
         label.setGravity(Gravity.CENTER);
         int gap = primary ? 0 : Math.round(4 * unit);
         label.setPadding(0, gap, 0, 0);
-    }
-
-    // Fit short overflows on one row. Preserve readability and allow wrapping for extreme cases.
-    void fitLine(TextView label, String text, boolean primary, int parentWidth) {
-        float density = label.getResources().getDisplayMetrics().density;
-        float normal = density * (primary ? TARGET_SP[targetSize] : SOURCE_SP[sourceSize]);
-        int width = parentWidth > 0 ? parentWidth : label.getResources().getDisplayMetrics().widthPixels;
-        float available = Math.max(1, width - 124 * density);
-        android.text.TextPaint paint = new android.text.TextPaint(label.getPaint());
-        paint.setTextSize(normal);
-        float measured = paint.measureText(text);
-        float size = measured <= available ? normal : Math.max(.80f * normal, normal * available / measured);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
     }
 
     private final int[] position = new int[2];

@@ -56,6 +56,10 @@ public final class TranslationSettings {
     public final String targetLanguage;
     public final String mode;
     public final String accountId;
+    private static volatile long savedRevision;
+    final long revision = savedRevision;
+
+    boolean superseded() { return revision != savedRevision; }
 
     // Kept for the standalone compatible-transport tests and legacy callers. Custom endpoints are never persisted.
     TranslationSettings(String endpoint, String apiKey, String model, String targetLanguage, String mode) {
@@ -193,7 +197,7 @@ public final class TranslationSettings {
             synchronized (TranslationSettings.class) {
                 requireAccount(accountId);
                 DeviceVault.write(context, PREFIX + accountId, value);
-                CaptionRefiner.SHARED.reset();
+                savedRevision++;
             }
             this.selected = p;
             this.language = clean(language);
@@ -300,7 +304,7 @@ public final class TranslationSettings {
     URL completionUrl() throws IOException {
         if (provider == Provider.GEMINI) {
             validateModel();
-            return new URL(endpoint + "/models/" + model + ":generateContent");
+            return new URL(endpoint + "/models/" + model + ":streamGenerateContent?alt=sse");
         }
         if (provider != null) return new URL(endpoint + "/chat/completions");
         try {

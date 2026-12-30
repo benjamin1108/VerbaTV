@@ -53,7 +53,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private String cachedVideoId;
     private EnglishCaptions.Result cachedTrack;
     private String activeSignature;
-    private boolean resumed, bilingual, firstTranslation, active, displayingReview;
+    private boolean resumed, bilingual, firstTranslation, active;
     private boolean sessionVisible = true;
     private int generation;
     private String status = "";
@@ -129,7 +129,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     public void stop() {
         resumed = false;
         hideBanner();
-        translator.leaveReview();
+        translator.pause();
         generation++;
         ui.removeCallbacks(tick);
         if (request != null) request.cancel(true);
@@ -155,7 +155,6 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         active = false;
         activeSignature = null;
         translator.clear();
-        displayingReview = false;
         ui.removeCallbacks(tick);
         original.setAlpha(1f);
         overlay.setVisibility(View.GONE);
@@ -170,12 +169,12 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private void applyVisibilityState(boolean revealNativeWhenHidden) {
         ui.removeCallbacks(tick);
         if (active && sessionVisible) {
-            if (resumed) translator.resumeReview();
+            if (resumed) translator.resume();
             original.setAlpha(0f);
             if (resumed) render();
         } else {
             overlay.setVisibility(View.GONE);
-            translator.leaveReview();
+            translator.pause();
             original.setAlpha(!active || revealNativeWhenHidden ? 1f : 0f);
         }
         notifyStateChanged();
@@ -240,7 +239,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 final String translatorSig = vid + "\0" + settings.accountId + "\0"
                         + (settings.provider == null ? "" : settings.provider.name()) + "\0"
                         + settings.endpoint + "\0" + settings.model + "\0"
-                        + settings.targetLanguage + "\0" + settings.apiKey;
+                        + settings.targetLanguage + "\0" + settings.apiKey + "\0" + settings.revision;
                 ui.post(() -> {
                     if (generation != epoch) return;
                     cachedVideoId = vid;
@@ -259,7 +258,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                         sessionVisible = true;
                         firstTranslation = false;
                         status = "";
-                        translator.setTrack(vid, track.kind, track.cues, settings);
+                        translator.setTrack(vid, track.kind, track.cues, settings, player.getDurationMs());
                         Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size());
                     } else if (!active || modeChanged) {
                         sessionVisible = true;
@@ -349,15 +348,6 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                     firstTranslation = true;
                 }
             }
-            if (visible && displayingReview != translator.usingReview()) {
-                displayingReview = translator.usingReview();
-                Log.i("VerbaCaptions", "stage=display mode=" + (displayingReview ? "review" : "preview")
-                        + " positionMs=" + now + " bufferedSpeechMs=" + translator.bufferedSpeech());
-            }
-            if (visible && displayingReview && translator.takeCompletion()) {
-                notice(generation, "精校字幕已完成");
-                Log.i("VerbaCaptions", "stage=review complete");
-            }
             if (!frame.status.equals(status)) {
                 status = frame.status;
                 // Temporary timeouts, formatting errors and retries stay out of the viewing area.
@@ -378,10 +368,6 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         view.setTag(value);
         String line = CaptionText.display(value);
         if (view == translated && simplified) line = ChineseDisplay.simplify(line);
-        if (!line.isEmpty() && style != null) {
-            int width = overlay.getParent() instanceof View ? ((View) overlay.getParent()).getWidth() : 0;
-            style.fitLine(view, line, view == translated, width);
-        }
         if (!TextUtils.equals(view.getText(), line)) view.setText(line);
         view.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
     }

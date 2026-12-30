@@ -1,12 +1,10 @@
 package dev.luma.youtubetv;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -38,8 +36,8 @@ final class CaptionAudit {
         return value.replace(key, "[redacted]");
     }
 
-    static synchronized void write(TranslationSettings s, boolean review, List<String> source, byte[] request,
-                                   String response, int status, long elapsed, String reason, boolean truncated) {
+    static synchronized void write(TranslationSettings s, int expected, int received, int status, long elapsed,
+                                   String reason) {
         if (directory == null) return;
         File temp = null;
         try {
@@ -47,16 +45,11 @@ final class CaptionAudit {
             prune(MAX_FILES - 1);
             String id = UUID.randomUUID().toString().substring(0, 10);
             long time = System.currentTimeMillis();
-            JSONArray sent = new JSONArray();
-            for (String text : source) sent.put(redact(text, s.apiKey));
             JSONObject issue = new JSONObject().put("timeMs", time).put("id", id)
-                    .put("stage", review ? "review" : "preview").put("model", redact(s.model, s.apiKey))
+                    .put("stage", "stream").put("model", redact(s.model, s.apiKey))
                     .put("provider", s.provider == null ? "compatible" : s.provider.name())
-                    .put("expectedCount", source.size()).put("reason", reason).put("httpStatus", status)
-                    .put("elapsedMs", elapsed).put("source", sent)
-                    .put("requestBody", redact(new String(request, StandardCharsets.UTF_8), s.apiKey))
-                    .put("responseBody", response == null ? JSONObject.NULL : redact(response, s.apiKey))
-                    .put("responseTruncated", truncated);
+                    .put("expectedCount", expected).put("receivedCount", received)
+                    .put("reason", reason).put("httpStatus", status).put("elapsedMs", elapsed);
             temp = File.createTempFile("partial-", ".tmp", directory);
             try (FileOutputStream out = new FileOutputStream(temp)) {
                 out.write(issue.toString(2).getBytes(StandardCharsets.UTF_8));

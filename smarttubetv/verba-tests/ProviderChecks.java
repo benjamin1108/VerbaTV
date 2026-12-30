@@ -46,7 +46,7 @@ public final class ProviderChecks {
         public boolean usingProxy() { return false; }
         public int getResponseCode() throws IOException {
             if ("fail".equals(response)) throw new IOException("fixture-g");
-            return response.startsWith("{") ? 200 : Integer.parseInt(response);
+            return response.startsWith("{") || response.startsWith("data:") ? 200 : Integer.parseInt(response);
         }
         public InputStream getInputStream() {
             if (switchOnRead != null) {
@@ -113,7 +113,7 @@ public final class ProviderChecks {
         check(TranslationSettings.load(null).apiKey.isEmpty(), "another account starts empty");
         denied(() -> saved.save(null, DASHSCOPE_INTL, "English", BILINGUAL));
         denied(() -> new ModelDirectory().fetch(saved.active()));
-        denied(() -> new TranslationService().translate(saved.active(), "no"));
+        denied(() -> one(saved.active()));
         check(calls.isEmpty(), "stale settings never network");
         TranslationAccount.selected = owner;
         saved.put(DASHSCOPE_INTL, "", "");
@@ -203,41 +203,46 @@ public final class ProviderChecks {
         Profile first = new Profile(TranslationAccount.selected);
         first.put(DASHSCOPE_CN, a.apiKey, a.model);
         CaptionCache mine = CaptionCache.open(directory, "id", "en", first.get(DASHSCOPE_CN), cues);
-        mine.append(Collections.singletonList(0), Collections.singletonList("translated"));
+        mine.append(0, "translated");
         check("translated".equals(mine.read(1)[0]), "journal restored");
         CaptionCache theirs = CaptionCache.open(directory, "id", "en", second.get(DASHSCOPE_CN), cues);
         check(theirs.read(1)[0] == null, "account-isolated cache");
     }
 
+    private static String one(TranslationSettings settings) throws IOException {
+        java.util.BitSet ids = new java.util.BitSet();
+        ids.set(0);
+        String[] text = new String[1];
+        new TranslationService().stream(settings, "[0,\"one\"]", ids, 0, (id, value) -> text[id] = value);
+        return text[0];
+    }
+
     private static void translate(Profile p) throws Exception {
-        String cue = new JSONObject().put("cues", new JSONArray().put(new JSONObject()
-                .put("id", 0).put("text","译文"))).toString();
-        String gemini = new JSONObject().put("candidates", new JSONArray().put(new JSONObject()
+        String cue = "{\"cues\":[[0,\"译文\"]]}";
+        String gemini = "data: " + new JSONObject().put("candidates", new JSONArray().put(new JSONObject()
                 .put("finishReason", "STOP")
                 .put("content", new JSONObject().put("parts", new JSONArray()
-                        .put(new JSONObject().put("thought", true).put("text", "hidden"))
-                        .put(new JSONObject().put("text", cue)))))).toString();
-        String compatible = new JSONObject().put("choices", new JSONArray().put(new JSONObject()
-                .put("message", new JSONObject().put("content", cue)))).toString();
-        try (TranslationService client = new TranslationService()) {
-            responses.add(gemini);
-            check(client.translate(p.get(GEMINI), "one").equals("译文"), "Gemini ignores thought parts");
-            check(last().getURL().toString().equals(GEMINI.base + "/models/text-c:generateContent")
-                    && last().body().getJSONObject("generationConfig").getString("responseMimeType").equals("application/json")
-                    && last().body().getJSONArray("contents").length() == 1 && last().body().has("systemInstruction")
-                    && "fixture-g".equals(last().getRequestProperty("x-goog-api-key")), "generateContent contract");
-            responses.add(compatible);
-            check(client.translate(p.get(DASHSCOPE_CN), "one").equals("译文"), "compatible translation");
-            check(last().getURL().toString().equals(DASHSCOPE_CN.base + "/chat/completions")
-                    && last().body().getString("model").equals("text-a")
-                    && last().body().getJSONArray("messages").length() == 2 && !last().body().getBoolean("enable_thinking")
-                    && "Bearer fixture-cn".equals(last().getRequestProperty("Authorization")), "chat completion contract");
-            responses.add(gemini.replace("STOP", "MAX_TOKENS"));
-            denied(() -> client.translate(p.get(GEMINI), "one"));
-            responses.add(gemini);
-            switchOnRead = Identity.guest(true);
-            denied(() -> client.translate(p.get(GEMINI), "one"));
-        }
+                        .put(new JSONObject().put("thought", true).put("text", "[0,\"hidden\"]"))
+                        .put(new JSONObject().put("text", cue)))))) + "\n\n";
+        String compatible = "data: " + new JSONObject().put("choices", new JSONArray().put(new JSONObject()
+                .put("delta", new JSONObject().put("content", cue)))) + "\n\ndata: [DONE]\n\n";
+        responses.add(gemini);
+        check(one(p.get(GEMINI)).equals("译文"), "Gemini ignores thought parts");
+        check(last().getURL().toString().equals(GEMINI.base + "/models/text-c:streamGenerateContent?alt=sse")
+                && last().body().getJSONObject("generationConfig").getString("responseMimeType").equals("application/json")
+                && last().body().getJSONArray("contents").length() == 1 && last().body().has("systemInstruction")
+                && "fixture-g".equals(last().getRequestProperty("x-goog-api-key")), "streamGenerateContent contract");
+        responses.add(compatible);
+        check(one(p.get(DASHSCOPE_CN)).equals("译文"), "compatible translation");
+        check(last().getURL().toString().equals(DASHSCOPE_CN.base + "/chat/completions")
+                && last().body().getString("model").equals("text-a") && last().body().getBoolean("stream")
+                && last().body().getJSONArray("messages").length() == 2 && !last().body().getBoolean("enable_thinking")
+                && "Bearer fixture-cn".equals(last().getRequestProperty("Authorization")), "chat completion contract");
+        responses.add(gemini.replace("STOP", "MAX_TOKENS").replace("译文", ""));
+        denied(() -> one(p.get(GEMINI)));
+        responses.add(gemini);
+        switchOnRead = Identity.guest(true);
+        denied(() -> one(p.get(GEMINI)));
     }
 
     public static void main(String[] args) throws Exception {
