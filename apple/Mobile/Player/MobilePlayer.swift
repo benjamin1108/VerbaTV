@@ -64,7 +64,7 @@ struct MobilePlayer: View {
     private func resetClock() { lastInteraction = Date() }
 
     private func native(width w: CGFloat, height h: CGFloat, portrait: Bool) -> some View {
-        let source = playback.av.currentItem?.presentationSize ?? .zero
+        let source = playback.hdPlayer == nil ? playback.av.currentItem?.presentationSize ?? .zero : playback.decodedSize
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
         let videoWidth = fill ? w : min(w, h * aspect)
         let videoHeight = fill ? h : min(h, w / aspect)
@@ -164,20 +164,33 @@ struct MobilePlayer: View {
                             }
                         }
                     }.frame(minWidth: 50, minHeight: 44)
-                    Menu(SettingOptions.resolution(model.prefs.quality)) {
-                        ForEach([0] + playback.qualities.filter { $0 > 0 }, id: \.self) { height in
-                            Button(SettingOptions.resolution(height)) {
-                                model.prefs.quality = height
-                                playback.setQuality(height)
-                                resetClock()
+                    Menu {
+                        Section(playback.playerInfo) {
+                            ForEach([0] + playback.qualities.filter { $0 > 0 }, id: \.self) { height in
+                                Button {
+                                    model.prefs.quality = height
+                                    playback.setQuality(height)
+                                    resetClock()
+                                } label: {
+                                    let label = SettingOptions.resolution(height) + (playback.hdOffers.contains(height) ? " · MPV" : "")
+                                    if model.prefs.quality == height { Label(label, systemImage: "checkmark") }
+                                    else { Text(label) }
+                                }
                             }
                         }
+                        if playback.hdOffers.isEmpty && !clip.isLive {
+                            Text("此片未提供可用的 VP9 或 AV1 高清双轨")
+                            Button("使用 YouTube 播放器", action: playback.chooseOfficialPlayer)
+                                .disabled(!playback.firstFrame)
+                        }
+                    } label: {
+                        Text(playback.hdPlayer != nil ? playback.playerInfo : SettingOptions.resolution(model.prefs.quality))
                     }.frame(minWidth: 50, minHeight: 44).accessibilityLabel("画质")
                     tracks
                     RoundAction("repeat.1", "单条循环", highlighted: model.prefs.loop) { model.prefs.loop.toggle(); resetClock() }
                     RoundAction("arrow.up.left.and.arrow.down.right", "填充画面", highlighted: fill) { fill.toggle(); resetClock() }
-                    RoundAction("speaker.slash", "静音", highlighted: playback.av.isMuted) { playback.av.isMuted.toggle(); resetClock() }
-                    if picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
+                    RoundAction("speaker.slash", "静音", highlighted: playback.muted) { playback.toggleMute(); resetClock() }
+                    if playback.hdPlayer == nil && picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
                     if !playback.chapters.isEmpty {
                         MobileChapterMenu(player: playback, chapters: playback.chapters,
                                           declined: playback.declinedChapter, interaction: $lastInteraction)

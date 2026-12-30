@@ -7,6 +7,7 @@ struct Movie {
     enum ManifestAvailability { case absent, rejected, available }
     let manifestAvailability: ManifestAvailability
     let route: Route
+    let highDefinition: HighDefinition
     let details: JSON
     let captions: [JSON]
     let formats: [MediaTrack]
@@ -45,6 +46,7 @@ struct Movie {
         captions = root.path("captions", "playerCaptionsTracklistRenderer").rows("captionTracks")
         let data = root.object("streamingData")
         let activeLive = details["isLive"] as? Bool == true
+        highDefinition = HighDefinition(activeLive ? [] : data.rows("adaptiveFormats"))
         let adaptive = data.rows("adaptiveFormats").filter(IndexedMedia.isClear).compactMap(MediaTrack.init)
         let indexed = adaptive.filter { $0.indexed != nil }
         let manifest = data.str("hlsManifestUrl")

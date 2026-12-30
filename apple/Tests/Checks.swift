@@ -219,6 +219,7 @@ struct Checks {
         dynamicWindow()
         try playbackRequests()
         try mediaSelection()
+        try highDefinitionSelection()
         try await indexedMedia()
         try await playbackDiagnostics()
         try await home()

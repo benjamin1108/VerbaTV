@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7F922B3EEC914C658E19AD61 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1BD70053C9D5419C922CE428 /* MPVKit */; };
 		01F7A4D7F8CAB95E8751FC581C60E20E /* jakarta_medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */; };
 		3EB4C1989A20AABE9429D6955F019CB5 /* noto_sc_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */; };
 		48DD70880098FEFF44EF3B7C9CC0444C /* OFL-PlusJakartaSans.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */; };
@@ -68,6 +69,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7F922B3EEC914C658E19AD61 /* MPVKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -162,6 +164,9 @@
 				7196BC08EE01AC0C1DF58A1583C23FB7 /* Mobile */,
 			);
 			name = VerbaMobile;
+			packageProductDependencies = (
+				1BD70053C9D5419C922CE428 /* MPVKit */,
+			);
 			productName = VerbaMobile;
 			productReference = 562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */;
 			productType = "com.apple.product-type.application";
@@ -207,6 +212,9 @@
 			);
 			mainGroup = 7003B5516C26A2235A6DA77635CD4656;
 			minimizedProjectReferenceProxies = 0;
+			packageReferences = (
+				68007C0423AC4094BF5ECA14 /* XCRemoteSwiftPackageReference "MPVKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 159565F97409704852A63F4167F626DD /* Products */;
 			projectDirPath = "";
@@ -261,6 +269,22 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		68007C0423AC4094BF5ECA14 /* XCRemoteSwiftPackageReference "MPVKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/mpvkit/MPVKit.git";
+			requirement = { kind = exactVersion; version = 1.1.1; };
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1BD70053C9D5419C922CE428 /* MPVKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 68007C0423AC4094BF5ECA14 /* XCRemoteSwiftPackageReference "MPVKit" */;
+			productName = MPVKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		088644C024E0797304A968505BAD900F /* Debug */ = {
@@ -326,7 +350,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				INFOPLIST_FILE = "Mobile-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -355,7 +379,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				INFOPLIST_FILE = "Mobile-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (

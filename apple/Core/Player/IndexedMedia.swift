@@ -109,6 +109,14 @@ struct IndexedMedia: Hashable, Sendable {
     }
 
     private func read(_ range: Range<Int>, _ fetch: Fetch?) async throws -> Data {
+        try await Self.read(range, from: url, length: contentLength, fetch: fetch)
+    }
+
+    static func read(_ range: Range<Int>, from url: URL, length contentLength: Int,
+                     fetch: Fetch? = nil) async throws -> Data {
+        guard range.lowerBound >= 0, !range.isEmpty, range.upperBound <= contentLength else {
+            throw StreamFault.invalidConfig
+        }
         try Task.checkCancellation()
         let interval = "\(range.lowerBound)-\(range.upperBound - 1)"
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)

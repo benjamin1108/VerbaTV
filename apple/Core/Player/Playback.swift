@@ -11,6 +11,29 @@ import Foundation
     @Published private(set) var declinedChapter: Double?
     @Published private(set) var officialJump: ChapterNavigation.Request?
     private(set) var officialStart: Double?
+    private var hdEnded = false
+    @Published private(set) var hdPlayer: MPVPlayback?
+    @Published private(set) var decodedSize = CGSize.zero
+    @Published private(set) var decodedFormat = ""
+    @Published private(set) var hdOffers = [Int]()
+    @Published private(set) var muted = false
+    var playerInfo: String {
+        if hdPlayer != nil { return decodedFormat.isEmpty ? "MPV · 正在加载" : decodedFormat }
+        let height = av.currentItem?.presentationSize.height ?? 0
+        return (1...16_384).contains(height) ? "AVPlayer · \(Int(height))p" : "AVPlayer"
+    }
+    func toggleMute() {
+        av.isMuted.toggle()
+        muted = av.isMuted
+        hdPlayer?.mute(av.isMuted)
+    }
+    private func closeHD() {
+        hdPlayer?.stop()
+        hdPlayer = nil
+        hdEnded = false
+        decodedSize = .zero
+        decodedFormat = ""
+    }
     #endif
     @Published var playing = false
     @Published var loading = true
@@ -45,7 +68,10 @@ import Foundation
     @Published private(set) var selectedTrack: String?
     @Published private(set) var selectedAudio: String?
     var activeAudio: String? {
-        selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
+        #if os(iOS)
+        if let hdPlayer { return hdPlayer.selection.audio.name }
+        #endif
+        return selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
     }
     private var prepare: Task<Void, Never>?
     private var recommendations: Task<Void, Never>?
@@ -95,6 +121,8 @@ import Foundation
         declinedChapter = nil
         officialStart = nil
         officialJump = nil
+        hdOffers = []
+        muted = av.isMuted
         #endif
         startPosition = resume
         initialSeek = resume > 0
@@ -121,6 +149,16 @@ import Foundation
                 audio = Array(Set(media.tracks.map(\.language))).sorted()
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
                 loadCaptions()
+                #if os(iOS)
+                hdOffers = media.highDefinition.heights
+                qualities = Array(Set(qualities + hdOffers)).sorted(by: >)
+                if let pair = media.highDefinition.select(limit: preferences.quality, language: selectedAudio,
+                                                          nativeHeights: media.heights) {
+                    audio = media.highDefinition.languages
+                    startHD(pair, at: resume)
+                    return
+                }
+                #endif
                 let url: URL
                 if let direct = media.direct(height: preferences.quality) {
                     diagnostics.record(media.route == .hls ? .nativeHLS : .direct)
@@ -152,6 +190,68 @@ import Foundation
             }
         }
     }
+
+    #if os(iOS)
+    private func startHD(_ pair: HighDefinition.Pair, at resume: Double, fetch: IndexedMedia.Fetch? = nil) {
+        let session = generation
+        diagnostics.record(.hdPair, position: resume)
+        hdPlayer = MPVPlayback(pair: pair, start: resume, speed: preferences.speed,
+                               paused: !intended, muted: av.isMuted, fetch: fetch) { [weak self] event in
+            guard let self, generation == session, hdPlayer != nil, !official, error == nil else { return }
+            switch event {
+            case .failed(let cause):
+                failure(cause)
+            case .ended:
+                hdEnded = true
+                intended = false
+                playing = false
+                loading = false
+                onEnd?()
+            case let .frame(time, length, reserve, running, width, height, fps, transfer, sound):
+                guard sound, time.isFinite, time >= 0, time < 100_000_000 else { return }
+                if let pending = navigation.pending {
+                    guard abs(pending.target - time) < 1.25, navigation.finish(pending) else { return }
+                    diagnostics.record(.seekApplied, position: time)
+                    if pending.kind == .chapter || skipEnd.map({ time > $0 + 3 }) == true { skipEnd = nil }
+                }
+                if initialSeek {
+                    guard abs(startPosition - time) < 1.25 else { return }
+                    initialSeek = false
+                }
+                if !firstFrame || Int(decodedSize.height) != height || Int(decodedSize.width) != width {
+                    decodedSize = CGSize(width: width, height: height)
+                    let rate = fps > 0 ? String(fps) : ""
+                    let hdr = ["pq", "hlg"].contains(transfer.lowercased()) ? " · HDR 源" : ""
+                    decodedFormat = "MPV · \(pair.video.codec) · \(height)p\(rate)\(hdr)"
+                }
+                if !firstFrame { firstFrame = true }
+                if length.isFinite && length > 0 && length < 100_000_000 { duration = length }
+                position = time
+                buffered = max(0, reserve)
+                playing = running && intended
+                loading = intended && !running
+                renderCaptions()
+                onProgress?()
+                if preferences.sponsorSkip, playing, let mark = segments.first(where: {
+                    time >= $0.start && time < $0.end
+                }), mark.end != skipEnd {
+                    skipEnd = mark.end
+                    seek(mark.end)
+                }
+            }
+        }
+    }
+
+    private func seekHD(_ target: Double, kind: ChapterNavigation.Kind) {
+        guard let hdPlayer, firstFrame, error == nil, !initialSeek, target.isFinite else { return }
+        let bounded = kind == .manual && duration > 0 ? min(target, max(0, duration - 0.1)) : target
+        if hdEnded { start(at: bounded); return }
+        guard let request = navigation.begin(bounded, from: position, duration: duration, kind: kind) else { return }
+        diagnostics.record(.seek, position: request.target, buffered: buffered)
+        loading = intended
+        hdPlayer.seek(request.target)
+    }
+    #endif
 
     private func updateChapters() {
         guard let movie else { return }
@@ -316,6 +416,9 @@ import Foundation
             return
         }
         diagnostics.record(.failure, position: position, buffered: buffered, error: cause)
+        #if os(iOS)
+        closeHD()
+        #endif
         av.pause()
         ticker?.cancel()
         playing = false
@@ -333,7 +436,13 @@ import Foundation
     }
 
     #if os(iOS)
-    // Both entry points require an explicit tap. Never silently swap players.
+    // Switching to the embedded player always requires an explicit tap.
+    func chooseOfficialPlayer() {
+        guard !official, firstFrame, error == nil, hdOffers.isEmpty,
+              !clip.isLive, navigation.pending == nil, !initialSeek else { return }
+        enterOfficialPlayer(at: position)
+    }
+
     func openOfficialPlayer() {
         guard error != nil else { return }
         enterOfficialPlayer(at: max(position, initialSeek ? startPosition : 0))
@@ -347,6 +456,7 @@ import Foundation
 
     private func enterOfficialPlayer(at target: Double) {
         cancelChapter()
+        closeHD()
         ticker?.cancel()
         av.pause()
         av.replaceCurrentItem(with: nil)
@@ -409,11 +519,18 @@ import Foundation
     }
     func resume() {
         intended = true
+        #if os(iOS)
+        if hdEnded { start(at: 0); return }
+        if let hdPlayer { hdPlayer.pause(false); return }
+        #endif
         av.playImmediately(atRate: Float(preferences.speed))
     }
     func toggle() {
         if intended {
             intended = false
+            #if os(iOS)
+            hdPlayer?.pause(true)
+            #endif
             av.pause()
             playing = false
         } else {
@@ -425,6 +542,9 @@ import Foundation
         guard seconds.isFinite, !initialSeek else { return }
         cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        #if os(iOS)
+        if hdPlayer != nil { seekHD(target, kind: .manual); return }
+        #endif
         diagnostics.record(.seek, position: target, buffered: buffered)
         if let store = stream?.store { Task { await store.cancelRefill() } }
         // A buffered destination can still take multiple ticks to seek.
@@ -449,6 +569,9 @@ import Foundation
     }
 
     func seekChapter(_ chapter: Chapter) {
+        #if os(iOS)
+        if hdPlayer != nil { seekHD(chapter.time, kind: .chapter); return }
+        #endif
         preflight(chapter.time, kind: .chapter)
     }
 
@@ -525,6 +648,9 @@ import Foundation
 
     func setSpeed(_ speed: Double) {
         preferences.speed = max(0.25, min(speed, 4))
+        #if os(iOS)
+        if let hdPlayer { hdPlayer.speed(preferences.speed); return }
+        #endif
         if let store = stream?.store {
             Task { [rate = preferences.speed] in await store.setPlaybackRate(rate) }
         }
@@ -592,6 +718,9 @@ import Foundation
     }
     private func disconnect() {
         generation = UUID()
+        #if os(iOS)
+        closeHD()
+        #endif
         cancelChapter()
         notice = nil
         ticker?.cancel()

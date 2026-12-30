@@ -73,7 +73,15 @@ struct PlayerLayers: View {
             let u = g.size.width / 960
             let v = g.size.height / 540
             ZStack(alignment: .topLeading) {
+                #if os(iOS)
+                if let hd = playback.hdPlayer {
+                    MPVSurface(player: hd, fill: fill).id(ObjectIdentifier(hd))
+                } else {
+                    PlaybackSurface(playback: playback, picture: picture, fill: fill)
+                }
+                #else
                 PlaybackSurface(playback: playback, picture: picture, fill: fill)
+                #endif
                 if !playback.firstFrame {
                     OpeningScene(title: clip.title.simplified(model.prefs.language), channel: clip.channel.simplified(model.prefs.language))
                         .transition(.opacity)
