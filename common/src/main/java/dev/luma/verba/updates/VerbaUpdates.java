@@ -11,16 +11,22 @@ import android.os.Looper;
 import java.io.File;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
-import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class VerbaUpdates {
     private static final long PERIOD = 6 * 60 * 60 * 1000L;
-    static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    static final ExecutorService CHECKS = Executors.newFixedThreadPool(2);
+    static final ExecutorService DOWNLOADS = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean CHECKING = new AtomicBoolean();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    static {
+        if (android.util.Log.isLoggable("VerbaUpdate", android.util.Log.DEBUG)) {
+            UpdateTrace.sink = message -> android.util.Log.d("VerbaUpdate", message);
+        }
+    }
 
     private VerbaUpdates() {}
 
@@ -36,8 +42,8 @@ public final class VerbaUpdates {
         prefs(context).edit().putBoolean("auto", enabled).remove("checked").apply();
     }
 
-    static boolean arm64() {
-        return Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a");
+    static ReleaseInfo parse(String raw) throws IOException {
+        return ReleaseInfo.parse(raw, Build.SUPPORTED_ABIS);
     }
 
     static int installedCode(Context context) {
@@ -59,7 +65,7 @@ public final class VerbaUpdates {
             Activity screen = host.get();
             if (available(screen) && CHECKING.compareAndSet(false, true)) {
                 Context app = screen.getApplicationContext();
-                WORKER.execute(() -> check(app, host));
+                CHECKS.execute(() -> check(app, host));
             }
         }, 3500);
     }
@@ -82,10 +88,10 @@ public final class VerbaUpdates {
                 if (attemptAge >= 0 && attemptAge < 5 * 60 * 1000L) return;
                 p.edit().putLong("attempt", now).apply();
                 raw = ReleaseInfo.latest();
-                ReleaseInfo.parse(raw, arm64());
+                parse(raw);
                 p.edit().putString("metadata", raw).putLong("checked", now).apply();
             }
-            ReleaseInfo update = ReleaseInfo.parse(raw, arm64());
+            ReleaseInfo update = parse(raw);
             long since = now - p.getLong("prompt", 0);
             if (update.code <= current || (p.getInt("notified", 0) == update.code &&
                     since >= 0 && since < 24 * 60 * 60 * 1000L)) return;

@@ -38,8 +38,9 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           ./gradlew --no-daemon --max-workers=2 :smarttubetv:assembleStfdroidRelease
+          bash smarttubetv/verba-tests/run.sh
 
-      - name: Select SHIELD and universal APKs
+      - name: Select 64-bit ARM, 32-bit ARM and universal APKs
         id: collect
         shell: bash
         run: |
@@ -57,7 +58,7 @@ jobs:
           [[ "$code" =~ ^[1-9][0-9]{0,8}$ ]]
           echo "code=$code" >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/apks"
-          for abi in arm64-v8a universal; do
+          for abi in arm64-v8a armeabi-v7a universal; do
             cp "SmartTube_fdroid_${version}_${abi}.apk" "$RUNNER_TEMP/apks/Verba-TV-${abi}.apk"
           done
 
@@ -102,7 +103,7 @@ jobs:
           printf '%s' "$KEYSTORE" | base64 --decode > "$key"
           unset KEYSTORE
           mkdir release
-          for abi in arm64-v8a universal; do
+          for abi in arm64-v8a armeabi-v7a universal; do
             file="Verba-TV-$abi.apk"
             "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias verbatv \
               --ks-pass env:KS_PASSWORD --key-pass env:KS_PASSWORD --v4-signing-enabled false \
@@ -119,6 +120,13 @@ jobs:
             info=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
             [[ "$info" == "package: name='dev.luma.verba.smarttv' "* ]]
             [[ "$info" == *"versionName='${TAG#v}'"* && "$info" == *"versionCode='$VERSION_CODE'"* ]]
+            native=$("$tools/aapt" dump badging "$apk" | sed -n "s/^native-code: *//p" | sed 's/[[:space:]]*$//')
+            case "$apk" in
+              Verba-TV-arm64-v8a.apk) [[ "$native" == "'arm64-v8a'" ]] ;;
+              Verba-TV-armeabi-v7a.apk) [[ "$native" == "'armeabi-v7a'" ]] ;;
+              Verba-TV-universal.apk) [[ "$native" == *"'arm64-v8a'"* && "$native" == *"'armeabi-v7a'"* ]] ;;
+              *) exit 1 ;;
+            esac
             cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
             [[ "$cert" == bd3f6f3038ab2196864590f9436ada7061448047329cb05965bb21191157a92b ]]
           done
@@ -128,7 +136,7 @@ jobs:
           names = {name: sha for sha, name in (row.split() for row in pathlib.Path("SHA256SUMS.txt").read_text().splitlines())}
           manifest = {"packageName": "dev.luma.verba.smarttv", "versionName": os.environ["TAG"][1:],
                       "versionCode": int(os.environ["VERSION_CODE"]), "artifacts": {}}
-          for abi in ("arm64-v8a", "universal"):
+          for abi in ("arm64-v8a", "armeabi-v7a", "universal"):
               file = pathlib.Path(f"Verba-TV-{abi}.apk")
               manifest["artifacts"][abi] = {"bytes": file.stat().st_size, "sha256": names[file.name]}
           pathlib.Path("update.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -153,8 +161,8 @@ jobs:
             options=(--target "$GITHUB_SHA")
           fi
           printf '%s\n\n%s\n\n%s\n' \
-            'NVIDIA SHIELD 请选择 Verba-TV-arm64-v8a.apk。其他 Android TV 设备可选 Verba-TV-universal.apk。' \
-            '两个安装包使用相同的应用签名。校验值见 SHA256SUMS.txt。' \
+            'NVIDIA SHIELD 请选择 Verba-TV-arm64-v8a.apk。32 位 ARM 电视可选 Verba-TV-armeabi-v7a.apk。不确定时选 Verba-TV-universal.apk。' \
+            '三个安装包使用相同的应用签名。校验值见 SHA256SUMS.txt。' \
             "构建提交 $GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" "${options[@]}" --title "Verba TV $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" release/*.apk release/SHA256SUMS.txt release/update.json

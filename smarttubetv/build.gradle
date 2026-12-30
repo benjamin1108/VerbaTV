@@ -57,7 +57,7 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2508
+        versionCode 2509
         versionName "33.07"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
@@ -169,7 +169,7 @@ android {
         }
         stfdroid {
             applicationId "dev.luma.verba.smarttv"
-            versionName "0.3.7"
+            versionName "0.3.8"
             if (!keystorePropertiesFile.exists()) signingConfig signingConfigs.debug
             minSdkVersion 23
             targetSdkVersion project.properties.compileSdkVersion
