@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS) || os(tvOS)
+import VideoToolbox
+#endif
 
 actor VisitorTokenStore {
     static let shared = VisitorTokenStore()
@@ -216,7 +219,8 @@ struct Movie {
         config = Data(base64Encoded: encoded)
     }
 
-    func directPair(height: Int, audio: String?) -> DirectMediaPair? {
+    func directPair(height: Int, audio: String?,
+                    accelerated: (MediaTrack) -> Bool = Movie.accelerated) -> DirectMediaPair? {
         guard !live else { return nil }
         let directVideos = formats.filter { !$0.isAudio && $0.directURL != nil }
         let directAudios = tracks.filter { $0.directURL != nil }
@@ -226,9 +230,14 @@ struct Movie {
         guard let selectedHeight = availableHeights.first(where: { $0 <= cap }) ?? availableHeights.last else {
             return nil
         }
-        // Prefer VP9 / VP9.2 HDR or H.264 over AV1 so Apple TV 4K (A15) and older devices decode smoothly without AV1 hardware requirement, while iPhone 17PM also plays 4K60 HDR cleanly via MPV.
+        // Keep the selected resolution. Prefer codecs the actual device can
+        // accelerate, then use the existing HDR, frame rate and bitrate ranking.
         let candidates = directVideos.filter { $0.height == selectedHeight }
         let chosenVideo = candidates.max { lhs, rhs in
+            let leftHW = accelerated(lhs)
+            let rightHW = accelerated(rhs)
+            if leftHW != rightHW { return !leftHW }
+            if selectedHeight > 1080 && lhs.hdr != rhs.hdr { return !lhs.hdr }
             let lScore = Self.videoCodecRank(lhs, targetHeight: selectedHeight)
             let rScore = Self.videoCodecRank(rhs, targetHeight: selectedHeight)
             if lScore != rScore { return lScore < rScore }
@@ -249,8 +258,18 @@ struct Movie {
             audio: chosenAudio?.directURL,
             userAgent: userAgent,
             height: video.height,
-            hdr: video.hdr
+            hdr: video.hdr,
+            width: video.width, bitrate: video.rate, codec: video.codec, fps: video.fps
         )
+    }
+
+    private static func accelerated(_ track: MediaTrack) -> Bool {
+        #if (os(iOS) || os(tvOS)) && !targetEnvironment(simulator)
+        if track.codec.hasPrefix("avc1.") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) }
+        if track.codec.hasPrefix("vp9") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9) }
+        if track.codec.hasPrefix("av01.") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) }
+        #endif
+        return false
     }
 
     private static func videoCodecRank(_ track: MediaTrack, targetHeight: Int) -> Int {

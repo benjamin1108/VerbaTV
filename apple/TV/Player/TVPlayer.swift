@@ -86,7 +86,7 @@ struct TVPlayer: View {
         .onChange(of: playback.playing) { _, playing in
             resetClock()
             #if VERBA_PLAYER_QA
-            if !playing && playback.firstFrame && ProcessInfo.processInfo.arguments.contains("--verba-player-qa") {
+            if !playing && !controls && playback.firstFrame && ProcessInfo.processInfo.arguments.contains("--verba-player-qa") {
                 reveal()
             }
             #endif
@@ -119,13 +119,16 @@ struct TVPlayer: View {
         DispatchQueue.main.async { focus = id }
     }
     private func hide() { controls = false; DispatchQueue.main.async { focus = "screen" } }
-    private func toggle() { playback.toggle(); reveal() }
-
+    private func toggle() {
+        playback.toggle()
+        // Pausing on the timeline must leave Left and Right bound to seeking.
+        if controls { resetClock() } else { reveal() }
+    }
 
     private var bar: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             metadata
-            primary.padding(.top, 10)
+            primary.padding(.top, 6)
             timeline
             tools
         }
@@ -133,7 +136,7 @@ struct TVPlayer: View {
         .background {
             LinearGradient(stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black.opacity(0.55), location: 0.31),
+                .init(color: .black.opacity(playback.firstFrame ? 0.55 : 0.98), location: 0.31),
                 .init(color: Color(rgb: 0x050A11, alpha: 0.88), location: 0.66),
                 .init(color: Color(rgb: 0x050A11, alpha: 0.99), location: 1)
             ], startPoint: .top, endPoint: .bottom).padding(.top, -210)
@@ -149,7 +152,7 @@ struct TVPlayer: View {
         HStack(alignment: .bottom, spacing: 42) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(clip.title.simplified(model.prefs.language))
-                    .font(.system(size: 46, weight: .semibold)).lineLimit(2)
+                    .font(.system(size: 42, weight: .semibold)).lineLimit(2)
                 HStack(spacing: 18) {
                     if !clip.channel.isEmpty {
                         Text(clip.channel.simplified(model.prefs.language)).layoutPriority(1)
@@ -166,20 +169,34 @@ struct TVPlayer: View {
                 .lineLimit(1).foregroundStyle(Color(rgb: 0xD3DEE8))
             }
             Spacer(minLength: 0)
-            TimelineView(.periodic(from: .now, by: 15)) { context in
-                HStack(spacing: 15) {
-                    if UIImage(systemName: "clock") != nil { Image(systemName: "clock") }
-                    Text(context.date, style: .time)
-                    if playback.duration > 0 && playback.duration.isFinite && playback.position.isFinite && !clip.isLive {
-                        let remaining = max(0, playback.duration - playback.position) / max(0.1, speed)
-                        if remaining >= 60 {
-                            Text("·")
-                            Text("\(Date.now.addingTimeInterval(remaining), style: .time) 结束")
+            VStack(alignment: .trailing, spacing: 8) {
+                let quality = playback.qualitySummary
+                if !quality.isEmpty {
+                    Text(verbatim: quality).foregroundStyle(Color.snow)
+                }
+                if focus == "seek", !clip.isLive, playback.duration > 0 {
+                    HStack(spacing: 14) {
+                        Text("←  \(Int(skip)) 秒  →").foregroundStyle(Color.seaGlass)
+                        Text("已缓冲 " + playback.buffered.mediaTime)
+                    }
+                } else {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        HStack(spacing: 15) {
+                            if UIImage(systemName: "clock") != nil { Image(systemName: "clock") }
+                            Text(context.date, style: .time)
+                            if playback.duration > 0 && playback.duration.isFinite && playback.position.isFinite && !clip.isLive {
+                                let remaining = max(0, playback.duration - playback.position) / max(0.1, speed)
+                                if remaining >= 60 {
+                                    Text("·")
+                                    Text("\(Date.now.addingTimeInterval(remaining), style: .time) 结束")
+                                }
+                            }
                         }
                     }
                 }
             }
             .fixedSize()
+            .frame(minWidth: 380, alignment: .trailing)
             .font(.system(size: 26, weight: .medium).monospacedDigit())
             .foregroundStyle(Color(rgb: 0xD3DEE8))
         }
@@ -208,7 +225,7 @@ struct TVPlayer: View {
         HStack(spacing: 18) {
             item("previous", "backward.end.fill", "上一个", kind: .transport, action: model.previous)
             item("back", "gobackward", "后退 \(Int(skip)) 秒", kind: .transport, seconds: Int(skip)) { playback.skip(-skip) }
-            item("play", playback.playing ? "pause.fill" : "play.fill", playback.playing ? "暂停" : "播放",
+            item("play", playback.intended ? "pause.fill" : "play.fill", playback.intended ? "暂停" : "播放",
                  kind: .play, action: toggle)
             item("forward", "goforward", "前进 \(Int(skip)) 秒", kind: .transport, seconds: Int(skip)) { playback.skip(skip) }
             item("next", "forward.end.fill", "下一个", kind: .transport, action: model.next)
@@ -246,8 +263,10 @@ struct TVPlayer: View {
     private var timeline: some View {
         Button { toggle() } label: {
             TVTimeline(playback: playback, live: clip.isLive, focused: focus == "seek")
-        }.verbaButton(.clear).focused($focus, equals: "seek")
+        }.buttonStyle(TVTimelineStyle()).focused($focus, equals: "seek")
         .accessibilityLabel("进度 " + playback.position.mediaTime)
+        .accessibilityValue(clip.isLive ? "直播" : "已缓冲 " + playback.buffered.mediaTime)
+        .accessibilityHint("左右跳转 \(Int(skip)) 秒，按确认键播放或暂停")
         .accessibilityIdentifier("player.seek")
         .onMoveCommand { direction in
             resetClock()
@@ -262,8 +281,8 @@ struct TVPlayer: View {
     }
 
     private var tools: some View {
-        HStack(spacing: 8) {
-            item("info", "info.circle", "视频信息", "信息") { nav.push(.details(clip)) }
+        HStack(spacing: 6) {
+            item("info", "info.circle", "视频信息", "简介") { nav.push(.details(clip)) }
             item("comments", "bubble.left.and.bubble.right", "评论", "评论") { nav.push(.comments(clip)) }
             if !playback.chapters.isEmpty {
                 item("chapters", "list.number", "章节", "章节") {
@@ -273,6 +292,9 @@ struct TVPlayer: View {
                         playback.seekChapter(chapters[i])
                     }
                 }
+            }
+            item("diagnostics", "chart.bar", "播放信息", "播放信息", selected: playback.showDiagnostics) {
+                playback.showDiagnostics.toggle()
             }
             if !model.queue.isEmpty {
                 item("queue", "text.badge.plus", "播放队列", "队列") { chooseVideo(model.queue, "播放队列") }

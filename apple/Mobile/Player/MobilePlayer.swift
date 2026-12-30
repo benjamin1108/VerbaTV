@@ -4,6 +4,8 @@ import AVFoundation
 struct MobilePlayer: View {
     @EnvironmentObject private var model: VerbaModel
     @EnvironmentObject private var browse: BrowseState
+    @EnvironmentObject private var orientation: PlaybackOrientation
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let clip: Clip
     @ObservedObject var playback: Playback
     @StateObject private var picture = PictureWindow()
@@ -11,7 +13,6 @@ struct MobilePlayer: View {
     @State private var fill = false
     @State private var lastInteraction = Date()
     @State private var panel: MobilePanel?
-    @State private var scrubbing = false
     @State private var draftPosition: Double?
     @State private var oldIdle = false
     @State private var issue: String?
@@ -21,26 +22,28 @@ struct MobilePlayer: View {
         return URL(string: "https://www.youtube.com/watch?v=\(clip.id)&t=\(time)s")
     }
     private var step: Double { Double(model.prefs.seekStep) }
-    private var position: Double { scrubbing ? (draftPosition ?? playback.position) : playback.position }
+    private var position: Double { draftPosition ?? playback.position }
+    private var fullscreen: Bool { orientation.isFullscreen }
+    private var showingControls: Bool { controls || voiceOver || draftPosition != nil }
 
     var body: some View {
         GeometryReader { area in
             let w = area.size.width
             let h = area.size.height
-            let portrait = h > w
             ZStack {
-                Color.black.ignoresSafeArea()
+                (fullscreen ? Color.black : Color.ink).ignoresSafeArea()
                 if let error = playback.error {
                     failure(error)
                 } else if playback.official {
                     official(width: w, height: h)
                 } else {
-                    native(width: w, height: h, portrait: portrait)
+                    native(width: w, height: h, safe: area.safeAreaInsets)
                 }
             }.frame(width: w, height: h)
         }
         .foregroundStyle(Color.snow)
-        .statusBarHidden(!controls && !playback.official)
+        .statusBarHidden(fullscreen)
+        .persistentSystemOverlays(fullscreen && !showingControls ? .hidden : .automatic)
         .modifier(MobilePresentation(panel: $panel))
         .onAppear {
             oldIdle = UIApplication.shared.isIdleTimerDisabled
@@ -49,30 +52,84 @@ struct MobilePlayer: View {
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = oldIdle }
         .onChange(of: playback.playing) { _, _ in resetClock() }
         .onChange(of: panel?.id) { _, _ in resetClock() }
+        .onChange(of: fullscreen) { _, _ in
+            draftPosition = nil
+            controls = true
+            resetClock()
+        }
+        .onChange(of: draftPosition == nil) { _, _ in resetClock() }
         .onChange(of: model.error) { _, value in if panel == nil { issue = value } }
         .alert("Verba TV", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
             Button("好") { issue = nil }
         } message: { Text(issue ?? "") }
         .task(id: lastInteraction) {
-            guard controls, !scrubbing, playback.playing, panel == nil else { return }
+            guard controls, draftPosition == nil, playback.playing, panel == nil else { return }
             try? await Task.sleep(for: .seconds(browse.options.autoHide))
-            guard !Task.isCancelled, playback.playing, !scrubbing, panel == nil else { return }
+            guard !Task.isCancelled, playback.playing, draftPosition == nil, panel == nil else { return }
             controls = false
         }
     }
 
     private func resetClock() { lastInteraction = Date() }
 
-    private func native(width w: CGFloat, height h: CGFloat, portrait: Bool) -> some View {
+    // The same video surface stays mounted while the scene rotates or the iPad window resizes.
+    private func native(width w: CGFloat, height h: CGFloat, safe: EdgeInsets) -> some View {
+        let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(390, w * 0.36) : 0
+        let width = w - sidebar
         let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
-        let videoWidth = fill ? w : min(w, h * aspect)
-        let videoHeight = fill ? h : min(h, w / aspect)
-        let lift = max(0, 112 - (h - videoHeight) / 2)
+        let stageHeight = fullscreen ? h : min(width / min(2, aspect), max(0, h * 0.63))
+        let margin: CGFloat = width >= 600 ? 24 : 16
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                stage(width: width, height: stageHeight, aspect: aspect, safe: fullscreen ? safe : EdgeInsets())
+                if !fullscreen {
+                    timeline(width: width)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if playback.showDiagnostics {
+                                StreamStatsOverlay(playback: playback, size: CGSize(width: width, height: h), inline: true)
+                            }
+                            WatchDetails(clip: clip, quality: playback.showDiagnostics ? "" : playback.qualitySummary,
+                                         wide: width >= 600, panel: $panel)
+                            if sidebar == 0 {
+                                Divider().overlay(Color.edge)
+                                suggestions
+                            }
+                        }.padding(.horizontal, margin).padding(.bottom, 20)
+                    }
+                }
+            }.frame(width: width, height: h, alignment: .top)
+            if sidebar > 0 {
+                ScrollView {
+                    suggestions.padding(.horizontal, 16).padding(.bottom, 20)
+                }.frame(width: sidebar)
+            }
+        }
+    }
+
+    private var suggestions: some View {
+        // Do not compete with startup for bandwidth by loading off-player images.
+        WatchSuggestions(related: playback.firstFrame ? playback.related : [],
+                         loading: !playback.firstFrame || playback.loadingRelated,
+                         issue: playback.relatedIssue, retry: playback.loadRelated, panel: $panel)
+    }
+
+    private func stage(width w: CGFloat, height h: CGFloat, aspect: CGFloat, safe: EdgeInsets) -> some View {
+        let canvasWidth = w + safe.leading + safe.trailing
+        let canvasHeight = h + safe.top + safe.bottom
+        let videoWidth = fill ? canvasWidth : min(canvasWidth, canvasHeight * aspect)
+        let videoHeight = fill ? canvasHeight : min(canvasHeight, canvasWidth / aspect)
+        let letterbox = (canvasHeight - videoHeight) / 2
+        let bottom = fullscreen && showingControls ? max(0, 54 + safe.bottom - letterbox) : 0
         return ZStack {
-            PlayerLayers(clip: clip, playback: playback, picture: picture, fill: fill,
-                         controlsHeight: controls ? lift : 0)
+            // Extend the image to all four physical edges, keeping touch targets away from the cutout.
+            PlayerLayers(clip: clip, playback: playback, picture: picture, fill: fill, controlsHeight: bottom, overlayStats: fullscreen && !showingControls)
                 .frame(width: videoWidth, height: videoHeight)
+                .frame(width: canvasWidth, height: canvasHeight)
+                .background(.black)
+                .offset(x: (safe.trailing - safe.leading) / 2, y: (safe.bottom - safe.top) / 2)
+                .allowsHitTesting(false)
             Color.clear.contentShape(Rectangle())
                 .onTapGesture(count: 2) { point in
                     if point.x < w * 0.4 { playback.skip(-step) }
@@ -82,116 +139,161 @@ struct MobilePlayer: View {
                     resetClock()
                 }
                 .onTapGesture { controls.toggle(); resetClock() }
-            if controls {
-                VStack(spacing: 0) {
-                    header.padding(.horizontal, 8).padding(.top, 6)
-                        .background(LinearGradient(colors: [.black.opacity(0.82), .clear],
-                                                   startPoint: .top, endPoint: .bottom))
-                    Spacer()
-                    transport
-                    Spacer()
-                    bottomBar(width: w)
-                }
-            } else if portrait {
-                VStack { header; Spacer() }
+            if let draftPosition {
+                Text(draftPosition.mediaTime).font(.title2.monospacedDigit().bold())
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(.black.opacity(0.74), in: Capsule()).allowsHitTesting(false)
+            } else if showingControls {
+                transport(wide: w >= 560)
             }
         }
         .frame(width: w, height: h)
+        .contentShape(Rectangle())
+        .simultaneousGesture(fullscreenSwipe)
+        // The timeline and menus are outside the swipe target, so a scrub cannot rotate the scene.
+        .overlay(alignment: .top) {
+            // Leave menu anchors mounted when the auto-hide timer fires.
+            let visible = showingControls && draftPosition == nil
+            header(width: w)
+                .opacity(visible ? 1 : 0).allowsHitTesting(visible).accessibilityHidden(!visible)
+        }
+        .overlay(alignment: .bottom) {
+            if fullscreen {
+                timeline(width: w)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top,
+                                               endPoint: .bottom).ignoresSafeArea())
+                    .opacity(showingControls ? 1 : 0).allowsHitTesting(showingControls)
+                    .accessibilityHidden(!showingControls)
+            }
+        }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            RoundAction("xmark", "关闭播放器", action: model.closePlayer)
-            Text(clip.title.simplified(model.prefs.language)).font(.headline).lineLimit(1)
+    private var fullscreenSwipe: some Gesture {
+        DragGesture(minimumDistance: 24).onEnded { drag in
+            let vertical = drag.translation.height
+            guard draftPosition == nil, abs(vertical) >= 48,
+                  abs(vertical) > 1.5 * abs(drag.translation.width) else { return }
+            if vertical < 0 && !fullscreen { orientation.enterFullscreen() }
+            if vertical > 0 && fullscreen { orientation.exitFullscreen() }
+        }
+    }
+
+    private func header(width: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            control("xmark", "关闭播放器", action: model.closePlayer)
+            if fullscreen && width >= 480 {
+                Text(clip.title.simplified(model.prefs.language)).font(.headline).lineLimit(1)
+            }
             Spacer(minLength: 0)
-            recommendations
-            RoundAction("sparkles", "AI 双语字幕", highlighted: true) { panel = .studio }
-            RoundAction("ellipsis", "更多操作") { panel = .menu(clip) }
-        }
-    }
-
-    private var recommendations: some View {
-        Button { panel = .related } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "rectangle.stack.fill")
-                Text("相关推荐").font(.subheadline.weight(.medium))
+            if fullscreen {
+                control("rectangle.stack.fill", "相关推荐") { panel = .related }
+                if width >= 640 { control("sparkles", "AI 双语字幕") { panel = .studio } }
             }
-            .foregroundStyle(Color.snow).padding(.horizontal, 10).frame(height: 38)
-            .background(Color(rgb: 0x1B3041, alpha: 0.9), in: Capsule())
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).fixedSize().accessibilityLabel("相关推荐")
+            control(playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    playback.isMuted ? "取消静音" : "静音") { playback.isMuted.toggle() }
+            tracks
+            settings
+        }
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .font(.system(size: 18, weight: .medium))
+        .foregroundStyle(Color.snow)
+        .shadow(color: .black.opacity(0.9), radius: 3, y: 1)
+        .background(LinearGradient(colors: [.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom))
     }
 
-    private var transport: some View {
-        HStack(spacing: 20) {
-            RoundAction("gobackward", "后退 \(Int(step)) 秒") { playback.skip(-step); resetClock() }
+    private func control(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button { resetClock(); action() } label: {
+            Image(systemName: icon).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title)
+    }
+
+    private func transport(wide: Bool) -> some View {
+        HStack(spacing: wide ? 32 : 24) {
+            if wide { control("backward.end.fill", "上一个", action: model.previous) }
+            control("gobackward", "后退 \(Int(step)) 秒") { playback.skip(-step) }
             Button { playback.toggle(); resetClock() } label: {
-                Image(systemName: playback.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 25, weight: .semibold)).frame(width: 64, height: 64)
+                Image(systemName: playback.intended ? "pause.fill" : "play.fill")
+                    .font(.system(size: wide ? 27 : 23, weight: .semibold))
+                    .frame(width: wide ? 68 : 56, height: wide ? 68 : 56)
                     .foregroundStyle(Color.ink).background(Color.seaGlass, in: Circle())
-            }.buttonStyle(.plain).accessibilityLabel(playback.playing ? "暂停" : "播放")
-            RoundAction("goforward", "前进 \(Int(step)) 秒") { playback.skip(step); resetClock() }
+            }.buttonStyle(.plain).accessibilityLabel(playback.intended ? "暂停" : "播放")
+            control("goforward", "前进 \(Int(step)) 秒") { playback.skip(step) }
+            if wide { control("forward.end.fill", "下一个", action: model.next) }
         }
+        .font(.system(size: wide ? 27 : 24, weight: .medium))
+        .shadow(color: .black.opacity(0.85), radius: 5, y: 1)
     }
 
-    private func bottomBar(width w: CGFloat) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 12) {
-                Text(position.mediaTime)
-                if playback.duration.isFinite && playback.duration > 0 {
-                    Slider(value: Binding(get: { min(max(0, position), playback.duration) }, set: { draftPosition = $0 }),
-                           in: 0...max(1, playback.duration), onEditingChanged: { moving in
-                        if !moving {
-                            if let draftPosition { playback.seek(draftPosition) }
-                            draftPosition = nil
-                        }
-                        scrubbing = moving
-                        resetClock()
-                    }).accessibilityLabel("播放位置")
-                } else { Spacer() }
-                Text(clip.isLive ? "直播" : playback.duration.mediaTime)
-            }.font(.footnote.monospacedDigit()).padding(.horizontal, 12)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 9) {
-                    RoundAction("backward.end.fill", "上一个", action: model.previous)
-                    RoundAction("forward.end.fill", "下一个", action: model.next)
-                    Menu(SettingOptions.speed(model.prefs.speed)) {
-                        ForEach(SettingOptions.speeds, id: \.self) { value in
-                            Button(SettingOptions.speed(value)) {
-                                model.prefs.speed = value
-                                playback.setSpeed(value)
-                                resetClock()
-                            }
-                        }
-                    }.frame(minWidth: 50, minHeight: 44)
-                    Menu(SettingOptions.resolution(model.prefs.quality)) {
-                        ForEach([0] + playback.qualities.filter { $0 > 0 }, id: \.self) { height in
-                            Button(SettingOptions.resolution(height)) {
-                                model.prefs.quality = height
-                                playback.setQuality(height)
-                                resetClock()
-                            }
-                        }
-                    }.frame(minWidth: 50, minHeight: 44).accessibilityLabel("画质")
-                    tracks
-                    RoundAction("repeat.1", "单条循环", highlighted: model.prefs.loop) { model.prefs.loop.toggle(); resetClock() }
-                    RoundAction("arrow.up.left.and.arrow.down.right", "填充画面", highlighted: fill) { fill.toggle(); resetClock() }
-                    RoundAction("speaker.slash", "静音", highlighted: playback.isMuted) { playback.isMuted.toggle(); resetClock() }
-                    if picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
-                    if !playback.chapters.isEmpty {
-                        MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
-                            .equatable()
-                    }
-                    RoundAction("text.badge.plus", "播放队列") { panel = .queue }
-                    RoundAction("bubble.left.and.bubble.right", "评论") { panel = .comments(clip) }
-                    RoundAction("info.circle", "视频信息") { panel = .details(clip) }
-                    if let url { ShareLink(item: url) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) } }
-                }
-                .frame(minWidth: max(0, w - 40)).padding(.horizontal, 8)
-            }
+    private var fullscreenButton: some View {
+        control(fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                fullscreen ? "退出全屏" : "全屏") {
+            if fullscreen { orientation.exitFullscreen() } else { orientation.enterFullscreen() }
         }
-        .padding(.horizontal, 8).padding(.bottom, 8).padding(.top, 12)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
+        .font(.system(size: 18, weight: .semibold))
+        .accessibilityHint(fullscreen ? "在视频上向下滑动也可退出全屏" : "在视频上向上滑动也可进入横屏全屏")
+    }
+
+    private func timeline(width: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            Text(position.mediaTime).fixedSize()
+            if playback.duration.isFinite && playback.duration > 0 && !clip.isLive {
+                PlaybackTimeline(position: playback.position, duration: playback.duration, buffered: playback.buffered,
+                                 chapters: playback.chapters, draft: $draftPosition) { target in
+                    playback.seek(target)
+                    resetClock()
+                }.frame(maxWidth: .infinity).frame(height: 44)
+            } else { Spacer(minLength: 0) }
+            Text(clip.isLive ? "直播" : playback.duration.mediaTime).fixedSize().foregroundStyle(Color.secondaryText)
+            if !playback.chapters.isEmpty {
+                MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
+                    .equatable().font(.system(size: 18, weight: .medium))
+            }
+            fullscreenButton
+        }
+        .lineLimit(1).font(.footnote.monospacedDigit()).dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .padding(.leading, width >= 600 ? 24 : 16).padding(.trailing, width >= 600 ? 14 : 6)
+        .frame(height: 52)
+    }
+
+    private var settings: some View {
+        Menu {
+            Menu {
+                ForEach([0] + playback.qualities.filter { $0 > 0 }, id: \.self) { height in
+                    Button {
+                        guard height != model.prefs.quality else { return }
+                        model.prefs.quality = height
+                        playback.setQuality(height)
+                        resetClock()
+                    } label: { trackLabel(SettingOptions.resolution(height), selected: height == model.prefs.quality) }
+                }
+            } label: { Label("画质  " + SettingOptions.resolution(model.prefs.quality), systemImage: "display") }
+            Menu {
+                ForEach(SettingOptions.speeds, id: \.self) { value in
+                    Button {
+                        model.prefs.speed = value
+                        playback.setSpeed(value)
+                        resetClock()
+                    } label: { trackLabel(SettingOptions.speed(value), selected: value == model.prefs.speed) }
+                }
+            } label: { Label("播放速度  " + SettingOptions.speed(model.prefs.speed), systemImage: "speedometer") }
+            Toggle("填充画面", isOn: $fill)
+            Toggle("单条循环", isOn: $model.prefs.loop)
+            Toggle("播放信息", isOn: $playback.showDiagnostics)
+            if picture.possible { Button("画中画", systemImage: "pip.enter", action: picture.toggle) }
+            Menu("视频操作", systemImage: "ellipsis.circle") {
+                Button("上一个", systemImage: "backward.end.fill", action: model.previous)
+                Button("下一个", systemImage: "forward.end.fill", action: model.next)
+                Button("播放队列", systemImage: "text.badge.plus") { panel = .queue }
+                if let url {
+                    ShareLink(item: url) { Label("分享当前时间", systemImage: "square.and.arrow.up") }
+                }
+                if fullscreen {
+                    Button("更多操作", systemImage: "ellipsis.circle") { panel = .menu(clip) }
+                }
+            }
+        } label: {
+            Image(systemName: "gearshape.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("播放设置")
     }
 
     private var tracks: some View {
@@ -221,17 +323,17 @@ struct MobilePlayer: View {
     }
 
     private func official(width: CGFloat, height: CGFloat) -> some View {
-        let compact = height < 480
+        let compact = fullscreen || height < 480
         let captions = model.profile.configured || playback.selectedTrack != nil
         let captionSpace: CGFloat = captions ? min(136, max(68, height * 0.16)) : 0
         let available = max(120, height - 64 - captionSpace - (compact ? 0 : 56))
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                RoundAction("xmark", "关闭播放器", action: model.closePlayer)
+            HStack(spacing: 2) {
+                control("xmark", "关闭播放器", action: model.closePlayer)
                 if width > 440 { Text("YouTube").font(.headline) }
                 Spacer(minLength: 0)
-                recommendations
-                RoundAction("text.badge.plus", "播放队列") { panel = .queue }
+                control("rectangle.stack.fill", "相关推荐") { panel = .related }
+                control("text.badge.plus", "播放队列") { panel = .queue }
                 Menu {
                     Button("AI 双语字幕", systemImage: "sparkles") { panel = .studio }
                     Button { playback.selectTrack(nil) } label: {
@@ -245,11 +347,13 @@ struct MobilePlayer: View {
                 } label: {
                     Image(systemName: "captions.bubble").frame(width: 44, height: 44)
                 }.accessibilityLabel("字幕与播放选项")
-                RoundAction("ellipsis", "更多操作") { panel = .menu(clip) }
-            }.padding(.horizontal, 10).frame(height: 56)
+                control("ellipsis", "更多操作") { panel = .menu(clip) }
+                fullscreenButton
+            }.padding(.horizontal, 6).frame(height: 56)
             Spacer(minLength: 0)
             OfficialPlayer(playback: playback)
                 .frame(width: min(width, available * 16 / 9), height: min(available, width * 9 / 16))
+                .simultaneousGesture(fullscreenSwipe)
             if let message = playback.notice {
                 Text(message).font(.footnote).foregroundStyle(Color.secondaryText).lineLimit(2).padding(.horizontal)
             }

@@ -7,6 +7,10 @@ struct DirectMediaPair: Equatable {
     let userAgent: String
     let height: Int
     let hdr: Bool
+    var width = 0
+    var bitrate = 0
+    var codec = ""
+    var fps = 0
 }
 
 #if canImport(Libmpv) && (os(iOS) || os(tvOS))
@@ -54,10 +58,29 @@ final class MPVSession: @unchecked Sendable {
     private(set) var videoSize: CGSize = .zero
     private(set) var reachedEOF: Bool = false
     private(set) var loadFailed: Bool = false
+    private var decoder = ""
+    private var outputDrops: Int64 = 0
+    private var decodeDrops: Int64 = 0
+    private var measuredBitrate = 0.0
+    private var seeking = false
+    private var latestSeek: UInt64 = 0
 
     var onWake: (@Sendable () -> Void)?
 
-    init(hdr: Bool, userAgent: String) throws {
+    @MainActor init(hdr: Bool, userAgent: String, aspect: CGFloat) throws {
+        // MoltenVK can keep the first viewport for the lifetime of the decoder.
+        // Allocate at the largest fitted size up front, then let Core Animation
+        // place that stable drawable in a compact or fullscreen player.
+        let screen = UIScreen.main
+        let native = screen.nativeBounds.size
+        let long = max(native.width, native.height)
+        let short = min(native.width, native.height)
+        let width = min(aspect >= 1 ? long : short, (aspect >= 1 ? short : long) * aspect)
+        let pixels = CGSize(width: width.rounded(), height: (width / aspect).rounded())
+        let scale = max(1, screen.nativeScale)
+        metalLayer.contentsScale = scale
+        metalLayer.bounds = CGRect(x: 0, y: 0, width: pixels.width / scale, height: pixels.height / scale)
+        metalLayer.drawableSize = pixels
         guard let ctx = mpv_create() else {
             throw VerbaError("无法初始化 MPV 4K 解码器。")
         }
@@ -68,16 +91,18 @@ final class MPVSession: @unchecked Sendable {
         _ = mpv_request_log_messages(ctx, "no")
         #endif
 
-        var layerRef = metalLayer
+        var layerRef = Int64(Int(bitPattern: Unmanaged.passUnretained(metalLayer).toOpaque()))
         _ = mpv_set_option(ctx, "wid", MPV_FORMAT_INT64, &layerRef)
         _ = mpv_set_option_string(ctx, "vo", "gpu-next")
         _ = mpv_set_option_string(ctx, "gpu-api", "vulkan")
         _ = mpv_set_option_string(ctx, "gpu-context", "moltenvk")
         _ = mpv_set_option_string(ctx, "hwdec", "videotoolbox-copy")
+        _ = mpv_set_option_string(ctx, "hwdec-codecs", "h264,hevc,vp9,av1")
         _ = mpv_set_option_string(ctx, "video-rotate", "no")
         _ = mpv_set_option_string(ctx, "keep-open", "yes")
         _ = mpv_set_option_string(ctx, "sid", "no")
         _ = mpv_set_option_string(ctx, "cache", "yes")
+        _ = mpv_set_option_string(ctx, "cache-secs", "45")
         _ = mpv_set_option_string(ctx, "demuxer-max-bytes", "96MiB")
         _ = mpv_set_option_string(ctx, "demuxer-max-back-bytes", "32MiB")
         _ = mpv_set_option_string(ctx, "network-timeout", "20")
@@ -110,6 +135,11 @@ final class MPVSession: @unchecked Sendable {
         mpv_observe_property(ctx, 0, "demuxer-cache-duration", MPV_FORMAT_DOUBLE)
         mpv_observe_property(ctx, 0, "pause", MPV_FORMAT_FLAG)
         mpv_observe_property(ctx, 0, "paused-for-cache", MPV_FORMAT_FLAG)
+        mpv_observe_property(ctx, 0, "video-bitrate", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(ctx, 0, "hwdec-current", MPV_FORMAT_STRING)
+        mpv_observe_property(ctx, 0, "frame-drop-count", MPV_FORMAT_INT64)
+        mpv_observe_property(ctx, 0, "decoder-frame-drop-count", MPV_FORMAT_INT64)
+        mpv_observe_property(ctx, 0, "seeking", MPV_FORMAT_FLAG)
         mpv_observe_property(ctx, 0, "eof-reached", MPV_FORMAT_FLAG)
         mpv_observe_property(ctx, 0, "dwidth", MPV_FORMAT_INT64)
         mpv_observe_property(ctx, 0, "dheight", MPV_FORMAT_INT64)
@@ -151,10 +181,6 @@ final class MPVSession: @unchecked Sendable {
         setDouble("speed", value)
     }
 
-    func setAspectFill(_ fill: Bool) {
-        setDouble("panscan", fill ? 1.0 : 0.0)
-    }
-
     func enterBackground() {
         setFlag("pause", true)
         setString("vid", "no")
@@ -168,21 +194,25 @@ final class MPVSession: @unchecked Sendable {
     func seek(to seconds: Double) {
         lock.lock()
         reachedEOF = false
+        latestSeek &+= 1
+        let id = latestSeek
         lock.unlock()
-        command(["seek", String(format: "%.3f", max(0, seconds)), "absolute+exact"])
+        command(["seek", String(format: "%.3f", max(0, seconds)), "absolute+exact"], seekID: id)
     }
 
     func snapshot() -> (
         position: Double, duration: Double, buffered: Double,
         paused: Bool, buffering: Bool, firstFrame: Bool,
-        size: CGSize, eof: Bool, failed: Bool
+        size: CGSize, eof: Bool, failed: Bool, seeking: Bool,
+        decoder: String, outputDrops: Int64, decodeDrops: Int64, bitrate: Double
     ) {
         lock.lock()
         defer { lock.unlock() }
         return (
             timePos, duration, cacheDuration,
             paused, pausedForCache, firstFrameReady,
-            videoSize, reachedEOF, loadFailed
+            videoSize, reachedEOF, loadFailed, seeking,
+            decoder, outputDrops, decodeDrops, measuredBitrate
         )
     }
 
@@ -197,14 +227,21 @@ final class MPVSession: @unchecked Sendable {
         onWake = nil
         lock.unlock()
         mpv_set_wakeup_callback(ctx, nil, nil)
-        queue.async {
-            mpv_terminate_destroy(ctx)
+        // mpv holds an unretained window pointer until the GPU shuts down.
+        queue.async { [metalLayer] in
+            withExtendedLifetime(metalLayer) { mpv_terminate_destroy(ctx) }
         }
     }
 
-    private func command(_ args: [String]) {
+    private func command(_ args: [String], seekID: UInt64? = nil) {
         queue.async { [weak self] in
             guard let self, let ctx = self.currentHandle() else { return }
+            if let seekID {
+                self.lock.lock()
+                let current = self.latestSeek
+                self.lock.unlock()
+                guard seekID == current else { return }
+            }
             var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) } + [nil]
             defer {
                 for ptr in cargs where ptr != nil {
@@ -331,7 +368,6 @@ final class MPVSession: @unchecked Sendable {
             let val = data.assumingMemoryBound(to: Double.self).pointee
             if val.isFinite && val >= 0 {
                 timePos = val
-                if val > 0 { firstFrameReady = true }
             }
         case ("duration", MPV_FORMAT_DOUBLE):
             let val = data.assumingMemoryBound(to: Double.self).pointee
@@ -339,6 +375,19 @@ final class MPVSession: @unchecked Sendable {
         case ("demuxer-cache-duration", MPV_FORMAT_DOUBLE):
             let val = data.assumingMemoryBound(to: Double.self).pointee
             if val.isFinite && val >= 0 { cacheDuration = val }
+        case ("video-bitrate", MPV_FORMAT_DOUBLE):
+            let value = data.assumingMemoryBound(to: Double.self).pointee
+            measuredBitrate = value.isFinite && value > 0 ? value : 0
+        case ("hwdec-current", MPV_FORMAT_STRING):
+            if let ptr = data.assumingMemoryBound(to: UnsafePointer<CChar>?.self).pointee {
+                decoder = String(cString: ptr)
+            }
+        case ("frame-drop-count", MPV_FORMAT_INT64):
+            outputDrops = data.assumingMemoryBound(to: Int64.self).pointee
+        case ("decoder-frame-drop-count", MPV_FORMAT_INT64):
+            decodeDrops = data.assumingMemoryBound(to: Int64.self).pointee
+        case ("seeking", MPV_FORMAT_FLAG):
+            seeking = data.assumingMemoryBound(to: Int32.self).pointee != 0
         case ("pause", MPV_FORMAT_FLAG):
             paused = data.assumingMemoryBound(to: Int32.self).pointee != 0
         case ("paused-for-cache", MPV_FORMAT_FLAG):

@@ -94,6 +94,7 @@ func field(_ id: Int, _ value: String) -> Data { field(id, Data(value.utf8)) }
 struct MediaTrack: Hashable {
     let itag: Int
     let height: Int
+    let width: Int
     let rate: Int
     let fps: Int
     let hdr: Bool
@@ -124,6 +125,7 @@ struct MediaTrack: Hashable {
         codec = codecName
         itag = row.num("itag")
         height = row.num("height")
+        width = row.num("width")
         rate = row.num("bitrate")
         fps = row.num("fps")
         let transfer = row.object("colorInfo").str("transferCharacteristics")

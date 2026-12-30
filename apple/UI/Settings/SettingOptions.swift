@@ -3,6 +3,10 @@ import SwiftUI
 enum SettingOptions {
     static let speeds: [Double] = [0.25,0.5,0.75,1,1.1,1.25,1.5,1.75,2]
     static let quality = [0,2160,1440,1080,720,480,360,240,144]
+    static let connections = Array(0...8)
+    static func concurrency(_ value: Int) -> String {
+        value == 0 ? "自动" : value == 1 ? "单路" : "最多 \(value) 路"
+    }
     static let seek = [5,10,15,20,30,60]
     static let seconds = [3,5,8,10,15,30]
     static let languages = ["zh-CN","zh-TW","en","ja","ko","fr","de","es","it","pt","ru","hi","ar"]

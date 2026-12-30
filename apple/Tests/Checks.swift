@@ -235,6 +235,13 @@ struct Checks {
         require(pair4K?.height == 2160 && pair4K?.hdr == true, "auto selects 4K HDR VP9.2")
         require(pair4K?.video.absoluteString.contains("itag=337") == true, "prefers VP9.2 over AV1 for A15/Apple TV & MPV")
         require(pair4K?.audio?.absoluteString.contains("lang=en") == true, "selects original audio track over dubs")
+        let av1Device = visionMovie.directPair(height: 2160, audio: nil) { $0.codec.hasPrefix("av01.") }
+        require(av1Device?.height == 2160 && av1Device?.codec.hasPrefix("av01.") == true,
+                "prefer a supported hardware codec at the selected resolution")
+        let both = visionMovie.directPair(height: 2160, audio: nil) { _ in true }
+        require(both?.hdr == true, "retain HDR when both codecs are accelerated")
+        let fallback = visionMovie.directPair(height: 1080, audio: nil) { _ in false }
+        require(fallback?.height == 1080, "retain quality when hardware support is unavailable")
         let pair1080 = visionMovie.directPair(height: 1080, audio: "German")
         require(pair1080?.height == 1080 && pair1080?.video.absoluteString.contains("itag=299") == true, "1080p prefers avc1")
         require(pair1080?.audio?.absoluteString.contains("lang=de") == true, "explicit audio track selection")
@@ -248,6 +255,7 @@ struct Checks {
         try batch()
         try await jobs()
         try wire()
+        try await relay()
         try chapterNavigation()
         try await chapterRecovery()
         filters()

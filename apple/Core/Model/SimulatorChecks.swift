@@ -7,6 +7,12 @@
     extension VerbaModel {
         func simulateIfRequested() {
             let args = ProcessInfo.processInfo.arguments
+            #if canImport(Libmpv)
+            if args.contains("--verba-check-buffer") {
+                Task { await reviewBuffer(args) }
+                return
+            }
+            #endif
             guard args.contains("--verba-check-public-clip") else { return }
             Task {
                 try? await Task.sleep(for: .seconds(2))

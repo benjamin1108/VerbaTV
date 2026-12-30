@@ -8,159 +8,31 @@ final class DirectStreamRelay: @unchecked Sendable {
     struct Entry {
         let target: URL
         let userAgent: String
-    }
 
-    private final class DelegateBridge: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        private let lock = NSLock()
-        private var handlers = [Int: StreamForwarder]()
-
-        func register(taskID: Int, forwarder: StreamForwarder) {
-            lock.lock()
-            handlers[taskID] = forwarder
-            lock.unlock()
-        }
-
-        func unregister(taskID: Int) -> StreamForwarder? {
-            lock.lock()
-            defer { lock.unlock() }
-            return handlers.removeValue(forKey: taskID)
-        }
-
-        private func lookup(_ taskID: Int) -> StreamForwarder? {
-            lock.lock()
-            defer { lock.unlock() }
-            return handlers[taskID]
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            dataTask: URLSessionDataTask,
-            didReceive response: URLResponse,
-            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-        ) {
-            guard let fwd = lookup(dataTask.taskIdentifier),
-                let http = response as? HTTPURLResponse
-            else {
-                completionHandler(.cancel)
-                return
-            }
-            let keepGoing = fwd.sendResponseHeader(http)
-            completionHandler(keepGoing ? .allow : .cancel)
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            lookup(dataTask.taskIdentifier)?.sendBodyChunk(data)
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            unregister(taskID: task.taskIdentifier)?.finish()
-        }
-    }
-
-    private final class StreamForwarder: @unchecked Sendable {
-        private let conn: NWConnection
-        private let isHead: Bool
-        private let lock = NSLock()
-        private var inFlightBytes = 0
-        private var closed = false
-        weak var task: URLSessionDataTask?
-
-        init(conn: NWConnection, isHead: Bool) {
-            self.conn = conn
-            self.isHead = isHead
-        }
-
-        func sendResponseHeader(_ http: HTTPURLResponse) -> Bool {
-            let code = http.statusCode
-            let reason = HTTPURLResponse.localizedString(forStatusCode: code).capitalized
-            var lines = ["HTTP/1.1 \(code) \(reason)"]
-            if let ct = http.value(forHTTPHeaderField: "Content-Type") {
-                lines.append("Content-Type: \(ct)")
-            }
-            if let cl = http.value(forHTTPHeaderField: "Content-Length") {
-                lines.append("Content-Length: \(cl)")
-            }
-            if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-                lines.append("Content-Range: \(cr)")
-            }
-            lines.append("Accept-Ranges: bytes")
-            lines.append("Connection: close")
-            let raw = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
-            let shouldStop = isHead || code >= 400
-            conn.send(content: raw, completion: .contentProcessed { [weak self] err in
-                if err != nil || shouldStop {
-                    self?.closeAll()
-                }
-            })
-            return !shouldStop
-        }
-
-        func sendBodyChunk(_ data: Data) {
-            guard !data.isEmpty else { return }
-            let count = data.count
-            lock.lock()
-            if closed {
-                lock.unlock()
-                return
-            }
-            inFlightBytes += count
-            let shouldPause = inFlightBytes > 4 * 1024 * 1024
-            lock.unlock()
-
-            if shouldPause {
-                task?.suspend()
-            }
-
-            conn.send(content: data, completion: .contentProcessed { [weak self] err in
-                guard let self else { return }
-                if err != nil {
-                    self.closeAll()
-                    return
-                }
-                self.lock.lock()
-                self.inFlightBytes = max(0, self.inFlightBytes - count)
-                let shouldResume = !self.closed && self.inFlightBytes < 1 * 1024 * 1024
-                self.lock.unlock()
-                if shouldResume {
-                    self.task?.resume()
-                }
-            })
-        }
-
-        func finish() {
-            lock.lock()
-            if closed {
-                lock.unlock()
-                return
-            }
-            closed = true
-            lock.unlock()
-            conn.send(content: nil, isComplete: true, completion: .contentProcessed { [conn] _ in
-                conn.cancel()
-            })
-        }
-
-        func closeAll() {
-            lock.lock()
-            let wasClosed = closed
-            closed = true
-            lock.unlock()
-            if !wasClosed {
-                task?.cancel()
-                conn.cancel()
-            }
+        func request(method: String = "GET", range: String? = nil) -> URLRequest {
+            var request = URLRequest(url: target)
+            request.httpMethod = method
+            if !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+            if let range, !range.isEmpty { request.setValue(range, forHTTPHeaderField: "Range") }
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            return request
         }
     }
 
     private let listener: NWListener
     private let queue = DispatchQueue(label: "dev.luma.verba.mpv.relay", qos: .userInteractive)
-    private let delegate = DelegateBridge()
+    private let delegate = RelayDelegate()
+    private let window: RelayWindow
+    private let audioWindow: RelayWindow
+    var sample: RelaySample { delegate.meter.read() }
     private let session: URLSession
     private let token = UUID().uuidString
     private let entries: [String: Entry]
     private var starting: CheckedContinuation<UInt16, Error>?
 
-    init(video: URL, audio: URL?, userAgent: String) throws {
+    init(video: URL, audio: URL?, userAgent: String, bitrate: Int = 0, concurrency: Int = 0) throws {
+        window = RelayWindow(bitrate: bitrate, requested: concurrency)
+        audioWindow = RelayWindow(bitrate: 0, requested: concurrency, audio: true)
         var map: [String: Entry] = ["video": Entry(target: video, userAgent: userAgent)]
         if let audio {
             map["audio"] = Entry(target: audio, userAgent: userAgent)
@@ -173,19 +45,21 @@ final class DirectStreamRelay: @unchecked Sendable {
         cfg.timeoutIntervalForRequest = 25
         cfg.httpMaximumConnectionsPerHost = 12
         let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
         opQueue.underlyingQueue = queue
         session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: opQueue)
 
         let tcp = NWParameters.tcp
         tcp.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: tcp)
+        delegate.meter.update { $0.limit = window.limit }
     }
 
     deinit {
         stop()
     }
 
-    func start() async throws -> (video: URL, audio: URL?) {
+    func start(prepareTracks: Bool = false) async throws -> (video: URL, audio: URL?) {
         let port: UInt16 = try await withCheckedThrowingContinuation { cont in
             starting = cont
             listener.stateUpdateHandler = { [weak self] state in
@@ -194,6 +68,15 @@ final class DirectStreamRelay: @unchecked Sendable {
                 case .ready:
                     self.starting = nil
                     if let p = self.listener.port?.rawValue {
+                        // Overlap the first network round trip with MPV initialization.
+                        // These are the same tasks the first demuxer reads consume.
+                        if prepareTracks && self.window.segmented {
+                            for key in ["video", "audio"] {
+                                guard let entry = self.entries[key] else { continue }
+                                self.delegate.prepare(session: self.session, request: entry.request(range: "bytes=0-"),
+                                                      window: key == "video" ? self.window : self.audioWindow)
+                            }
+                        }
                         pending.resume(returning: p)
                     } else {
                         pending.resume(throwing: StreamFault.missing)
@@ -227,7 +110,10 @@ final class DirectStreamRelay: @unchecked Sendable {
 
     func stop() {
         listener.cancel()
-        session.invalidateAndCancel()
+        queue.async { [delegate, session] in
+            delegate.stop()
+            session.invalidateAndCancel()
+        }
     }
 
     private func readHeader(_ conn: NWConnection, buffer: Data) {
@@ -267,28 +153,9 @@ final class DirectStreamRelay: @unchecked Sendable {
                 }
             }
 
-            var req = URLRequest(url: entry.target)
-            req.httpMethod = isHead ? "HEAD" : "GET"
-            if !entry.userAgent.isEmpty {
-                req.setValue(entry.userAgent, forHTTPHeaderField: "User-Agent")
-            }
-            if let rangeHeader, !rangeHeader.isEmpty {
-                req.setValue(rangeHeader, forHTTPHeaderField: "Range")
-            }
-
-            let forwarder = StreamForwarder(conn: conn, isHead: isHead)
-            let dataTask = self.session.dataTask(with: req)
-            forwarder.task = dataTask
-            self.delegate.register(taskID: dataTask.taskIdentifier, forwarder: forwarder)
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .cancelled, .failed:
-                    forwarder.closeAll()
-                default:
-                    break
-                }
-            }
-            dataTask.resume()
+            let req = entry.request(method: isHead ? "HEAD" : "GET", range: rangeHeader)
+            self.delegate.serve(conn, session: self.session, request: req,
+                                window: key == "video" ? self.window : self.audioWindow)
         }
     }
 }

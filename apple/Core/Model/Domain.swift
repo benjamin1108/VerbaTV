@@ -41,6 +41,12 @@ struct Preferences: Codable, Equatable {
     var autoUpdate = true
     var speed = 1.0
     var quality = 0
+    // Optional storage keeps profiles from versions without this setting decodable.
+    var videoConnections: Int?
+    var videoConcurrency: Int {
+        get { min(8, max(0, videoConnections ?? 0)) }
+        set { videoConnections = min(8, max(0, newValue)) }
+    }
     var language = "zh-CN"
     var region = "US"
     var sponsorSkip = false

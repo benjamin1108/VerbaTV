@@ -38,6 +38,7 @@ enum MobilePanel: Identifiable {
 private struct MobileRoot: View {
     @EnvironmentObject private var model: VerbaModel
     @StateObject private var browse: BrowseState
+    @StateObject private var orientation = PlaybackOrientation()
     @State private var panel: MobilePanel?
 
     init(owner: String) {
@@ -48,11 +49,16 @@ private struct MobileRoot: View {
         MobileHome(panel: $panel)
             .overlay(alignment: .top) { AccountNotice(message: model.notice) }
             .modifier(MobilePresentation(panel: $panel))
-            .fullScreenCover(isPresented: Binding(get: { model.active != nil }, set: { if !$0 { model.closePlayer() } })) {
+            .fullScreenCover(
+                isPresented: Binding(get: { model.active != nil }, set: { if !$0 { model.closePlayer() } }),
+                onDismiss: orientation.restore
+            ) {
                 if let clip = model.active, let playback = model.player {
                     MobilePlayer(clip: clip, playback: playback)
                         .overlay(alignment: .top) { AccountNotice(message: model.notice) }
                         .id(ObjectIdentifier(playback))
+                        .environmentObject(orientation)
+                        .background(PlaybackWindowReader(orientation: orientation))
                         .preferredColorScheme(.dark)
                 }
             }

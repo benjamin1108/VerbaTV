@@ -17,6 +17,7 @@ struct MobileSettings: View {
                 Toggle("单条循环", isOn: $model.prefs.loop)
                 option("播放速度", $model.prefs.speed, SettingOptions.speeds, SettingOptions.speed)
                 option("首选画质", $model.prefs.quality, SettingOptions.quality, SettingOptions.resolution)
+                option("视频下载并发数", $model.prefs.videoConcurrency, SettingOptions.connections, SettingOptions.concurrency)
                 option("快进与快退间隔", $model.prefs.seekStep, SettingOptions.seek) { "\($0) 秒" }
                 option("控制栏自动隐藏", $browse.options.autoHide, SettingOptions.seconds) { "\($0) 秒" }
                 Toggle("记住播放位置", isOn: $model.prefs.rememberPosition)

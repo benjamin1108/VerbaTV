@@ -10,6 +10,10 @@ import UIKit
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     @Published private(set) var mpv: MPVSession?
     private var relay: DirectStreamRelay?
+    #if DEBUG && targetEnvironment(simulator)
+    private(set) var lastRelaySample = RelaySample()
+    var reviewSample: RelaySample { relay?.sample ?? RelaySample() }
+    #endif
     private var bgTokens = [NSObjectProtocol]()
     #endif
     @Published private(set) var videoSize: CGSize = .zero
@@ -32,7 +36,13 @@ import UIKit
     private var officialEnded = false
     @Published var playing = false
     @Published var loading = true
-    @Published var firstFrame = false
+    @Published var firstFrame = false {
+        didSet {
+            // The recommendation feed and its thumbnails must not compete
+            // with the media manifest, audio or video for the first frame.
+            if firstFrame && !oldValue && related.isEmpty && recommendations == nil { loadRelated() }
+        }
+    }
     @Published var position = 0.0
     @Published var duration = 0.0
     @Published var buffered = 0.0
@@ -73,7 +83,13 @@ import UIKit
     private var endToken: NSObjectProtocol?
     private var segments: [SponsorSegment] = []
     private var skipEnd: Double?
-    private var intended = true
+    @Published private(set) var intended = true
+    @Published var showDiagnostics = false
+    @Published private(set) var stats = PlaybackStats()
+    var qualitySummary: String { stats.quality }
+    private var lastStatsTime = 0.0
+    private var previousSample = RelaySample()
+    private var pendingJump: PendingJump?
     private var startPosition = 0.0
     private var initialSeek = false
     private var started = Date()
@@ -95,6 +111,13 @@ import UIKit
     func start(at resume: Double) {
         disconnect()
         official = false
+        pendingJump = nil
+        stats = PlaybackStats()
+        lastStatsTime = 0
+        previousSample = RelaySample()
+        buffered = 0
+        videoSize = .zero
+        progress = nil
         startPosition = resume
         initialSeek = resume > 0
         loading = true
@@ -119,20 +142,23 @@ import UIKit
                 #if canImport(Libmpv) && (os(iOS) || os(tvOS))
                 if let pair = media.directPair(height: preferences.quality, audio: selectedAudio) {
                     let bridge = try DirectStreamRelay(
-                        video: pair.video, audio: pair.audio, userAgent: pair.userAgent)
-                    let localURLs = try await bridge.start()
+                        video: pair.video, audio: pair.audio, userAgent: pair.userAgent,
+                        bitrate: pair.bitrate, concurrency: preferences.videoConcurrency)
+                    let localURLs = try await bridge.start(prepareTracks: true)
                     try Task.checkCancellation()
                     guard session == generation else {
                         bridge.stop()
                         return
                     }
                     relay = bridge
+                    stats = PlaybackStats(pair)
+                    lastStatsTime = ProcessInfo.processInfo.systemUptime
                     let relayedPair = DirectMediaPair(
                         video: localURLs.video,
                         audio: localURLs.audio,
                         userAgent: pair.userAgent,
                         height: pair.height,
-                        hdr: pair.hdr
+                        hdr: pair.hdr, width: pair.width
                     )
                     try attachMPV(relayedPair)
                     return
@@ -154,7 +180,7 @@ import UIKit
                 failure(error)
             }
         }
-        loadRelated()
+        loadingRelated = related.isEmpty
         segments = []
         if yt.prefs.sponsorSkip {
             sponsorLookup = Task { [weak self, clip] in
@@ -187,7 +213,8 @@ import UIKit
 
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     private func attachMPV(_ pair: DirectMediaPair) throws {
-        let engine = try MPVSession(hdr: pair.hdr, userAgent: pair.userAgent)
+        let aspect = pair.width > 0 && pair.height > 0 ? CGFloat(pair.width) / CGFloat(pair.height) : 16.0 / 9.0
+        let engine = try MPVSession(hdr: pair.hdr, userAgent: pair.userAgent, aspect: aspect)
         mpv = engine
         isMuted = av.isMuted
         initialSeek = false
@@ -265,8 +292,14 @@ import UIKit
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         if let engine = mpv {
             let snap = engine.snapshot()
+            if let sample = relay?.sample, let reason = sample.rejection,
+               snap.failed || snap.eof || pendingJump != nil || !firstFrame || (intended && -stall.timeIntervalSinceNow > 2) {
+                failure(VerbaError(reason + "，请重试。"))
+                return
+            }
             if snap.failed {
-                failure(VerbaError("视频流加载失败，请重试。"))
+                let code = relay?.sample.lastTransportError ?? 0
+                failure(VerbaError(code == 0 ? "视频流加载失败，请重试。" : "媒体连接中断（\(code)），请重试。"))
                 return
             }
             if snap.size.width > 0 && snap.size.height > 0 && videoSize != snap.size {
@@ -278,20 +311,45 @@ import UIKit
             if snap.firstFrame && !firstFrame {
                 firstFrame = true
             }
-            if !committingSeek, snap.position.isFinite, snap.position >= 0, snap.position < 100_000_000 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let jump = pendingJump, !jump.waiting(position: snap.position, seeking: snap.seeking, now: now) {
+                pendingJump = nil
+                stall = Date()
+            }
+            let locating = pendingJump != nil || snap.seeking
+            if !locating, snap.position.isFinite, snap.position >= 0, snap.position < 100_000_000 {
                 if abs(snap.position - position) > 0.01 {
                     position = snap.position
                     stall = Date()
                 }
             }
-            buffered = snap.buffered
-            playing = firstFrame && !snap.paused && !snap.buffering && !snap.eof
-            loading = !firstFrame || (intended && snap.buffering)
-            progress =
-                movie?.live == true || buffered <= 0
-                ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
-            if !intended || playing { stall = Date() }
-            if snap.eof && firstFrame {
+            let seconds = locating ? 0 : snap.buffered
+            if buffered != seconds { buffered = seconds }
+            let advancing = firstFrame && intended && !snap.paused && !snap.buffering && !snap.eof && !locating
+            let waiting = !firstFrame || locating || (intended && snap.buffering)
+            if playing != advancing { playing = advancing }
+            if loading != waiting { loading = waiting }
+            let fraction = !waiting || seconds <= 0
+                ? nil : min(1, seconds / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
+            if progress != fraction { progress = fraction }
+            if !intended || snap.paused { stall = Date() }
+            if now - lastStatsTime >= 1, let sample = relay?.sample {
+                var updated = stats
+                let recentDrops = snap.outputDrops > (stats.outputDrops ?? 0) || snap.decodeDrops > (stats.decodeDrops ?? 0)
+                updated.videoRate = snap.bitrate
+                updated.outputDrops = snap.outputDrops
+                updated.decodeDrops = snap.decodeDrops
+                updated.decoder = snap.decoder
+                updated.record(sample, prior: previousSample, seconds: now - lastStatsTime,
+                               intended: intended, waiting: snap.buffering, firstFrame: firstFrame,
+                               seeking: locating, frozen: firstFrame && -stall.timeIntervalSinceNow > 1.5,
+                               recentDrops: recentDrops)
+                previousSample = sample
+                lastStatsTime = now
+                if stats != updated { stats = updated }
+            }
+            if !locating && snap.eof && firstFrame {
+                guard intended else { return }
                 if preferences.loop {
                     seek(0)
                     resume()
@@ -302,10 +360,11 @@ import UIKit
                 }
                 return
             }
-            if intended, !firstFrame, -stall.timeIntervalSinceNow > 22 {
+            if intended, !snap.paused, -stall.timeIntervalSinceNow > 22 {
                 failure(URLError(.timedOut))
                 return
             }
+            if locating { return }
             if firstFrame { onProgress?() }
             if navigation.pending == nil, preferences.sponsorSkip, playing,
                 let mark = segments.first(where: { position >= $0.start && position < $0.end }), mark.end != skipEnd
@@ -352,6 +411,30 @@ import UIKit
         progress =
             movie?.live == true || buffered <= 0
             ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastStatsTime >= 1 {
+            var updated = PlaybackStats()
+            if pSize.height > 0 { updated.quality = "\(Int(pSize.height))p" }
+            let access: AVPlayerItemAccessLog?
+            #if compiler(>=6.4)
+            if #available(iOS 27, tvOS 27, macOS 27, *) {
+                access = await item.accessLog
+                guard !Task.isCancelled, av.currentItem === item, !committingSeek else { return }
+            } else {
+                access = item.accessLog()
+            }
+            #else
+            access = item.accessLog()
+            #endif
+            if let entry = access?.events.last {
+                if entry.indicatedBitrate > 0 { updated.quality += " · 标称 " + PlaybackStats.rate(entry.indicatedBitrate) }
+                updated.outputDrops = Int64(entry.numberOfDroppedVideoFrames)
+            }
+            updated.status = !intended ? "已暂停" : loading ? "正在缓冲" : "播放中"
+            updated.engine = "AVPlayer"
+            if stats != updated { stats = updated }
+            lastStatsTime = now
+        }
         if !intended || playing { stall = Date() }
         if intended, !playing, buffered < 0.15, -stall.timeIntervalSinceNow > 2,
             let stream, await stream.store.deliveryDenied, !Task.isCancelled,
@@ -376,10 +459,13 @@ import UIKit
     }
 
     private func failure(_ cause: Error) {
+        #if DEBUG && targetEnvironment(simulator) && canImport(Libmpv)
+        lastRelaySample = reviewSample
+        #endif
         cancelChapter()
         if retries < 1, cause is URLError || (cause as? StreamFault) == .expired {
             retries += 1
-            start(at: max(position, startPosition))
+            start(at: max(position, initialSeek ? startPosition : 0))
             return
         }
         av.pause()
@@ -473,6 +559,8 @@ import UIKit
         stall = Date()
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         if let mpv {
+            pendingJump = PendingJump(target: target)
+            buffered = 0
             mpv.seek(to: target)
             renderCaptions()
             return
@@ -505,6 +593,8 @@ import UIKit
             position = request.target
             skipEnd = nil
             stall = Date()
+            pendingJump = PendingJump(target: request.target)
+            buffered = 0
             mpv.seek(to: request.target)
             if intended { mpv.setPaused(false) }
             renderCaptions()
@@ -637,6 +727,7 @@ import UIKit
         prepare?.cancel()
         subtitleTask?.cancel()
         recommendations?.cancel()
+        recommendations = nil
         sponsorLookup?.cancel()
         noticeTask?.cancel()
         if let endToken {

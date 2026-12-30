@@ -32,11 +32,12 @@ struct TVTransportLabel: View {
     private var ink: Color {
         if focused || kind == .play { return .ink }
         if !enabled { return .secondaryText }
-        return selected ? .seaGlass : .snow
+        if selected { return .seaGlass }
+        return kind == .tool ? Color(rgb: 0xD3DEE8) : .snow
     }
 
     var body: some View {
-        HStack(spacing: kind == .tool ? 10 : 14) {
+        HStack(spacing: kind == .tool ? 8 : 14) {
             icon
             if !caption.isEmpty {
                 Text(caption)
@@ -45,13 +46,16 @@ struct TVTransportLabel: View {
             }
         }
         .foregroundStyle(ink)
-        .padding(.horizontal, kind == .setting ? 26 : kind == .tool ? 16 : 0)
+        .padding(.horizontal, kind == .setting ? 26 : kind == .tool ? 12 : 0)
         .frame(width: kind == .play ? 94 : kind == .transport ? 80 : nil,
                height: kind == .play ? 94 : kind == .transport ? 80 : 72)
         .background(background, in: Capsule())
         .overlay {
             if kind == .setting && !focused {
                 Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1.5)
+            }
+            if selected && focused {
+                Capsule().inset(by: 5).stroke(Color.ink.opacity(0.66), lineWidth: 2)
             }
         }
         .shadow(color: .black.opacity(focused ? 0.38 : 0.22), radius: 8, y: 3)
@@ -63,7 +67,7 @@ struct TVTransportLabel: View {
         if let seconds {
             SkipMark(seconds: seconds, backwards: symbol == "gobackward")
         } else if let image = UIImage(systemName: symbol), image.size.width > 0, image.size.height > 0 {
-            let size: CGFloat = kind == .play ? 42 : kind == .transport ? 38 : kind == .tool ? 31 : 34
+            let size: CGFloat = kind == .play ? 42 : kind == .transport ? 38 : kind == .tool ? 29 : 34
             Image(systemName: symbol)
                 .resizable().scaledToFit()
                 .symbolRenderingMode(.monochrome)
@@ -98,6 +102,14 @@ private struct SkipMark: View {
     }
 }
 
+/// The timeline has a spatial scale of its own. Growing the whole button on
+/// focus would make the playhead appear to jump, even when paused.
+struct TVTimelineStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
 struct TVTimeline: View {
     @ObservedObject var playback: Playback
     let live: Bool
@@ -117,13 +129,17 @@ struct TVTimeline: View {
 
     var body: some View {
         HStack(spacing: 28) {
-            Text(playback.position.mediaTime).foregroundStyle(Color.seaGlass)
+            ZStack(alignment: .leading) {
+                // Keep the rail fixed across 9:59, 10:00 and hour boundaries.
+                if !live { Text(duration.mediaTime).hidden().accessibilityHidden(true) }
+                Text(playback.position.mediaTime).foregroundStyle(Color.seaGlass)
+            }
             GeometryReader { area in
                 let width = area.size.width
                 let thumb: CGFloat = focused ? 28 : 16
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25))
-                    Capsule().fill(.white.opacity(0.45)).frame(width: width * buffered)
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule().fill(.white.opacity(0.62)).frame(width: width * buffered)
                     Capsule().fill(Color.seaGlass).frame(width: width * played)
                     ForEach(playback.chapters) { chapter in
                         if chapter.time > 0 && chapter.time < duration {
@@ -136,6 +152,7 @@ struct TVTimeline: View {
                 .overlay(alignment: .leading) {
                     Circle().fill(focused ? Color.white : .seaGlass)
                         .frame(width: thumb, height: thumb)
+                        .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
                         .offset(x: width * played - thumb / 2)
                 }
                 .frame(height: area.size.height)

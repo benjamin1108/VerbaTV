@@ -9,6 +9,14 @@ final class AVSurfaceView: UIView {
     var firstFrame: NSKeyValueObservation?
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     weak var activeMPVLayer: MPVMetalLayer?
+    private var previousFill: Bool?
+
+    func configure(_ engine: MPVSession?, fill: Bool) {
+        attachMPVLayer(engine?.metalLayer)
+        guard engine != nil, previousFill != fill else { return }
+        previousFill = fill
+        setNeedsLayout()
+    }
     #endif
 
     override func layoutSubviews() {
@@ -17,11 +25,12 @@ final class AVSurfaceView: UIView {
         if let metal = activeMPVLayer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            metal.frame = bounds
-            let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
-            if metal.contentsScale != scale {
-                metal.contentsScale = scale
-            }
+            let natural = metal.bounds.size
+            let x = bounds.width / max(1, natural.width)
+            let y = bounds.height / max(1, natural.height)
+            let ratio = previousFill == true ? max(x, y) : min(x, y)
+            metal.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            if ratio > 0 { metal.setAffineTransform(CGAffineTransform(scaleX: ratio, y: ratio)) }
             CATransaction.commit()
         }
         #endif
@@ -30,13 +39,13 @@ final class AVSurfaceView: UIView {
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     func attachMPVLayer(_ metal: MPVMetalLayer?) {
         if activeMPVLayer === metal { return }
+        previousFill = nil
         activeMPVLayer?.removeFromSuperlayer()
         activeMPVLayer = metal
         if let metal {
             metal.framebufferOnly = true
             metal.backgroundColor = UIColor.black.cgColor
-            metal.contentsScale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
-            metal.frame = bounds
+            clipsToBounds = true
             layer.addSublayer(metal)
             setNeedsLayout()
         }
@@ -76,8 +85,7 @@ struct PlaybackSurface: UIViewRepresentable {
         surface.playerLayer.player = playback.av
         picture.bind(surface.playerLayer)
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        surface.attachMPVLayer(playback.mpv?.metalLayer)
-        playback.mpv?.setAspectFill(fill)
+        surface.configure(playback.mpv, fill: fill)
         #endif
         surface.firstFrame = surface.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak playback] layer, _ in
             DispatchQueue.main.async {
@@ -91,8 +99,7 @@ struct PlaybackSurface: UIViewRepresentable {
     func updateUIView(_ view: AVSurfaceView, context: Context) {
         view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        view.attachMPVLayer(playback.mpv?.metalLayer)
-        playback.mpv?.setAspectFill(fill)
+        view.configure(playback.mpv, fill: fill)
         #endif
     }
 
@@ -113,6 +120,7 @@ struct PlayerLayers: View {
     let fill: Bool
     var controlsHeight: CGFloat = 0
     var hideCaptions = false
+    var overlayStats = true
 
     var body: some View {
         GeometryReader { g in
@@ -130,6 +138,9 @@ struct PlayerLayers: View {
                 }
                 if playback.firstFrame && !hideCaptions {
                     CaptionSurface(profile: model.profile, source: playback.source, target: playback.translation, controlsHeight: controlsHeight, preview: true)
+                }
+                if playback.showDiagnostics && overlayStats {
+                    StreamStatsOverlay(playback: playback, size: g.size)
                 }
                 if let notice = playback.notice, !notice.isEmpty {
                     Text(notice).font(.system(size: max(13, 14*u), weight: .medium)).foregroundStyle(Color(rgb: 0xE4FCF7))
