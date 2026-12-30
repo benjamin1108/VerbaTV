@@ -80,6 +80,7 @@ public class AppDialogUtil {
     private static final int PLAYER_ENGINE_ID = 147;
     private static final int IGNORE_DURATION_ID = 148;
     private static final int SLEEP_TIMER_ID = 149;
+    private static final int VOD_CONNECTIONS_ID = 150;
     private static final int SUBTITLE_STYLES_ID = 45;
     private static final int SUBTITLE_SIZE_ID = 46;
     private static final int SUBTITLE_POSITION_ID = 47;
@@ -314,6 +315,7 @@ public class AppDialogUtil {
     }
 
     private static void setFormat(FormatItem formatItem, PlayerData playerData, Runnable onFormatSelected) {
+        playerData.setAdaptiveVideo(false);
         if (playerData.isLegacyCodecsForced()) {
             playerData.setLegacyCodecsForced(false);
         }
@@ -330,6 +332,24 @@ public class AppDialogUtil {
         optionItems.add(createVideoBufferOption(context, playerData, R.string.video_buffer_size_high, PlayerData.BUFFER_HIGH, onBufferSelected));
         optionItems.add(createVideoBufferOption(context, playerData, R.string.video_buffer_size_highest, PlayerData.BUFFER_HIGHEST, onBufferSelected));
         return OptionCategory.from(VIDEO_BUFFER_ID, OptionCategory.TYPE_RADIO_LIST, videoBufferTitle, optionItems);
+    }
+
+    public static OptionCategory createVodConnectionsCategory(Context context, Runnable onChange) {
+        PlayerData data = PlayerData.instance(context);
+        List<OptionItem> options = new ArrayList<>();
+        for (int i = 0; i <= PlayerData.MAX_VOD_CONNECTIONS; i++) {
+            final int count = i;
+            String label = count == 0 ? context.getString(R.string.vod_connections_auto)
+                    : context.getString(R.string.vod_connections_count, count);
+            options.add(UiOptionItem.from(label, option -> {
+                if (option.isSelected() && data.getVodConnections() != count) {
+                    data.setVodConnections(count);
+                    onChange.run();
+                }
+            }, data.getVodConnections() == count));
+        }
+        return OptionCategory.from(VOD_CONNECTIONS_ID, OptionCategory.TYPE_RADIO_LIST,
+                context.getString(R.string.vod_connections), options);
     }
 
     private static OptionItem createVideoBufferOption(Context context, PlayerData playerData, int titleResId, int type, Runnable onBufferSelected) {

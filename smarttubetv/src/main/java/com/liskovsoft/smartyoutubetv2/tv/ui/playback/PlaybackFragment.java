@@ -487,7 +487,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     private void createPlayer() {
         // Use default or pass your bandwidthMeter here: bandwidthMeter = new DefaultBandwidthMeter.Builder(getContext()).build()
-        DefaultTrackSelector trackSelector = new RestoreTrackSelector(new AdaptiveTrackSelection.Factory());
+        DefaultTrackSelector trackSelector = new RestoreTrackSelector(
+                new AdaptiveTrackSelection.Factory(5_000, 11_000, 25_000, 0.84f));
         mExoPlayerController.setTrackSelector(trackSelector);
 
         DefaultRenderersFactory renderersFactory = new CustomOverridesRenderersFactory(getContext());

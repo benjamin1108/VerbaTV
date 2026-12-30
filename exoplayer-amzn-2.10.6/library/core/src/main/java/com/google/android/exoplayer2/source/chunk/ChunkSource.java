@@ -24,6 +24,8 @@ import java.util.List;
  * A provider of {@link Chunk}s for a {@link ChunkSampleStream} to load.
  */
 public interface ChunkSource {
+  default void cancelPrefetch() {}
+
 
   /** True when a media request's guessed end cannot establish that samples arrived. */
   default boolean estimatesMediaEnd() {

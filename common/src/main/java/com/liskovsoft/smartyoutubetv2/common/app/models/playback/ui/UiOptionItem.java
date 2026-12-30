@@ -23,6 +23,10 @@ public class UiOptionItem implements OptionItem {
     }
 
     public static List<OptionItem> from(List<FormatItem> formats, OptionCallback callback, String defaultTitle) {
+        return from(formats, callback, defaultTitle, false);
+    }
+
+    public static List<OptionItem> from(List<FormatItem> formats, OptionCallback callback, String defaultTitle, boolean autoSelected) {
         if (formats == null) {
             return null;
         }
@@ -30,7 +34,9 @@ public class UiOptionItem implements OptionItem {
         List<OptionItem> options = new ArrayList<>();
 
         for (FormatItem format : formats) {
-            options.add(from(format, callback, defaultTitle));
+            UiOptionItem item = from(format, callback, defaultTitle);
+            if (autoSelected) item.mIsSelected = false;
+            options.add(item);
         }
 
         return options;
@@ -40,7 +46,7 @@ public class UiOptionItem implements OptionItem {
         return from(format, callback, null);
     }
 
-    public static OptionItem from(FormatItem format, OptionCallback callback, String defaultTitle) {
+    public static UiOptionItem from(FormatItem format, OptionCallback callback, String defaultTitle) {
         if (format == null) {
             return null;
         }

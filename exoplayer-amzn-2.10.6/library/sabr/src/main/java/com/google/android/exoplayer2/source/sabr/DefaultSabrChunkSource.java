@@ -66,6 +66,12 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
         private final DataSource.Factory dataSourceFactory;
         private final int maxSegmentsPerLoad;
+        private int vodConnections = 1;
+
+        public Factory setVodConnections(int value) {
+            vodConnections = Math.max(0, Math.min(8, value));
+            return this;
+        }
 
         public Factory(DataSource.Factory dataSourceFactory) {
             this(dataSourceFactory, 1);
@@ -107,6 +113,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                     closedCaptionFormats,
                     playerEmsgHandler);
             source.enableLivePrefetch(dataSourceFactory, transferListener);
+            if (trackType == C.TRACK_TYPE_VIDEO && !manifest.isLive() && source.sabrStream != null && vodConnections != 1) {
+                source.vodPrefetcher = new SabrVodPrefetcher(dataSourceFactory, transferListener, vodConnections);
+            }
             return source;
         }
 
@@ -194,6 +203,16 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
      * Of a live stream with short segments (see SabrLivePrefetcher), null otherwise
      */
     @Nullable private SabrLivePrefetcher livePrefetcher;
+    @Nullable private SabrVodPrefetcher vodPrefetcher;
+    private long nextVideoTimeUs = C.TIME_UNSET;
+
+    @Override
+    public void cancelPrefetch() {
+        if (vodPrefetcher != null) {
+            if (sabrStream != null) sabrStream.removeVodListener(vodPrefetcher);
+            vodPrefetcher.clear();
+        }
+    }
     /**
      * How many segments of the format the last response held (see maybePrefetch): 1 till one says, and after a seek
      */
@@ -341,6 +360,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
     @Override
     public void updateManifest(SabrManifest newManifest, int newPeriodIndex) {
+        cancelPrefetch();
         try {
             manifest = newManifest;
             periodIndex = newPeriodIndex;
@@ -358,8 +378,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
     @Override
     public void updateTrackSelection(TrackSelection trackSelection) {
+        cancelPrefetch();
         this.trackSelection = trackSelection;
         this.formatSelector = createFormatSelector(trackType, trackSelection);
+        if (sabrStream != null) sabrStream.setFormatSelector(formatSelector);
     }
 
     @Override
@@ -469,8 +491,20 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         //    }
         //}
 
-        trackSelection.updateSelectedTrack(
-                playbackPositionUs, bufferedDurationUs, timeToLiveEdgeUs, queue, chunkIterators);
+        boolean adaptive = trackType == C.TRACK_TYPE_VIDEO && !manifest.isLive() && trackSelection.length() > 1;
+        if ((adaptive || vodPrefetcher != null) && previous != null && nextVideoTimeUs != C.TIME_UNSET) {
+            bufferedDurationUs = Math.max(0, nextVideoTimeUs - playbackPositionUs);
+        }
+        if (vodPrefetcher != null) vodPrefetcher.setBufferedDurationUs(bufferedDurationUs);
+        if (!manifest.isLive() || trackSelection.length() == 1) {
+            trackSelection.updateSelectedTrack(
+                    playbackPositionUs, bufferedDurationUs, timeToLiveEdgeUs, queue, chunkIterators);
+        }
+        if (adaptive && sabrStream != null && !trackSelection.getSelectedFormat().equals(formatSelector.getSelectedFormat())) {
+            cancelPrefetch();
+            formatSelector = createFormatSelector(trackType, trackSelection);
+            sabrStream.setFormatSelector(formatSelector);
+        }
 
         RepresentationHolder representationHolder =
                 representationHolders[trackSelection.getSelectedIndex()];
@@ -593,6 +627,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         //}
 
         long seekTimeUs = queue.isEmpty() ? loadPositionUs : C.TIME_UNSET;
+        if (adaptive && previous != null && !trackSelection.getSelectedFormat().equals(previous.trackFormat)) {
+            // SABR 没有分片索引。切档以最近完整分片的实际终点为准。
+            seekTimeUs = nextVideoTimeUs != C.TIME_UNSET ? nextVideoTimeUs : loadPositionUs;
+        }
         if (queue.isEmpty()) {
             nextLiveLoadTimeMs = C.TIME_UNSET; // a seek asks for another time, at once
         }
@@ -677,6 +715,15 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // FIX: the connection broke in the middle of the response, which ended the chunk early (see
         // SabrFragmentedMp4Adapter, SabrMatroskaAdapter). A media network that stalls is left as after a failed load.
         IOException responseError = sabrStream != null ? sabrStream.pollResponseError() : null;
+        if (responseError != null) cancelPrefetch();
+        if (chunk instanceof MediaChunk && sabrStream != null && trackType == C.TRACK_TYPE_VIDEO
+                && !manifest.isLive() && formatSelector.getSelectedFormatId() != null) {
+            int itag = formatSelector.getSelectedFormatId().getItag();
+            if (sabrStream.hasSegmentStartTime(itag)) {
+                nextVideoTimeUs = sabrStream.getSegmentStartTimeMs(itag) * 1000L
+                        - representationHolders[trackSelection.getSelectedIndex()].representation.presentationTimeOffsetUs;
+            }
+        }
         if (responseError != null && isEndpointConnectionFailure(chunk, responseError)
                 && manifest.maybeUseNextCdn(chunk.dataSpec.uri.toString())) {
             Log.w(TAG, "Requesting the rest of the segment on an alternate media network");
@@ -883,6 +930,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
     @Override
     public boolean onChunkLoadError(Chunk chunk, boolean cancelable, Exception e, long blacklistDurationMs) {
+        cancelPrefetch();
         Throwable cause = e.getCause();
 
         if (cause instanceof BrokenResponseError) {
@@ -1458,6 +1506,8 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // FIX: seek backwards does infinite loading after 60 second but the buffer is full
         boolean isSeek = seekTimeUs != C.TIME_UNSET; // same condition used for seekTimeUs
         if (isSeek) {
+            cancelPrefetch();
+            nextVideoTimeUs = seekTimeUs;
             sabrStream.reset(iTag);
             nexChunkIdx = -1; // or whatever "post-init" value newMediaChunk expects
         }
@@ -1558,6 +1608,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             liveRequestSequenceNumber = liveLastSequenceNumber;
         }
 
+        if (vodPrefetcher != null) {
+            chunkDataSource = vodPrefetcher.select(sabrStream, manifest, iTag, trackFormat, sessionId, dataSpec, chunkDataSource);
+        }
         long sampleOffsetUs = -presentationTimeOffsetUs;
         Log.e(TAG, "Load media chunk: track=" + trackType + ", rn=" + manifest.getSabrRequestNumber()
                 + ", startTimeMs=" + startTimeMs + ", backoffTimeMs=" + sabrStream.getBackoffTimeMs());

@@ -70,6 +70,19 @@ public class HQDialogController extends BasePlayerController {
 
         List<FormatItem> videoFormats = getPlayer().getVideoFormats();
         String videoFormatsTitle = getContext().getString(R.string.title_video_formats);
+        boolean adaptive = getPlayerData().isAdaptiveVideo();
+        List<OptionItem> videoOptions = UiOptionItem.from(videoFormats, this::selectFormatOption,
+                getContext().getString(R.string.option_disabled), adaptive);
+        if (videoOptions != null && !videoOptions.isEmpty()) {
+            videoOptions.add(0, UiOptionItem.from(getContext().getString(R.string.video_quality_adaptive), option -> {
+                if (option.isSelected() && !getPlayerData().isAdaptiveVideo() && getPlayer() != null) {
+                    getPlayerData().setAdaptiveVideo(true);
+                    getPlayerData().setTempVideoFormat(null);
+                    getPlayerData().setFormat(getPlayerData().getDefaultVideoFormat());
+                    getPlayer().restartEngine();
+                }
+            }, adaptive));
+        }
 
         List<FormatItem> audioFormats = getPlayer().getAudioFormats();
         String audioFormatsTitle = getContext().getString(R.string.title_audio_formats);
@@ -78,7 +91,7 @@ public class HQDialogController extends BasePlayerController {
                 VIDEO_FORMATS_ID,
                 OptionCategory.TYPE_RADIO_LIST,
                 videoFormatsTitle,
-                UiOptionItem.from(videoFormats, this::selectFormatOption, getContext().getString(R.string.option_disabled))));
+                videoOptions));
         addCategoryInt(OptionCategory.from(
                 AUDIO_FORMATS_ID,
                 OptionCategory.TYPE_RADIO_LIST,
@@ -92,6 +105,9 @@ public class HQDialogController extends BasePlayerController {
         }
 
         FormatItem formatItem = UiOptionItem.toFormat(option);
+        if (formatItem.getType() == FormatItem.TYPE_VIDEO) {
+            getPlayerData().setAdaptiveVideo(false);
+        }
         getPlayer().setFormat(formatItem);
         persistFormat(formatItem);
 
@@ -127,6 +143,8 @@ public class HQDialogController extends BasePlayerController {
             return;
         }
         addCategoryInt(AppDialogUtil.createVideoBufferCategory(getContext(),
+                () -> getPlayer().restartEngine()));
+        addCategoryInt(AppDialogUtil.createVodConnectionsCategory(getContext(),
                 () -> getPlayer().restartEngine()));
     }
 

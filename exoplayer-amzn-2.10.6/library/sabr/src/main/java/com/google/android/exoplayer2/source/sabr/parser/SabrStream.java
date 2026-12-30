@@ -123,6 +123,21 @@ public class SabrStream {
      * init segment (see SabrExtractorInput)
      */
     private volatile boolean isInitRequest;
+    public interface VodListener {
+        void onHeader(MediaHeader header);
+        boolean hasNext(long sequence);
+    }
+
+    @Nullable private volatile VodListener vodListener;
+    private boolean vodEnd;
+
+    public void setVodListener(@Nullable VodListener listener) {
+        vodListener = listener;
+    }
+
+    public void removeVodListener(VodListener listener) {
+        if (vodListener == listener) vodListener = null;
+    }
     @Nullable private volatile IOException responseError;
     @Nullable private static volatile BackoffListener backoffListener;
     @Nullable private static volatile ProtectionStatusListener protectionStatusListener;
@@ -273,6 +288,7 @@ public class SabrStream {
 
 
     public SabrPart parse(@NonNull ExtractorInput extractorInput) {
+        if (vodEnd) return null;
         SabrPart result = null;
 
         try {
@@ -371,6 +387,7 @@ public class SabrStream {
      * (see getFirstSegmentStartMs)
      */
     public void onResponseStart() {
+        vodEnd = false;
         processor.onResponseStart();
         responseStartPolicyCount = nextRequestPolicyCount;
         initResponseParts = isInitRequest ? new StringBuilder() : null;
@@ -667,6 +684,10 @@ public class SabrStream {
 
         try {
             ProcessMediaHeaderResult result = processor.processMediaHeader(mediaHeader);
+            VodListener listener = vodListener;
+            if (listener != null && !isInitRequest && !mediaHeader.getIsInitSeg() && getBackoffTimeMs() <= 0) {
+                listener.onHeader(mediaHeader);
+            }
 
             return result.sabrPart;
         } catch (MediaSegmentMismatchError e) {
@@ -716,6 +737,11 @@ public class SabrStream {
 
             if (result.isNewSegment) {
                 receivedNewSegments = true;
+                VodListener listener = vodListener;
+                if (listener != null && !isInitRequest && result.sabrPart != null && !result.sabrPart.isInitSegment
+                        && getBackoffTimeMs() <= 0 && listener.hasNext(result.sabrPart.sequenceNumber + 1)) {
+                    vodEnd = true;
+                }
             }
 
             return result.sabrPart;

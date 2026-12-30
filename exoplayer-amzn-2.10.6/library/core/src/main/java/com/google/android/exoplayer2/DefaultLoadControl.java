@@ -390,10 +390,11 @@ public class DefaultLoadControl implements LoadControl {
   public boolean shouldContinueLoading(
       long bufferedDurationUs, float playbackSpeed, long queuedDurationUs, VodRefill.Plan plan) {
     int allocated = allocator.getTotalBytesAllocated();
-    boolean targetBufferSizeReached = allocated >= targetBufferSize;
+    int budget = plan == null ? targetBufferSize : plan.budget(targetBufferSize, Runtime.getRuntime().maxMemory());
+    boolean targetBufferSizeReached = allocated >= budget;
     long minBufferUs = hasVideo ? minBufferVideoUs : minBufferAudioUs;
     if (plan != null) {
-      minBufferUs = plan.triggerUs(minBufferUs, maxBufferUs, playbackSpeed, targetBufferSize, allocated);
+      minBufferUs = plan.triggerUs(minBufferUs, maxBufferUs, playbackSpeed, budget, allocated);
     }
     if (playbackSpeed > 1) {
       // The playback speed is faster than real time, so scale up the minimum required media
@@ -412,7 +413,7 @@ public class DefaultLoadControl implements LoadControl {
     if (trace.due((isBuffering ? 1 : 0) + (targetBufferSizeReached ? 2 : 0))) {
       PlaybackTrace.event("refill=" + isBuffering + " cursor=" + bufferedDurationUs / 1000
           + " queued=" + queuedDurationUs / 1000 + " low=" + minBufferUs / 1000 + " high=" + maxBufferUs / 1000
-          + " bytes=" + allocator.getTotalBytesAllocated() + " limit=" + targetBufferSize
+          + " bytes=" + allocator.getTotalBytesAllocated() + " limit=" + budget
           + " byteLimit=" + targetBufferSizeReached + " timeFirst=" + prioritizeTimeOverSizeThresholds
           + (plan == null ? "" : " tailMs=" + plan.tailMs + " capacityPct=" + (int) (plan.capacity * 100)
               + " burst=" + plan.batchBytes + " heapRoom=" + plan.heapRoom + " recovery=" + plan.recovering));

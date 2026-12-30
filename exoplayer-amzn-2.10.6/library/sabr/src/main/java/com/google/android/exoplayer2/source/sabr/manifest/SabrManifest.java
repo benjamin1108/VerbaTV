@@ -807,6 +807,18 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                 (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment);
     }
 
+    // 预取线程只复制前台请求的快照，不改动播放器的音视频游标。
+    public VideoPlaybackAbrRequest createVodRequestAfter(VideoPlaybackAbrRequest template, MediaHeader last) {
+        VideoPlaybackAbrRequest.Builder request = template.toBuilder().clearBufferedRanges()
+                .setClientAbrState(template.getClientAbrState().toBuilder()
+                        .setPlayerTimeMs(last.getStartMs() + last.getDurationMs()))
+                .addBufferedRanges(createPartialBufferRange(last));
+        for (BufferedRange range : template.getBufferedRangesList()) {
+            if (range.getFormatId().getItag() != last.getFormatId().getItag()) request.addBufferedRanges(range);
+        }
+        return request.build();
+    }
+
     private VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs,
                                                                   @Nullable MediaHeader lastSegment) {
         SabrStream activeStream = sabrStreams.get(trackType);

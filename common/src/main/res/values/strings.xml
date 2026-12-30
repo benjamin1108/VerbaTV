@@ -35,6 +35,10 @@
     <string name="video_speed">Video speed</string>
     <string name="resolution_switch">Switch resolution</string>
     <string name="video_buffer">Video buffer</string>
+    <string name="vod_connections">Parallel video downloads</string>
+    <string name="vod_connections_auto">Automatic</string>
+    <string name="video_quality_adaptive">Auto (prefer higher quality)</string>
+    <string name="vod_connections_count">Threads: %1$d</string>
     <string name="video_buffer_size_none">None</string>
     <string name="video_buffer_size_lowest">Lowest</string>
     <string name="video_buffer_size_low">Low</string>

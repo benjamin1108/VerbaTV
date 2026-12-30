@@ -373,6 +373,7 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
       }
     } else {
       // We can't seek inside the buffer, and so need to reset.
+      chunkSource.cancelPrefetch();
       pendingResetPositionUs = positionUs;
       loadingFinished = false;
       mediaChunks.clear();
@@ -409,6 +410,7 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
    *     been released.
    */
   public void release(@Nullable ReleaseCallback<T> callback) {
+    chunkSource.cancelPrefetch();
     this.releaseCallback = callback;
     // Discard as much as we can synchronously.
     primarySampleQueue.discardToEnd();

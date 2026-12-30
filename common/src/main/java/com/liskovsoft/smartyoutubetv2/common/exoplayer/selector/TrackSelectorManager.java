@@ -6,6 +6,8 @@ import android.text.TextUtils;
 import android.util.Pair;
 
 import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.PlaybackTrace;
+import com.google.android.exoplayer2.RendererCapabilities;
 import com.google.android.exoplayer2.source.TrackGroup;
 import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
@@ -50,6 +52,7 @@ public class TrackSelectorManager implements TrackSelectorCallback {
     private final Renderer[] mRenderers = new Renderer[3];
     private final MediaTrack[] mSelectedTracks = new MediaTrack[3];
     private boolean mIsMergedSource;
+    private boolean mIsLiveSource;
 
     public TrackSelectorManager(Context context) {
         mContext = context.getApplicationContext();
@@ -239,8 +242,6 @@ public class TrackSelectorManager implements TrackSelectorCallback {
             return;
         }
 
-        // Adaptive selection should be disabled in RestoreTrackSelector (e.g trackIndexes.length == 1)
-
         // We need to circle through the tracks to remove previously selected marks.
 
         Renderer renderer = mRenderers[rendererIndex];
@@ -370,8 +371,43 @@ public class TrackSelectorManager implements TrackSelectorCallback {
     }
 
     @Override
-    public Pair<Definition, MediaTrack> onSelectVideoTrack(TrackGroupArray groups, Parameters params) {
-        return createRendererSelection(RENDERER_INDEX_VIDEO, groups, params);
+    public Pair<Definition, MediaTrack> onSelectVideoTrack(TrackGroupArray groups, Parameters params, int[][] supports) {
+        Pair<Definition, MediaTrack> fixed = createRendererSelection(RENDERER_INDEX_VIDEO, groups, params);
+        if (fixed == null || !useAdaptiveVideo()) return fixed;
+
+        MediaTrack[][] tracks = mRenderers[RENDERER_INDEX_VIDEO].mediaTracks;
+        MediaTrack top = null;
+        for (MediaTrack[] group : tracks) {
+            for (MediaTrack track : group) {
+                if (track == null || track.format.bitrate <= 0 ||
+                        (supports[track.groupIndex][track.trackIndex] & RendererCapabilities.FORMAT_SUPPORT_MASK)
+                                != RendererCapabilities.FORMAT_HANDLED) continue;
+                if (top == null || track.format.height > top.format.height ||
+                        (track.format.height == top.format.height && (track == fixed.second ||
+                                (top != fixed.second && track.compare(top) > 0)))) top = track;
+            }
+        }
+        if (top == null) return fixed;
+
+        // 只在同一解码器、同一动态范围内切换，避免切档时重建输出表面。
+        int[] indices = new int[tracks[top.groupIndex].length];
+        int count = 0;
+        for (MediaTrack candidate : tracks[top.groupIndex]) {
+            if (candidate == null || candidate.format.bitrate <= 0 || !MediaTrack.codecEquals(top, candidate)
+                    || TrackSelectorUtil.isHdrFormat(top.format) != TrackSelectorUtil.isHdrFormat(candidate.format)) continue;
+            int support = supports[top.groupIndex][candidate.trackIndex];
+            if ((support & RendererCapabilities.FORMAT_SUPPORT_MASK) == RendererCapabilities.FORMAT_HANDLED
+                    && (support & RendererCapabilities.ADAPTIVE_SUPPORT_MASK) != 0) {
+                indices[count++] = candidate.trackIndex;
+            }
+        }
+        if (count < 2 || (supports[top.groupIndex][top.trackIndex] & RendererCapabilities.ADAPTIVE_SUPPORT_MASK) == 0) {
+            indices[0] = top.trackIndex;
+            count = 1;
+        }
+        if (PlaybackTrace.ENABLED) PlaybackTrace.event("adaptive=" + count + " top=" + top.format.height);
+        setSelection(RENDERER_INDEX_VIDEO, top.groupIndex, top.trackIndex);
+        return Pair.create(new Definition(groups.get(top.groupIndex), Arrays.copyOf(indices, count)), top);
     }
 
     @Override
@@ -466,6 +502,14 @@ public class TrackSelectorManager implements TrackSelectorCallback {
 
     public void setMergedSource(boolean mergedSource) {
         mIsMergedSource = mergedSource;
+    }
+
+    public void setLiveSource(boolean live) {
+        mIsLiveSource = live;
+    }
+
+    public boolean useAdaptiveVideo() {
+        return !mIsLiveSource && PlayerData.instance(mContext).isAdaptiveVideo();
     }
 
     private MediaTrack findBestMatch(MediaTrack originTrack) {
@@ -575,6 +619,10 @@ public class TrackSelectorManager implements TrackSelectorCallback {
         mTrackSelector.setParameters(mTrackSelector.buildUponParameters().setRendererDisabled(rendererIndex, renderer.isDisabled));
 
         MediaTrack selectedTrack = renderer.selectedTrack;
+        if (rendererIndex == RENDERER_INDEX_VIDEO && !renderer.isDisabled && useAdaptiveVideo()) {
+            mTrackSelector.setParameters(mTrackSelector.buildUponParameters().clearSelectionOverrides(rendererIndex));
+            return;
+        }
 
         if (selectedTrack != null && selectedTrack.groupIndex != -1) {
             Log.d(TAG, "Setting override for renderer %s, group %s, track %s...", rendererIndex, selectedTrack.groupIndex, selectedTrack.trackIndex);

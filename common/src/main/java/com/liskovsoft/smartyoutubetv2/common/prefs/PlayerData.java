@@ -53,6 +53,9 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
     private FormatItem mAudioFormat;
     private FormatItem mSubtitleFormat;
     private int mVideoBufferType;
+    public static final int MAX_VOD_CONNECTIONS = 8;
+    private int mVodConnections;
+    private volatile boolean mAdaptiveVideo;
     private final List<SubtitleStyle> mSubtitleStyles = new ArrayList<>();
     private final Map<String, FormatItem> mDefaultVideoFormats = new HashMap<>();
     private int mSubtitleStyleIndex;
@@ -462,6 +465,24 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         return mVideoBufferType;
     }
 
+    public boolean isAdaptiveVideo() {
+        return mAdaptiveVideo;
+    }
+
+    public void setAdaptiveVideo(boolean enabled) {
+        mAdaptiveVideo = enabled;
+        persistState();
+    }
+
+    public int getVodConnections() {
+        return mVodConnections;
+    }
+
+    public void setVodConnections(int value) {
+        mVodConnections = Math.max(0, Math.min(value, MAX_VOD_CONNECTIONS));
+        persistState();
+    }
+
     public List<SubtitleStyle> getSubtitleStyles() {
         return mSubtitleStyles;
     }
@@ -847,6 +868,8 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         mLastAudioLanguages = Helpers.parseStrList(split, 60);
         mIsVideoFlipEnabled = Helpers.parseBoolean(split, 61, false);
         mIsAudioDelayEnabled = Helpers.parseBoolean(split, 62, false);
+        mVodConnections = Math.max(0, Math.min(Helpers.parseInt(split, 63, 0), MAX_VOD_CONNECTIONS));
+        mAdaptiveVideo = Helpers.parseBoolean(split, 64, Helpers.parseStr(split, 9) == null);
 
         if (speeds != null) {
             for (String speedSpec : speeds) {
@@ -884,7 +907,7 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
                 mIsNumberKeySeekEnabled, mIsSkip24RateEnabled, mAfrPauseMs, mIsLiveChatEnabled, mLastSubtitleFormats, mLastSpeed, mRotationAngle,
                 mZoomPercents, mPlaybackMode, mAudioLanguage, mSubtitleLanguage, mEnabledSubtitlesPerChannel, mIsSubtitlesPerChannelEnabled,
                 mIsSpeedPerChannelEnabled, Helpers.mergeArray(mSpeeds.values().toArray()), mPitch, mIsSkipShortsEnabled, mLastAudioLanguages,
-                mIsVideoFlipEnabled, mIsAudioDelayEnabled
+                mIsVideoFlipEnabled, mIsAudioDelayEnabled, mVodConnections, mAdaptiveVideo
         ));
     }
 

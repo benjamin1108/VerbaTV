@@ -10,11 +10,13 @@ public final class VodRefill {
   private final Track video = new Track();
   private volatile Plan plan = Plan.EMPTY;
   private int recovery;
+  private int videoBitrate;
 
   public void reset() {
     audio.reset();
     video.reset();
     recovery = 0;
+    videoBitrate = 0;
     plan = Plan.EMPTY;
   }
 
@@ -25,6 +27,7 @@ public final class VodRefill {
 
   public void sample(boolean isAudio, long elapsedMs, long bytes, int bitrate, long heapRoom) {
     if (elapsedMs < 0 || bytes <= 0) return;
+    if (!isAudio) videoBitrate = bitrate;
     (isAudio ? audio : video).add(Math.max(1, elapsedMs), bytes, bitrate);
     if (recovery > 0) recovery--;
     publish(heapRoom);
@@ -36,7 +39,7 @@ public final class VodRefill {
 
   private void publish(long heapRoom) {
     plan = new Plan(Math.max(audio.tail, video.tail), Math.min(audio.capacity, video.capacity),
-        audio.peak + video.peak, heapRoom, recovery > 0);
+        audio.peak + video.peak, heapRoom, recovery > 0, videoBitrate);
   }
 
   private static final class Track {
@@ -71,19 +74,28 @@ public final class VodRefill {
   }
 
   public static final class Plan {
-    static final Plan EMPTY = new Plan(0, 0, 0, Long.MAX_VALUE, false);
+    static final Plan EMPTY = new Plan(0, 0, 0, Long.MAX_VALUE, false, 0);
     public final long tailMs;
     public final double capacity;
     public final long batchBytes;
     public final long heapRoom;
     public final boolean recovering;
+    private final int videoBitrate;
 
-    private Plan(long tailMs, double capacity, long batchBytes, long heapRoom, boolean recovering) {
+    private Plan(long tailMs, double capacity, long batchBytes, long heapRoom, boolean recovering, int videoBitrate) {
       this.tailMs = tailMs;
       this.capacity = capacity;
       this.batchBytes = batchBytes;
       this.heapRoom = heapRoom;
       this.recovering = recovering;
+      this.videoBitrate = videoBitrate;
+    }
+
+    public int budget(int base, long maxHeap) {
+      if (videoBitrate < 12_000_000 || base < (32 << 20)) return base;
+      // 按 20 秒码率预留空间，同时给解码器和并发请求留出余量。
+      long target = Math.min(videoBitrate * 20L / 8, Math.min(128L << 20, maxHeap / 4));
+      return (int) Math.max(base, Math.min(target, heapRoom));
     }
 
     /** Data after a discontinuity takes space even though it cannot extend playable time. */

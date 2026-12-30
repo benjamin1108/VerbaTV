@@ -34,6 +34,10 @@
     <string name="video_speed">播放速度</string>
     <string name="resolution_switch">畫質</string>
     <string name="video_buffer">影片緩衝</string>
+    <string name="vod_connections">影片下載並行數</string>
+    <string name="vod_connections_auto">自動</string>
+    <string name="video_quality_adaptive">自動（清晰優先）</string>
+    <string name="vod_connections_count">%1$d 執行緒</string>
     <string name="video_buffer_size_none">無</string>
     <string name="video_buffer_size_low">低</string>
     <string name="video_buffer_size_med">中</string>

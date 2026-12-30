@@ -10,6 +10,7 @@ import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.ExoPlaybackException;
 import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.PlaybackParameters;
+import com.google.android.exoplayer2.PlaybackTrace;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.source.MediaSource;
@@ -22,6 +23,7 @@ import com.google.android.exoplayer2.source.sabr.manifest.SabrManifestParser;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.TrackSelection;
 import com.google.android.exoplayer2.trackselection.TrackSelectionArray;
+import com.google.android.exoplayer2.video.VideoRendererEventListener;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.BuildConfig;
@@ -48,7 +50,7 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.util.List;
 
-public class ExoPlayerController implements Player.EventListener, LiveStateProvider {
+public class ExoPlayerController implements Player.EventListener, LiveStateProvider, VideoRendererEventListener {
     private static final String TAG = ExoPlayerController.class.getSimpleName();
     private final Context mContext;
     private final ExoMediaSourceFactory mMediaSourceFactory;
@@ -199,6 +201,8 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
         mOnSourceChanged = true;
         mEventListener.onSourceChanged(getVideo());
         mSabrManifest = mediaSource instanceof SabrMediaSource ? ((SabrMediaSource) mediaSource).getManifest() : null;
+        Video video = getVideo();
+        mTrackSelectorManager.setLiveSource(mSabrManifest != null ? mSabrManifest.isLive() : video != null && video.isLive);
         mPlayer.prepare(mediaSource);
     }
 
@@ -306,6 +310,18 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
     public void setPlayer(SimpleExoPlayer player) {
         mPlayer = player;
         player.addListener(this);
+        player.addVideoDebugListener(this);
+    }
+
+    @Override
+    public void onVideoInputFormatChanged(Format format) {
+        if (PlaybackTrace.ENABLED) {
+            PlaybackTrace.event("decoderHeight=" + format.height + " fps=" + format.frameRate + " rate=" + format.bitrate);
+        }
+        if (mTrackSelectorManager.useAdaptiveVideo()) {
+            mTrackFormatter.setVideoFormat(format);
+            setQualityInfo(mTrackFormatter.getQualityLabel());
+        }
     }
 
     //@Override
@@ -387,11 +403,10 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
 
         for (TrackSelection selection : trackSelections.getAll()) {
             if (selection != null) {
-                // EXO: 2.12.1
-                //Format format = selection.getSelectedFormat();
-
-                // EXO: 2.13.1
-                Format format = selection.getFormat(0);
+                Format format = selection.getSelectedFormat();
+                if (selection.length() > 1 && TrackSelectorUtil.isVideo(format) && mPlayer.getVideoFormat() != null) {
+                    format = mPlayer.getVideoFormat();
+                }
 
                 mEventListener.onTrackChanged(ExoFormatItem.from(format));
 
@@ -609,6 +624,7 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
 
         try {
             mPlayer.removeListener(this);
+            mPlayer.removeVideoDebugListener(this);
             mPlayer.stop(true); // Cause input lags due to high cpu load?
             mPlayer.clearVideoSurface();
             mPlayer.release();

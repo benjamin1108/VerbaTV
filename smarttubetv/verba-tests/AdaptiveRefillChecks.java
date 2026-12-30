@@ -42,6 +42,14 @@ public final class AdaptiveRefillChecks {
         require(trigger(v) > stable, "retry risk");
         require(v.plan().triggerUs(5_000_000, 5_000_000, 1f, 32 * MB, 0) == 5_000_000, "explicit low profile");
         require(new VodRefill().plan().tailMs == 0, "independent players");
+        v.sample(false, 1000, MB, 80_000_000, 320 * MB);
+        require(v.plan().budget(32 << 20, 512 * MB) == 128 * MB, "UHD cap");
+        require(v.plan().budget(32 << 20, 256 * MB) == 64 * MB, "small heap");
+        require(v.plan().budget(8 << 20, 512 * MB) == 8 * MB, "explicit low memory");
+        v.sample(true, 1000, MB, 128000, 0);
+        require(v.plan().budget(32 << 20, 512 * MB) == 32 * MB, "heap pressure");
+        v.reset();
+        require(v.plan().budget(32 << 20, 512 * MB) == 32 * MB, "clear UHD budget on seek");
         System.out.println("AdaptiveRefillChecks passed");
     }
 }
