@@ -1,11 +1,14 @@
 #!/bin/bash
-# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|controls|pairing|login [DEVICE_CLIENT_FILE]
+# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|chapter|buffered|refused|controls|pairing|login [DEVICE_CLIENT_FILE]
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 conditions=DEBUG
 case "$1" in
   playback) scenario=testColdPlayback ;;
+  chapter) scenario=testChapterJump ;;
+  buffered) scenario=testBufferedChapter ;;
+  refused) scenario=testUnavailableChapterPreservesPlayback ;;
   controls) scenario=testControlSwitch; conditions="DEBUG VERBA_PLAYER_QA" ;;
   pairing) scenario=testPhonePrompt ;;
   login) scenario=testSignIn; test -f "$2" ;;

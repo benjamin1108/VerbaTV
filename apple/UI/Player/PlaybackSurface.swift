@@ -86,8 +86,8 @@ struct PlayerLayers: View {
                     CaptionSurface(profile: model.profile, source: playback.source, target: playback.translation, controlsHeight: controlsHeight, preview: true)
                 }
                 if let notice = playback.notice, !notice.isEmpty {
-                    Text(notice).font(.system(size: 14*u, weight: .medium)).foregroundStyle(Color(rgb: 0xE4FCF7))
-                        .padding(.horizontal, 16*u).padding(.vertical, 8*u)
+                    Text(notice).font(.system(size: max(13, 14*u), weight: .medium)).foregroundStyle(Color(rgb: 0xE4FCF7))
+                        .padding(.horizontal, max(12, 16*u)).padding(.vertical, max(6, 8*u))
                         .background(Color.ink.opacity(0.86), in: Capsule())
                         .frame(maxWidth: .infinity).padding(.top, 22*v).allowsHitTesting(false)
                 }

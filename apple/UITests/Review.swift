@@ -170,4 +170,105 @@ final class Review: XCTestCase {
         XCTAssertTrue(app.buttons["搜索视频"].waitForExistence(timeout:4))
         XCTAssertEqual(app.state,.runningForeground)
     }
+
+    private func selectChapter(video: String, name: String) -> (XCUIElement, XCUIElement, String) {
+        remote.press(.select)
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        if !field.hasFocus { remote.press(.down) }
+        remote.press(.select)
+        sleep(1)
+        app.typeText(video + "\n")
+        let card = app.buttons["clip." + video]
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        for _ in 0..<16 {
+            if card.hasFocus { break }
+            let focused = app.buttons.allElementsBoundByIndex.first { $0.hasFocus }
+            if let focused, focused.identifier.hasPrefix("clip.") {
+                remote.press(focused.frame.minX > card.frame.minX ? .left : .right)
+            } else { remote.press(.down) }
+            usleep(250000)
+        }
+        XCTAssertTrue(card.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["显示播放控制"].waitForExistence(timeout: 10))
+        sleep(4)
+        remote.press(.select)
+        let timeline = app.buttons["player.seek"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        if app.buttons["player.play"].label == "暂停" { remote.press(.playPause) }
+        XCTAssertEqual(app.buttons["player.play"].label, "播放")
+        let before = timeline.label
+        remote.press(.down)
+        remote.press(.down)
+        for _ in 0..<3 {
+            if app.buttons["player.chapters"].hasFocus { break }
+            remote.press(.right)
+        }
+        XCTAssertTrue(app.buttons["player.chapters"].hasFocus)
+        remote.press(.select)
+        let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 6))
+        for _ in 0..<3 {
+            if choice.hasFocus { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(choice.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(timeline.waitForExistence(timeout: 12))
+        return (card, timeline, before)
+    }
+
+    func testBufferedChapter() {
+        let (card, timeline, _) = selectChapter(video: "jNQXAC9IVRw", name: "The cool thing")
+        let expected = NSPredicate(format: "label == %@", "进度 0:05")
+        let landing = XCTNSPredicateExpectation(predicate: expected, object: timeline)
+        XCTAssertEqual(XCTWaiter.wait(for: [landing], timeout: 6), .completed, timeline.label)
+        XCTAssertEqual(app.buttons["player.play"].label, "播放")
+        remote.press(.playPause)
+        sleep(3)
+        XCTAssertFalse(app.buttons["重试"].exists)
+        if !timeline.exists { remote.press(.select) }
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        XCTAssertTrue(timeline.label.range(of: #"0:(0[7-9]|1[0-8])"#, options: .regularExpression) != nil, timeline.label)
+        remote.press(.menu)
+        remote.press(.menu)
+        checkReturn(card)
+    }
+
+    // Separate acceptance for the explicit refusal response. This never counts as a successful jump.
+    func testUnavailableChapterPreservesPlayback() {
+        let (card, timeline, before) = selectChapter(video: "u2rYp8AMuSg", name: "Asynchronous tasks")
+        XCTAssertTrue(app.staticTexts["YouTube 未提供这一章的音视频，已保留原进度"].waitForExistence(timeout: 6))
+        XCTAssertEqual(timeline.label, before)
+        XCTAssertEqual(app.buttons["player.play"].label, "播放")
+        remote.press(.playPause)
+        sleep(6)
+        XCTAssertFalse(app.buttons["重试"].exists)
+        if app.buttons["显示播放控制"].exists { remote.press(.select) }
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        XCTAssertTrue(timeline.label.hasPrefix("进度 0:"), timeline.label)
+        XCTAssertNotEqual(timeline.label, before)
+        XCTAssertEqual(app.buttons["player.play"].label, "暂停")
+        remote.press(.menu)
+        remote.press(.menu)
+        checkReturn(card)
+    }
+
+    func testChapterJump() {
+        let (card, timeline, _) = selectChapter(video: "u2rYp8AMuSg", name: "Asynchronous tasks")
+        sleep(2)
+        XCTAssertFalse(app.buttons["重试"].exists)
+        XCTAssertEqual(app.buttons["player.play"].label, "播放")
+        XCTAssertTrue(timeline.label.hasPrefix("进度 6:0"))
+        remote.press(.playPause)
+        sleep(4)
+        XCTAssertFalse(app.buttons["重试"].exists)
+        if !timeline.exists { remote.press(.select) }
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        XCTAssertTrue(timeline.label.range(of: #"6:0[2-9]"#, options: .regularExpression) != nil, timeline.label)
+        remote.press(.menu)
+        remote.press(.menu)
+        checkReturn(card)
+    }
 }

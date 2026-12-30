@@ -1,6 +1,7 @@
 #!/bin/bash
 # Usage: bash apple/Scripts/package.sh tvos|ios OUTPUT_DIRECTORY
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/../.."
 case "$1" in
   tvos)

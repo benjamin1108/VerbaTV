@@ -29,11 +29,12 @@
 | 编号 | Android 证据 | Apple 路径、差距 | 必跑用例 |
 |---|---|---|---|
 | B01 P0 | K/VideoLoaderController:223、267、285 | 部分。YouTube.player、Movie、LocalStream、Playback.start、PlaybackSurface 处理直接源和可用的分离音视频轨。播放媒体请求与浏览账号授权分开，无法保证需授权、需验证或地区限制视频 | 同一设备测试短片、长片、直播、点播、不可播放内容，记录首帧、声音、60 秒后播放点与跳转。逐项核验音画同步和实际选轨。不能把请求返回、进度条或外部跳转作为首帧 |
-| B02 P0 | K/SabrRefresherController:177–269 和 ErrorFixerController | 部分。Playback.tick 超时监测，临时或过期故障有限重试。没有覆盖 Android 所有源刷新和重连路径。iOS 可尝试官方播放器，tvOS 提供外部 YouTube 入口和链接二维码 | 断网后恢复、暂停后恢复、长时间观看及临时源过期。验证错误清楚、位置保留、没有双音轨或无限重试。官方网页与外部打开分别记录结果，不计作原生播放 |
+| B02 P0 | K/SabrRefresherController:177–269 和 ErrorFixerController | 部分。Playback.tick 超时监测，临时或过期故障有限重试。没有覆盖 Android 所有源刷新和重连路径。普通播放错误页保留用户主动选择的入口。章节跳转不切换播放器 | 断网后恢复、暂停后恢复、长时间观看及临时源过期。验证错误清楚、位置保留、没有双音轨或无限重试。官方网页与外部打开分别记录结果，不计作原生播放 |
 | B03 P1 | K/VideoStateController:186、200、219、276 | 部分。VerbaModel.record 按首次有效首帧、1 秒、10 秒、剩余不足 3 秒、360 秒短片及直播分支处理，本机历史最多 250。缺云端足迹写回、直播边缘和按频道倍速记忆 | 359/360 秒视频分别测试短片记忆。播放距末尾 2.9/3.1 秒退出重开。无痕播放不应新建记录或恢复已有位置。删除播放中视频的历史后再退出验证不会复生 |
 | B04 P1 | K/VideoLoaderController:143–206，P/VideoMenuPresenter | 部分。next、previous、循环、队列最多 200。无队列时从浏览结果或相关推荐取下一条。多种播放顺序、跨会话上一条与远端队列同步不足 | A、B、C 入队，开启和关闭自动播放，分别正常及无痕播放。确保不会重复首项、遗漏最后一项或在切换身份后沿用旧队列 |
 | B05 P1 | K/PlayerUIController:119、150、195、266、322、406 | 部分。TVPlayer 处理焦点及遥控器，MobilePlayer 处理单击、双击、拖动、横向工具栏。画质、倍速、CC、音轨、章节、循环、填充、静音和系统允许的画中画可达。缺完整快进加速、缩略图时间轴、旋转、调光、逐按钮自定义和统计 | 暂停时切画质、音轨、字幕并旋转，确认不丢进度、不重复音频。移动端只点滑块不拖动时不能跳到零。电视打开菜单、层级返回、回首页后检查焦点 |
 | B05a P0 | R/layout/lb_playback_transport_controls_row.xml 和 K/PlayerUIController | TVPlayer 顺序为标题频道、主要播放操作、时间轴和工具。快进快退数字跟随设定，字幕、画质、速度和次级工具保留文字。TVTransportLabel 对系统图标检查可用性，主播放键缺图回退文字。播放时字幕与工具区避让。TVMenuCapture 按窗口处理系统 Menu，TVSelectButton 在长按松开后弹出面板；退出恢复原列表焦点 | 无历史首启，搜索短片首播后直接 Menu，重新播放暂停，逐层返回，原卡片长按 1.2 秒后返回。检查进度跳转、画质、字幕、长按字幕开工作台，返回焦点和前台状态。长标题、同时有队列和画中画的最宽布局及遥控器物理操作须上机复测 |
+| B05b P0 | K/PlayerUIController、K/VideoStateController 和 Android 章节菜单 | 部分。TVPlayer 和 MobileChapterMenu → Playback.seekChapter → SegmentStore.prepareChapter。按音视频各自的索引定位，拒绝后保留原进度。服务端不返回目标媒体时无法完成原生跳转 | 选章后核对画面、时钟、暂停状态和返回位置。将 6:00 成功跳转和 6:00 被拒后恢复原播放分成独立用例。后者通过不能替代前者 |
 | B06 P1 | K/CommentsController:53、161、187，ChatController:54，RemoteController:228 | 部分。详情可读卡片元数据和当前视频说明，comments 最多三页，支持失败重试。缺评论回复和互动、直播聊天、外部配对控制及完整详情页 | 点击不同视频的详情，不得沿用之前的说明。断网打开评论、恢复网络重试。跨视频旧请求必须失效 |
 | B07 P2 | K/SponsorBlockController:192、224、280、313 和 P/settings/DeArrowSettingsPresenter:46、63 | 部分。Community.swift 按开关查赞助类别，合并相距三秒内片段，替换社区标题并保留原标题。缺其他类别、忽略名单、询问、时间轴色块、社区封面 | 关闭开关验证不会请求对应服务。开启后核对片段起止、重叠、回退重播及服务断网回落 |
 | B08 P1 | K/VideoStateController:234、246 和 PlayerUIController:331、349 | 部分。系统画中画依赖 AVPlayerLayer 和设备能力，SwiftUI 字幕浮层不跟随系统小窗。官方播放器使用独立控制界面 | 对照 Apple TV 真机休眠唤起与手机来电、耳机断联、分屏、外放和后台恢复。观察旧任务退出及播放状态，和模拟器分开记录 |

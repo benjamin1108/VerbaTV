@@ -270,7 +270,7 @@ struct TVPlayer: View {
                     let chapters = playback.chapters
                     menu = ChoiceMenu(title: "章节", items: chapters.map { $0.time.mediaTime + "   " + $0.title },
                                       selected: chapters.lastIndex { $0.time <= playback.position }) { i in
-                        playback.seek(chapters[i].time)
+                        playback.seekChapter(chapters[i])
                     }
                 }
             }

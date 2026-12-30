@@ -201,6 +201,8 @@ struct Checks {
         try batch()
         try await jobs()
         try wire()
+        try chapterNavigation()
+        try await chapterRecovery()
         filters()
         modelGuide()
         try authorization()

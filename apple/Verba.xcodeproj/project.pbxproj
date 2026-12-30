@@ -20,6 +20,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		37AB1786E32D04721F2D75AA /* Mobile.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Mobile.xcconfig; sourceTree = "<group>"; };
 		1775DEA6DAE66B3DCD37AC5C86953BB3 /* jakarta_medium.ttf */ = {isa = PBXFileReference; includeInIndex = 1; name = jakarta_medium.ttf; path = ../smarttubetv/src/main/res/font/jakarta_medium.ttf; sourceTree = "<group>"; };
 		562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VerbaMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6987E0B38BF9EDAC7100FB1262A03F64 /* OFL-PlusJakartaSans.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = "OFL-PlusJakartaSans.txt"; path = "../smarttubetv/src/main/assets/font-licenses/OFL-PlusJakartaSans.txt"; sourceTree = "<group>"; };
@@ -113,6 +114,7 @@
 				3A7DC02BC71943AFB5315B38665D0A31 /* Android resources */,
 				6D83E753C3CC5BD4742F209C8B678F78 /* TV-Info.plist */,
 				B4361FB8BD23ED266CDA11AD5E84F2E2 /* Mobile-Info.plist */,
+				37AB1786E32D04721F2D75AA /* Mobile.xcconfig */,
 			);
 			sourceTree = "<group>";
 		};
@@ -268,7 +270,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = "TV-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -295,7 +297,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = "TV-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -317,13 +319,14 @@
 		};
 		39D73C994849CFDE2B2F062AAD75271F /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 37AB1786E32D04721F2D75AA /* Mobile.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 7;
 				INFOPLIST_FILE = "Mobile-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -345,13 +348,14 @@
 		};
 		6318525AEA7403B8B1522C56F7A2A9BF /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 37AB1786E32D04721F2D75AA /* Mobile.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMPRESS_PNG_FILES = NO;
 				STRIP_PNG_TEXT = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 7;
 				INFOPLIST_FILE = "Mobile-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (

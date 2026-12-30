@@ -166,11 +166,8 @@ struct MobilePlayer: View {
                     RoundAction("speaker.slash", "静音", highlighted: playback.av.isMuted) { playback.av.isMuted.toggle(); resetClock() }
                     if picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
                     if !playback.chapters.isEmpty {
-                        Menu {
-                            ForEach(playback.chapters) { chapter in
-                                Button(chapter.time.mediaTime + "    " + chapter.title) { playback.seek(chapter.time); resetClock() }
-                            }
-                        } label: { Image(systemName: "list.number").frame(width: 44, height: 44) }.accessibilityLabel("章节")
+                        MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
+                            .equatable()
                     }
                     if !playback.related.isEmpty {
                         Menu {
@@ -245,9 +242,35 @@ struct MobilePlayer: View {
                 Text("暂时无法播放").font(.title2.bold())
                 Text(message).foregroundStyle(Color.secondaryText).multilineTextAlignment(.center)
                 Button("重试", action: playback.retry).buttonStyle(.bordered)
+                Button("使用 YouTube 播放器", action: playback.openOfficialPlayer).buttonStyle(.bordered)
                 if let url { Link("在 YouTube 中打开", destination: url).buttonStyle(.bordered) }
                 Button("返回", action: model.closePlayer).buttonStyle(.bordered)
             }.padding(28).frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// Keep an open iPad popover stable while the AVPlayer clock and captions update.
+private struct MobileChapterMenu: View, Equatable {
+    let player: Playback
+    let chapters: [Chapter]
+    @Binding var interaction: Date
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.player === rhs.player && lhs.chapters == rhs.chapters
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(chapters) { chapter in
+                Button(chapter.time.mediaTime + "    " + chapter.title) {
+                    player.seekChapter(chapter)
+                    interaction = Date()
+                }
+            }
+        } label: {
+            Image(systemName: "list.number").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("章节")
     }
 }

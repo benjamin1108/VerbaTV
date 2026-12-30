@@ -78,7 +78,7 @@ final class LocalStream {
             let path = String(args[1].dropFirst(prefix.count))
             Task {
                 do {
-                    let bytes = try await self.store.read(path)
+                    let bytes = try await self.store.deliver(path)
                     let mime = path.hasSuffix("m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"
                     var result = bytes
                     var status = "200 OK"

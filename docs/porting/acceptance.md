@@ -2,7 +2,32 @@
 
 基准为 [Android 14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)。方法、尚未移植的能力和复测条件分别见 [Android 到 tvOS](android-to-tvos.md)、[tvOS 到 iOS](tvos-to-ios.md) 和 [功能审计](functional-audit.md)。本文只记录实际执行的部分。
 
-## 安装与证据范围
+## 本轮真机验收版
+
+三台设备均核对了应用标识、开发签名、设备描述文件和安装后的系统版本记录。Apple TV 与 iPad 原位更新，iPhone 首次安装后再更新。未卸载、清空数据或强制前台启动。系统回读只能证实安装。
+
+| 平台 | 安装前 | 系统回读 |
+|---|---|---|
+| Apple TV | 0.3.5 (5) | 0.3.5 (6) |
+| iPad | 0.3.5 (5) | 0.3.5 (7) |
+| iPhone | 未安装 | 0.3.5 (7) |
+
+- iPhone 与 iPad 的签名包已核对项目 iOS 客户端、包名和回调 scheme。两台独立模拟器均从访客界面进入 Google 系统授权页，页面显示 Verba TV、账号输入框和下一步按钮。未代替用户输入账号或同意授权，实际账号回调、重启后会话和订阅回读待真机验收。
+- tvOS 模拟器从搜索进入 `jNQXAC9IVRw`，暂停后在章节菜单选 0:05，恢复播放后时钟继续，退出回到原卡片。首次播放返回、再次进入、浮层、长按和返回焦点通过。iPhone 与 iPad 触屏操作也验证了章节定位、原生控件、续播和关闭。iPad 初次测试发现弹出菜单随播放时钟刷新，测试框架两次等待动画超时。移动端 build 7 分离章节菜单后，iPad 同一用例用时 35.695 秒，全程通过。
+- **未通过**。另选公开长片 `u2rYp8AMuSg`（未获用户原片链接）复现第三章 6:00 的问题。旧版时钟先跳到目标，恢复后出现拒绝播放和重试。该次服务返回状态 3，未提供目标音视频。新版保留原生会话及原进度。独立用例确认被拒后按播放可以继续，返回搜索卡片成功。用同一播放模块做顺播对照，请求章节在约 2.4 秒被拒后，原位置可继续播放到 43.1 秒。上述结果均不计为跳转到 6:00 成功。
+- 新增本地测试验证独立音视频时间索引、越界、快速选章、返回时取消旧请求、拒绝不重发、原位置续播和缓存复用。共享检查同时比对 120 条 Android 字幕语料的 2160 个输入片段。
+
+专项回归在独立的模拟器中执行。第三条命令保留原生播放到 6:00 后继续前进的判定。网络结果随服务提供的内容变化，拒绝场景与成功场景独立记录。
+
+```bash
+bash apple/Scripts/test-tv.sh buffered
+bash apple/Scripts/test-tv.sh refused
+bash apple/Scripts/test-tv.sh chapter
+bash apple/Scripts/test-mobile.sh pad
+bash apple/Scripts/test-mobile.sh phone
+```
+
+## 上一轮 build 5 安装与证据范围
 
 [Apple 0.3.5 build 5](https://github.com/benjamin1108/VerbaTV/commit/5785a8d99ed8ce0b43793b69bb0f9e13b3c5b9f3) 采用 Android 0.3.5 的字幕和配对行为，另同步 0.3.6 的模型滚动。两台实机分别通过本机 Xcode 签名、描述文件设备匹配、应用标识和签名完整性检查，原位安装后从系统读回版本与构建号。两份独立未签名 IPA 也在本机通过解压、SHA-256、平台、arm64、原始字体和灯塔预览图对照。
 

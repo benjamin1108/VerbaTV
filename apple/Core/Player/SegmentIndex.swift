@@ -48,6 +48,8 @@ struct SegmentIndex {
 
 actor SegmentStore {
     let spec: StreamRequest
+    typealias Fetch = @Sendable (URLRequest) async throws -> Data
+    private let fetch: Fetch
     private var remote: String
     private var cookie: Data?
     private var requestNumber = 0
@@ -56,9 +58,14 @@ actor SegmentStore {
     private var order = [String]()
     private var size = 0
     private var inflight: Task<Void, Error>?
+    private var fetching = UUID()
     private var stopped = false
-    private(set) var denied = false
-    init(spec: StreamRequest, url: String) {
+    private var refusedSegments = Set<String>()
+    private(set) var deliveryDenied = false
+    init(spec: StreamRequest, url: String, fetch: @escaping Fetch = {
+        try await Transport.fetch($0, limit: 48 * 1024 * 1024)
+    }) {
+        self.fetch = fetch
         self.spec = spec
         remote = url
     }
@@ -74,7 +81,7 @@ actor SegmentStore {
         cache.removeAll()
     }
 
-    private func request(at time: Int) async throws {
+    private func request(at time: Int, segments: Set<String> = []) async throws {
         for _ in 0..<3 {
             try Task.checkCancellation()
             guard !stopped, let endpoint = URL(string: remote + "&rn=\(requestNumber)"),
@@ -89,9 +96,11 @@ actor SegmentStore {
             req.httpBody = spec.encode(position: time, cookie: cookie)
             let response: StreamResponse
             do {
-                response = try StreamResponse(await Transport.fetch(req, limit: 48 * 1024 * 1024))
+                response = try StreamResponse(await fetch(req))
             } catch StreamFault.refused {
-                denied = true
+                // Keep this refusal for both tracks. A speculative fetch for a distant
+                // chapter says nothing about the currently playing fragments.
+                refusedSegments.formUnion(segments)
                 throw StreamFault.refused
             }
             guard !stopped else { throw CancellationError() }
@@ -120,7 +129,30 @@ actor SegmentStore {
         throw StreamFault.expired
     }
 
-    func read(_ path: String) async throws -> Data {
+    func prepareChapter(at seconds: Double) async throws {
+        let keys = try [spec.video, spec.audio].map { track -> String in
+            guard !stopped, let index = indexes[track.itag],
+                  let sequence = index.sequence(at: seconds) else { throw StreamFault.missing }
+            return "\(track.itag)-\(sequence)"
+        }
+        let target = Set(keys)
+        for key in keys {
+            try Task.checkCancellation()
+            let media = try await read(key + ".m4s", chapter: target)
+            guard !media.isEmpty else { throw StreamFault.truncated }
+        }
+    }
+
+    // A refused speculative chapter must not turn a playable buffer into a fatal error.
+    func deliver(_ path: String) async throws -> Data {
+        do { return try await read(path) }
+        catch StreamFault.refused {
+            deliveryDenied = true
+            throw StreamFault.refused
+        }
+    }
+
+    private func read(_ path: String, chapter: Set<String> = []) async throws -> Data {
         let video = spec.video
         let audio = spec.audio
         if path == "master.m3u8" {
@@ -145,20 +177,28 @@ actor SegmentStore {
         if n == 0 { return idx.header }
         let id = "\(tag)-\(n)"
         if let data = cache[id] { return data }
-        guard !denied else { throw StreamFault.refused }
+        let requested: Set<String> = chapter.isEmpty ? [id] : chapter
+        guard !deliveryDenied, refusedSegments.isDisjoint(with: requested) else { throw StreamFault.refused }
         // Coalesce parallel AVPlayer video and audio requests. A seek may miss that batch.
-        if let task = inflight { _ = try? await task.value }
         for offset in [50, 500, 0] {
+            while let task = inflight {
+                let observed = fetching
+                _ = try? await task.value
+                if observed == fetching { inflight = nil }
+                try Task.checkCancellation()
+                if let data = cache[id] { return data }
+            }
+            guard !stopped else { throw CancellationError() }
             if let data = cache[id] { return data }
+            guard !deliveryDenied, refusedSegments.isDisjoint(with: requested) else { throw StreamFault.refused }
             try Task.checkCancellation()
             let start = Int(idx.starts[n - 1] * 1000) + min(offset, Int(idx.durations[n - 1] * 500))
-            let task = Task { try await self.request(at: start) }
+            let task = Task { try await self.request(at: start, segments: requested) }
+            let serial = UUID()
+            fetching = serial
             inflight = task
-            do { try await task.value } catch {
-                inflight = nil
-                throw error
-            }
-            inflight = nil
+            defer { if fetching == serial { inflight = nil } }
+            try await task.value
         }
         guard let data = cache[id] else { throw StreamFault.truncated }
         return data

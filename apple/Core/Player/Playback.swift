@@ -37,6 +37,9 @@ import Foundation
     private var subtitleTask: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
+    private var chapterTask: Task<Void, Never>?
+    private var navigation = ChapterNavigation()
+    private var committingSeek = false
     private var endToken: NSObjectProtocol?
     private var segments: [SponsorSegment] = []
     private var skipEnd: Double?
@@ -78,7 +81,7 @@ import Foundation
                 try Task.checkCancellation()
                 movie = media
                 description = media.details.str("shortDescription")
-                chapters = Self.parseChapters(description)
+                chapters = Self.parseChapters(description, duration: Double(media.details.str("lengthSeconds")) ?? 0)
                 qualities = media.heights
                 audio = Array(Set(media.tracks.map(\.language))).sorted()
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
@@ -140,6 +143,8 @@ import Foundation
             failure(item.error ?? StreamFault.missing)
             return
         }
+        // AVPlayer may expose the destination clock before it has decoded a frame.
+        guard !committingSeek else { return }
         let time = av.currentTime().seconds
         let length = item.duration.seconds
         if length.isFinite, length > 0, duration != length { duration = length }
@@ -164,17 +169,19 @@ import Foundation
             movie?.live == true || buffered <= 0
             ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
         if !intended || playing { stall = Date() }
-        if let stream, await stream.store.denied, !Task.isCancelled, intended, buffered < 0.5 || !playing {
+        if intended, !playing, buffered < 0.15, -stall.timeIntervalSinceNow > 2,
+            let stream, await stream.store.deliveryDenied, !Task.isCancelled,
+            av.currentItem === item, !committingSeek, intended, av.timeControlStatus != .playing {
             failure(StreamFault.refused)
             return
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !committingSeek, av.currentItem === item else { return }
         if intended, -stall.timeIntervalSinceNow > 18 {
             failure(URLError(.timedOut))
             return
         }
         if firstFrame { onProgress?() }
-        if preferences.sponsorSkip, playing,
+        if navigation.pending == nil, preferences.sponsorSkip, playing,
             let mark = segments.first(where: { position >= $0.start && position < $0.end }), mark.end != skipEnd
         {
             skipEnd = mark.end
@@ -185,6 +192,7 @@ import Foundation
     }
 
     private func failure(_ cause: Error) {
+        cancelChapter()
         if retries < 1, cause is URLError || (cause as? StreamFault) == .expired {
             retries += 1
             start(at: max(position, startPosition))
@@ -196,15 +204,6 @@ import Foundation
         loading = false
         stream?.stop()
         stream = nil
-        #if os(iOS)
-        if !official && (cause is StreamFault || cause is VerbaError || cause is HTTPFailure) {
-            av.replaceCurrentItem(with: nil)
-            position = max(position, initialSeek ? startPosition : 0)
-            firstFrame = false
-            official = true
-            return
-        }
-        #endif
         error =
             cause is VerbaError || cause is StreamFault || cause is HTTPFailure
             ? cause.localizedDescription : "播放中断，请检查网络后重试。"
@@ -213,6 +212,17 @@ import Foundation
     }
 
     #if os(iOS)
+    // This route is only entered by an explicit tap on the mobile error screen.
+    func openOfficialPlayer() {
+        guard error != nil else { return }
+        av.replaceCurrentItem(with: nil)
+        position = max(position, initialSeek ? startPosition : 0)
+        firstFrame = false
+        official = true
+        error = nil
+        loadCaptions()
+    }
+
     func officialTime(_ elapsed: Double, length: Double, state: Int) {
         guard official, elapsed.isFinite, elapsed >= 0, elapsed < 100_000_000, length.isFinite else { return }
         position = elapsed
@@ -249,6 +259,7 @@ import Foundation
     func skip(_ delta: Double) { seek(position + delta) }
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
+        cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
         position = target
@@ -256,6 +267,66 @@ import Foundation
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         renderCaptions()
     }
+    private func cancelChapter() {
+        chapterTask?.cancel()
+        chapterTask = nil
+        navigation.cancel()
+        if committingSeek { av.currentItem?.cancelPendingSeeks() }
+        committingSeek = false
+    }
+
+    func seekChapter(_ chapter: Chapter) {
+        guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !official else {
+            show("视频尚未就绪")
+            return
+        }
+        cancelChapter()
+        guard let request = navigation.begin(chapter.time, from: position, duration: duration) else {
+            show("章节时间超出视频长度")
+            return
+        }
+        let target = CMTime(seconds: request.target, preferredTimescale: 600)
+        let store = stream?.store
+        chapterTask = Task { [weak self] in
+            do {
+                // Preserve the original item, captions and history while loading both tracks.
+                if !item.loadedTimeRanges.contains(where: { $0.timeRangeValue.containsTime(target) }) {
+                    try await store?.prepareChapter(at: request.target)
+                }
+                try Task.checkCancellation()
+            } catch {
+                guard let self, !Task.isCancelled, av.currentItem === item,
+                      navigation.finish(request) else { return }
+                chapterTask = nil
+                show((error as? StreamFault) == .refused
+                     ? "YouTube 未提供这一章的音视频，已保留原进度"
+                     : "这一章暂时无法加载，已保留原进度")
+                return
+            }
+            guard let self, navigation.pending == request, av.currentItem === item else { return }
+            committingSeek = true
+            let previous = av.currentTime()
+            let ok = await av.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, navigation.pending == request, av.currentItem === item else { return }
+            let actual = av.currentTime().seconds
+            if ok, actual.isFinite, abs(actual - request.target) < 1 {
+                position = actual
+                skipEnd = nil
+                renderCaptions()
+            } else {
+                let restore = previous.isNumeric ? previous : CMTime(seconds: request.origin, preferredTimescale: 600)
+                _ = await av.seek(to: restore, toleranceBefore: .zero, toleranceAfter: .zero)
+                guard !Task.isCancelled, navigation.pending == request, av.currentItem === item else { return }
+                show("章节定位未完成")
+            }
+            guard navigation.finish(request) else { return }
+            stall = Date()
+            committingSeek = false
+            chapterTask = nil
+            if intended { resume() } else { av.pause() }
+        }
+    }
+
     func setSpeed(_ speed: Double) {
         preferences.speed = max(0.25, min(speed, 4))
         if intended { resume() }
@@ -322,6 +393,8 @@ import Foundation
     }
     private func disconnect() {
         generation = UUID()
+        cancelChapter()
+        notice = nil
         ticker?.cancel()
         prepare?.cancel()
         subtitleTask?.cancel()
@@ -345,15 +418,15 @@ import Foundation
         onEnd = nil
     }
 
-    static func parseChapters(_ text: String) -> [Chapter] {
+    nonisolated static func parseChapters(_ text: String, duration: Double = 0) -> [Chapter] {
         var seen = Set<Double>()
         return text.components(separatedBy: .newlines).compactMap { line in
-            guard let range = line.range(of: #"(?<!\d)(?:\d{1,3}:)?\d{1,2}:\d{2}(?!\d)"#, options: .regularExpression)
+            guard let range = line.range(of: #"(?<![\d:])(?:\d{1,3}:[0-5]\d|\d{1,2}):[0-5]\d(?![\d:])"#, options: .regularExpression)
             else { return nil }
             let seconds = line[range].split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
             let label = line.replacingCharacters(in: range, with: "").trimmingCharacters(
                 in: CharacterSet(charactersIn: " -–—[]()"))
-            guard !label.isEmpty, seen.insert(seconds).inserted else { return nil }
+            guard !label.isEmpty, duration <= 0 || seconds < duration, seen.insert(seconds).inserted else { return nil }
             return Chapter(title: label, time: seconds)
         }.sorted { $0.time < $1.time }
     }

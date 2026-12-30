@@ -40,11 +40,9 @@ jobs:
       - name: Build only iOS and verify unsigned device package
         id: package
         env:
-          VERBA_IOS_CLIENT_PREFIX: ${{ vars.VERBA_IOS_CLIENT_PREFIX }}
+          VERBA_IOS_CLIENT_PREFIX: ${{ secrets.VERBA_IOS_CLIENT_PREFIX || vars.VERBA_IOS_CLIENT_PREFIX }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" || "${{ inputs.publish }}" == "true" ]]; then
-            test -n "$VERBA_IOS_CLIENT_PREFIX" || { echo "::error::iOS sign-in has not been configured."; exit 1; }
-          fi
+          test -n "$VERBA_IOS_CLIENT_PREFIX" || { echo "::error::iOS sign-in has not been configured."; exit 1; }
           bash apple/Scripts/package.sh ios "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -93,7 +91,7 @@ jobs:
 
           IPA 未签名，不能直接安装。使用自己的签名，或用 Xcode 打开 apple/Verba.xcodeproj，选择 VerbaMobile 和自己的 Team 构建。个人证书和设备描述文件不随公开版分发。
 
-          此版本还未覆盖 Android TV 的全部功能。部分长视频会要求额外播放验证，可尝试内嵌官方播放器或在 YouTube 中打开。真实云端翻译和直播需另行验证。
+          此版本还未覆盖 Android TV 的全部功能。部分长视频需要额外播放验证。未能取得目标章节时，原生播放器会保留原进度。真实云端翻译和直播需另行验证。
 
           [功能与验收记录](https://github.com/$GH_REPO/blob/$GITHUB_SHA/apple/README.md) · 构建提交 $GITHUB_SHA
           EOF

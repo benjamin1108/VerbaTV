@@ -24,9 +24,22 @@ sim=$(xcrun simctl create "Verba mobile UI $1" "$type" "$runtime")
 xcrun simctl boot "$sim"
 xcodebuild -project apple/Verba.xcodeproj -scheme VerbaMobile -configuration Debug -jobs 3 \
   -destination "id=$sim" -derivedDataPath "$work/app" CODE_SIGN_IDENTITY=- build
-xcrun simctl install "$sim" "$work/app/Build/Products/Debug-iphonesimulator/VerbaMobile.app"
+app="$work/app/Build/Products/Debug-iphonesimulator/VerbaMobile.app"
+xcrun simctl install "$sim" "$app"
+# Use the assembled bundle, whether configured locally or via an xcconfig.
+# Only the fully unconfigured template may skip Google's network entry check.
+tests=(test)
+client=$(plutil -extract GIDClientID raw -o - "$app/Info.plist")
+callback=$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw -o - "$app/Info.plist")
+if [[ "$client" == ".apps.googleusercontent.com" && "$callback" == "com.googleusercontent.apps." && -z "${VERBA_IOS_CLIENT_PREFIX:-}" ]]; then
+  echo 'SKIP testGoogleSignIn (no iOS Google client configured)'
+  tests+=(-skip-testing:Review/Review/testGoogleSignIn)
+elif [[ ! "$client" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ || "$callback" != "com.googleusercontent.apps.${client%%.*}" ]]; then
+  echo 'Invalid iOS Google client or callback scheme' >&2
+  exit 1
+fi
 xcodebuild -project apple/MobileUITests/Review.xcodeproj -scheme Review \
-  -destination "id=$sim" -derivedDataPath "$work/ui" -parallel-testing-enabled NO test \
+  -destination "id=$sim" -derivedDataPath "$work/ui" -parallel-testing-enabled NO "${tests[@]}" \
   > "$work/test.log" 2>&1 || {
     grep -E 'Review.swift:[0-9]+: error:|TEST FAILED|Test Case .* (passed|failed)' "$work/test.log" | cut -c1-180
     exit 1
