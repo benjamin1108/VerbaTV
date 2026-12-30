@@ -282,7 +282,13 @@ actor SegmentStore {
                 guard !stopped else { throw CancellationError() }
                 let response: StreamResponse
                 do {
-                    response = try StreamResponse(data, retainingPendingPolicy: true) { signal = $0 }
+                    response = try StreamResponse(data, retainingPendingPolicy: true) { code in
+                        signal = code
+                        if (0...3).contains(code) {
+                            diagnostics?.recordVerification(status: code,
+                                attached: StreamRequest.proofAttached(in: req.httpBody), at: seconds)
+                        }
+                    }
                 } catch StreamFault.refused {
                     // A response byte count includes control messages. Check
                     // the entire envelope without consuming any denied media.
@@ -293,6 +299,7 @@ actor SegmentStore {
                 if let next = response.redirect {
                     guard redirects < 2, IndexedMedia.mediaURL(next) != nil else { throw StreamFault.invalidHost }
                     redirects += 1
+                    verification.observe(status: response.protectionStatus, maximumRetries: response.maximumRetries)
                     updatePolicy(response)
                     diagnostics?.record(.redirect, position: seconds, sabr: 43, bytes: bytes, elapsedMS: elapsed())
                     destination = next

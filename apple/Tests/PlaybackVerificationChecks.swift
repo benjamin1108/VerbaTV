@@ -69,6 +69,17 @@ extension Checks {
             return nil
         }
 
+        typealias Verdict = PlaybackVerification.Result
+        let body = spec.encode(position: 99, cookie: Data([7]), context: field(5, Data([1])))
+        let attached = StreamRequest.proofAttached(in: body)
+        require(attached == false, "server context and playback cookie do not prove player verification")
+        require(StreamRequest.proofAttached(in: Data([255])) == nil, "malformed request is not a missing proof")
+        require([1, 2, 3].map { Verdict(status: $0, attached: attached) } == [.notRequired, .pendingMissing, .missing],
+                "Android verification results with no attached proof")
+        require([1, 2, 3].map { Verdict(status: $0, attached: true) } == [.ok, .pending, .invalid],
+                "Android verification results when a proof is present")
+        require(Verdict(status: 1, attached: nil) == .unknown, "do not infer attachment from OK")
+
         var policy = PlaybackVerification()
         func observe(_ status: Int?, media: Bool = false, initialization: Bool = false) -> PlaybackVerification.Decision {
             policy.complete(status: status, maximumRetries: nil, initialization: initialization,
@@ -93,6 +104,23 @@ extension Checks {
             Source.message(57, field(1, 5) + field(2, 1) + field(3, Data([1])) + field(4, 1) + field(5, 1))
         let redirect = Source.message(43, field(1, endpoint + "?redirect=1"))
         let backoff = Source.message(35, field(4, 61_000))
+        // A redirect isn't a media turn. Its verification policy still
+        // constrains the destination, including a zero retry allowance.
+        let noRetry = Source.message(58, field(1, 2) + field(2, 0))
+        let unknown = Source.message(58, field(1, 0))
+        for (name, policyReply, finalReply) in [("redirect", noRetry + redirect, pending),
+                                                 ("unknown", noRetry + redirect, unknown),
+                                                 ("same batch", redirect, noRetry + unknown)] {
+            let blocked = Source([Source.first, policyReply, finalReply, Source.accepted + Source.media(2)])
+            let stream = store(blocked)
+            try await stream.prepare()
+            let fault = await failed { _ = try await stream.deliver("1-2.m4s") }
+            require(fault == .verificationPending, "zero verification budget survives " + name)
+            require(await blocked.count == 3, "no extra read after " + name)
+            await stream.stop()
+        }
+        print("PASS redirect and unknown status preserve server verification limits")
+
         let throttle = Source([redirect + policyUpdate, first + backoff])
         let slow = store(throttle)
         try await slow.prepare()

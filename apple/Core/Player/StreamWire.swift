@@ -137,6 +137,14 @@ struct MediaTrack: Hashable {
 }
 
 struct StreamRequest {
+    /// Inspect only the outgoing request. Login, response cookies and
+    /// server context updates provide no evidence of an attached proof.
+    static func proofAttached(in body: Data?) -> Bool? {
+        guard let body, let context = try? Fields(body).data[19],
+              let fields = try? Fields(context), fields.data[1] != nil else { return nil }
+        return fields.data[2]?.isEmpty == false
+    }
+
     let video: MediaTrack
     let audio: MediaTrack
     let config: Data
@@ -264,7 +272,9 @@ struct StreamResponse {
                 let status = policy.number[1]
                 if let maximum = policy.number[2] { maximumRetries = min(maximumRetries ?? Int.max, max(0, maximum)) }
                 if status == 3 { signal(3); throw StreamFault.refused }
-                if let status, (0...2).contains(status) { protectionStatus = status }
+                // A later UNKNOWN in this envelope must not erase PENDING.
+                if status == 1 || status == 2 { protectionStatus = status }
+                else if status == 0 && protectionStatus == nil { protectionStatus = 0 }
             default: continue
             }
         }

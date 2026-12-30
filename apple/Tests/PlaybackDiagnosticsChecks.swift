@@ -86,6 +86,16 @@ extension Checks {
         let categories = try rows().suffix(5).compactMap { $0["error"] as? String }
         require(categories == ["sabrError", "verificationPending", "invalidConfig", "expired", "avFoundation"],
                 "SABR and player faults stay distinguishable without storing error details")
+        for attachment in [false, true, nil] as [Bool?] {
+            for code in 1...3 { first.recordVerification(status: code, attached: attachment, at: 64.682) }
+        }
+        await journal.flush()
+        let protection = try rows().suffix(9)
+        let expected = ["proofNotRequired", "proofPendingMissing", "proofMissing",
+                        "proofOK", "proofPending", "proofInvalid", "checkUnknown", "checkUnknown", "checkUnknown"]
+        require(protection.compactMap { $0["stage"] as? String } == expected, "verification evidence categories")
+        require(protection.allSatisfy { Set($0.keys) == ["date", "play", "stage", "positionMS", "sabr"] },
+                "record only the verdict and numeric timing, never credentials or message bodies")
         for n in 0..<300 { first.record(.segmentResponse, bytes: n) }
         await journal.flush()
         let bounded = try rows()

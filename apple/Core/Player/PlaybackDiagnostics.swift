@@ -5,8 +5,23 @@ import Foundation
 final class PlaybackDiagnostics: @unchecked Sendable {
     enum Stage: String, Encodable, Sendable {
         case request, response, direct, indexed, sabr, segment, segmentResponse, redirect, pendingWait, renewal, backoff
+        case checkUnknown, proofOK, proofNotRequired, proofPending, proofPendingMissing, proofInvalid, proofMissing
         case attached, firstFrame, playing, paused, waiting, stall, seek, refusedPayload
         case preflight, preflightReady, seekApplied, seekRestored, retry, failure, cancelled, stopped
+    }
+
+    func recordVerification(status: Int, attached: Bool?, at seconds: Double) {
+        let stage: Stage
+        switch PlaybackVerification.Result(status: status, attached: attached) {
+        case .ok: stage = .proofOK
+        case .notRequired: stage = .proofNotRequired
+        case .pending: stage = .proofPending
+        case .pendingMissing: stage = .proofPendingMissing
+        case .invalid: stage = .proofInvalid
+        case .missing: stage = .proofMissing
+        case .unknown: stage = .checkUnknown
+        }
+        record(stage, position: seconds, sabr: status)
     }
 
     fileprivate enum Fault: String, Encodable, Sendable {

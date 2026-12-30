@@ -4,6 +4,23 @@ import Foundation
 /// media. It is neither confirmation of a proof nor permission to replace one.
 /// Android counterparts: SabrStream.onResponseEnd and PendingSessionRefresh.
 struct PlaybackVerification {
+    // SabrProcessor.processStreamProtectionStatus distinguishes the
+    // response code from proof presence on that particular media request.
+    // These are closed diagnostic categories, never credentials.
+    enum Result: String, Sendable {
+        case unknown, ok, notRequired, pending, pendingMissing, invalid, missing
+
+        init(status: Int, attached: Bool?) {
+            guard let attached else { self = .unknown; return }
+            switch status {
+            case 1: self = attached ? .ok : .notRequired
+            case 2: self = attached ? .pending : .pendingMissing
+            case 3: self = attached ? .invalid : .missing
+            default: self = .unknown
+            }
+        }
+    }
+
     enum Decision: Equatable {
         case accept
         case wait(milliseconds: Int)
@@ -30,21 +47,36 @@ struct PlaybackVerification {
         return true
     }
 
-    /// One response can deliver both selected tracks. A concurrent reader must
-    /// never count the same network result a second time or renew independently.
-    mutating func complete(status: Int?, maximumRetries: Int?, initialization: Bool,
-                           hasMedia: Bool, canRenew: Bool, backoff: Bool) -> Decision {
-        if status == 3 {
-            blocked = true
-            return .stop
-        }
-        if let status {
-            pending = status == 2
-            confirmed = status == 1
+    // A redirect can change the server policy without delivering media.
+    // Only an explicit OK releases a pending allowance. UNKNOWN is not OK.
+    mutating func observe(status: Int?, maximumRetries: Int?) {
+        switch status {
+        case 1:
+            confirmed = true
+            pending = false
+            serviceBudget = nil
+            consecutiveEmpty = 0
+        case 2:
+            confirmed = false
+            pending = true
+        case 3:
+            confirmed = false
+            pending = false
+            blockRenewal()
+        case nil: break
+        default: confirmed = false
         }
         if let maximumRetries, pending {
             serviceBudget = min(serviceBudget ?? Int.max, max(0, maximumRetries))
         }
+    }
+
+    /// One response can deliver both selected tracks. A concurrent reader must
+    /// never count the same network result a second time or renew independently.
+    mutating func complete(status: Int?, maximumRetries: Int?, initialization: Bool,
+                           hasMedia: Bool, canRenew: Bool, backoff: Bool) -> Decision {
+        observe(status: status, maximumRetries: maximumRetries)
+        if status == 3 { return .stop }
         if initialization || hasMedia || !pending {
             consecutiveEmpty = 0
             if !pending { serviceBudget = nil }
