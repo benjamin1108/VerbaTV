@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 /** Decide what to read at a media boundary. Translation and disk workers never mutate a displayed line. */
 final class CaptionWindow {
     static final long START_MS = 30000, LOW_MS = 8000, MIN_READ_MS = 1200;
+    private static final long MAX_BRIDGE_MS = 160;
     static final class Line {
         final CaptionCue cue;
         final String text;
@@ -30,7 +31,16 @@ final class CaptionWindow {
             AtomicReferenceArray<CaptionCue> groups, boolean complete) {
         CaptionCue raw = rawIndex < 0 ? null : cues.get(rawIndex);
         boolean discontinuity = previous >= 0 && (position < previous - 150 || position > previous + 1500);
+        // 时钟在边界轻微回摆时保持已显示的整句，不降低下一次判断的时间基准。
+        if (!discontinuity && position < previous) return held;
         previous = position;
+        if (!discontinuity && held != null && position >= held.cue.endMs
+                && (raw == null || raw.startMs < held.cue.startMs)) {
+            // 只跨过已知的短空隙或重叠旧句的短尾。新句按时切入，片尾立即清屏。
+            long until = preceding + 1 < cues.size() ? cues.get(preceding + 1).startMs : Long.MAX_VALUE;
+            if (raw != null) until = Math.min(until, raw.endMs);
+            if (until - held.cue.endMs <= MAX_BRIDGE_MS) return held;
+        }
         if (held != null && position >= held.cue.startMs && position < held.cue.endMs && (merged || held.cue == raw)) {
             // One early fill of an empty translation slot. Never flash a late answer or change wording.
             if (!held.review && held.text.isEmpty() && preview != null && !preview.isEmpty()

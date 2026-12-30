@@ -71,6 +71,24 @@ public final class CaptionWindowChecks {
         expect(wrapped.at(1330,1,1,"different",translations,merged,true)==saved,"No reflow while paused");
         expect(wrapped.at(1500,1,1,"different",translations,merged,true)==saved,"No reflow after resume");
         expect(wrapped.at(2400,-1,1,"",null,null,false)==null,"Never leave stale text in silence");
+        CaptionWindow bridge = new CaptionWindow(Arrays.asList(new CaptionCue(0,950,"A"),
+                new CaptionCue(1000,2200,"B"), new CaptionCue(2300,3400,"C")));
+        CaptionCue ab = new CaptionCue(0,2200,"A B");
+        AtomicReferenceArray<CaptionCue> paired = new AtomicReferenceArray<>(new CaptionCue[]{ab, ab, null});
+        CaptionWindow.Line both = bridge.at(1800,1,1,"B",translations,paired,true);
+        expect(both.cue == ab && both.text.equals("AB"), "Use the merged translation");
+        for (long ms : new long[]{2200,2250,2250,2299})
+            expect(bridge.at(ms,-1,1,"",translations,paired,true) == both, "Bridge both languages without rewriting");
+        expect(bridge.at(2300,2,2,"",translations,paired,true).text.equals("C"), "Advance on time after short gap");
+        expect(bridge.at(3400,-1,2,"",translations,paired,true) == null, "Clear immediately at track end");
+        CaptionWindow pause = new CaptionWindow(Arrays.asList(new CaptionCue(0, 800, "A"),
+                new CaptionCue(961, 1600, "B")));
+        pause.at(750,0,0,"A",null,null,false);
+        expect(pause.at(800,-1,0,"",null,null,false) == null, "Clear at the start of a real pause");
+        CaptionWindow overlap = new CaptionWindow(Arrays.asList(new CaptionCue(0, 2400, "A"),
+                new CaptionCue(600, 1600, "B")));
+        overlap.at(1500,1,1,"B",null,null,false);
+        expect(overlap.at(1600,0,1,"A",null,null,false).text.equals("A"), "Keep a substantial overlap visible");
         System.out.println("Reading stability, preview refill, 30s/8s hysteresis, seek, pause, merge and late-result suppression passed.");
     }
 }

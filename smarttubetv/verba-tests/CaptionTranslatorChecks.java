@@ -191,7 +191,37 @@ public final class CaptionTranslatorChecks {
             waitFor(t, 0, frame -> !frame.translation.isEmpty());
         }
         reviewChecks(cache, settings);
+        displayChecks(cache);
         System.out.println("Caption clock, seek cancellation, whole-track translation, cache and failure checks passed.");
+    }
+
+    private static void displayChecks(File cache) throws Exception {
+        String ttml = "<tt><body><div><p begin='0s' end='0.96s'>First</p>"
+                + "<p begin='1.04s' end='2s'>Next</p><p begin='2s' end='3.14s'>Long</p>"
+                + "<p begin='2.35s' end='3s'>Last</p><p begin='3.14s' end='5s'>End</p></div></body></tt>";
+        List<CaptionCue> manual = CaptionText.prepare(new EnglishCaptions.Result(
+                EnglishCaptions.parse(ttml, false), "manual", "")).cues;
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            int blanks = 0, replays = 0;
+            // 播放器每 100 ms 刷新一次，覆盖计时器相对于字幕边界的所有起点。
+            for (int phase = 0; phase < 100; phase++) {
+                t.setTrack("stability", "manual", manual, TranslationSettings.defaults());
+                boolean lastSeen = false;
+                for (int ms = phase; ms < 5000; ms += 100) {
+                    String text = t.displayAt(ms).source;
+                    if (text.isEmpty()) blanks++;
+                    if ("Last".equals(text)) lastSeen = true;
+                    if (lastSeen && "Long".equals(text)) replays++;
+                }
+                require(lastSeen && t.displayAt(5000).source.isEmpty(), "Respect the last cue and track end");
+            }
+            require(blanks == 0 && replays == 0, "Unexpected blank frames: " + blanks + ", stale frames: " + replays);
+            require(t.displayAt(3000).source.equals("Long"), "A seek restores the actual active cue");
+            require(t.displayAt(1000).source.isEmpty(), "Do not invent a previous line on seek into a gap");
+            require(t.displayAt(1950).source.equals("Next") && t.displayAt(2020).source.equals("Long")
+                    && t.displayAt(1990).source.equals("Long"), "Small clock jitter must not flip the line back");
+            require(t.displayAt(1700).source.equals("Next"), "A real rewind must change the line");
+        }
     }
 
     private static void reviewChecks(File cache, TranslationSettings settings) throws Exception {

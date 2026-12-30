@@ -12,6 +12,7 @@ final class SpeechCues {
     private static final Pattern TITLE = Pattern.compile(
             "(?i)(?:[a-z]\\.){1,5}|(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|fig|approx|inc)\\.", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOUND = Pattern.compile("^(?:\\[[^\\]]+\\]|\\([^)]*\\)|♪+)$");
+    private static final Pattern TURN = Pattern.compile("^(?:>>|[-–—]\\s|[A-Z][\\w.'-]*(?: [A-Z][\\w.'-]*){0,2}:\\s)");
     private static final Pattern END = Pattern.compile(".*[.?!…][\\x22’”')\\]]*$");
     private static final String CLAUSE = " and but so because when where while which although yet if then unless as since after before or how ";
     private static final String DANGLING = " a an the that this these those to of for in at on from with your my our is was it would will have has had and or can ";
@@ -27,6 +28,11 @@ final class SpeechCues {
     }
 
     static EnglishCaptions.Result prepare(EnglishCaptions.Result raw) {
+        if ("manual".equals(raw.kind)) {
+            // 人工字幕不重新断句，只把不足 600 ms 的碎片与紧邻的同一段对白一起读。
+            List<CaptionCue> lines = readable(raw.cues, 600);
+            return lines.size() == raw.cues.size() ? raw : new EnglishCaptions.Result(lines, raw.kind, raw.error);
+        }
         if (!"asr".equals(raw.kind) || raw.cues.isEmpty()) return raw;
         List<CaptionCue> output = new ArrayList<>();
         ArrayList<Word> sentence = new ArrayList<>();
@@ -37,7 +43,7 @@ final class SpeechCues {
             String text = clean(cue.text);
             if (text.isEmpty()) continue;
             String fullWindow = text;
-            boolean speaker = text.startsWith(">>") || text.startsWith("– ") || text.startsWith("- ");
+            boolean speaker = startsTurn(text);
             boolean sound = SOUND.matcher(text).matches();
             long gap = cue.startMs - lastEnd;
             if (speaker || sound || gap >= 740) flush(sentence, output);
@@ -79,7 +85,7 @@ final class SpeechCues {
             }
         }
         flush(sentence, output);
-        return new EnglishCaptions.Result(readable(output), raw.kind, raw.error);
+        return new EnglishCaptions.Result(readable(output, 950), raw.kind, raw.error);
     }
 
     // Some ASR windows slide by a few words. Compare against the entire prior window,
@@ -118,7 +124,11 @@ final class SpeechCues {
         }
     }
 
-    private static List<CaptionCue> readable(List<CaptionCue> input) {
+    static boolean startsTurn(String text) {
+        return TURN.matcher(text).lookingAt();
+    }
+
+    private static List<CaptionCue> readable(List<CaptionCue> input, int shortMs) {
         List<CaptionCue> result = new ArrayList<>();
         for (CaptionCue next : input) {
             if (!result.isEmpty()) {
@@ -126,10 +136,11 @@ final class SpeechCues {
                 CaptionCue prev = result.get(last);
                 long gap = next.startMs - prev.endMs;
                 if (gap >= 0 && gap <= 160 && next.endMs - prev.startMs <= 4500
-                        && (next.endMs - next.startMs < 950 || prev.endMs - prev.startMs < 950)
+                        && (next.endMs - next.startMs < shortMs || prev.endMs - prev.startMs < shortMs)
                         && prev.text.length() + 1 + next.text.length() <= MAX_CHARS
                         && !SOUND.matcher(prev.text).matches() && !SOUND.matcher(next.text).matches()
-                        && !next.text.startsWith(">>") && !next.text.startsWith("– ") && !next.text.startsWith("- ")) {
+                        && !startsTurn(next.text) && !CaptionText.speech(prev.text).isEmpty()
+                        && !CaptionText.speech(next.text).isEmpty()) {
                     result.set(last, new CaptionCue(prev.startMs, next.endMs, prev.text + " " + next.text));
                     continue;
                 }
