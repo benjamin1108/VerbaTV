@@ -50,7 +50,10 @@ enum StreamFault: String, LocalizedError {
     case missing = "当前视频没有兼容的音视频轨道。"
     case expired = "播放信息已过期，请重新加载。"
     case invalidHost = "媒体服务地址不受支持。"
-    case refused = "视频服务拒绝播放，请在 YouTube 中检查权限。"
+    case refused = "播放服务要求验证当前客户端，暂时无法继续播放。"
+    case invalidConfig = "当前播放配置不可用，请重新加载。"
+    case sabrError = "视频分片服务返回错误，请稍后重试。"
+    case verificationPending = "播放服务仍在验证当前客户端，暂未提供音视频。"
     case live = "当前直播未提供 Apple 可播放的直播清单。"
     var errorDescription: String? { rawValue }
 }
@@ -153,7 +156,21 @@ struct StreamResponse {
     var parts = [MediaPart]()
     var cookie: Data?
     var redirect: String?
-    init(_ response: Data) throws {
+    private(set) var protectionStatus: Int?
+
+    // Match only the documented, non-sensitive discriminator. Never retain or
+    // surface arbitrary upstream text, action numbers or nested status strings.
+    private static func serviceFault(_ packet: Data) -> StreamFault {
+        guard let fields = try? Fields(packet), let type = fields.data[1] else { return .sabrError }
+        switch type {
+        case Data("sabr.malformed_config".utf8): return .invalidConfig
+        case Data("sabr.no_available_formats".utf8), Data("sabr.no_video_selected".utf8): return .missing
+        default: return .sabrError
+        }
+    }
+
+    init(_ response: Data, signal: (Int) -> Void = { _ in }) throws {
+        var failure: StreamFault?
         var input = WireReader(response)
         var open = [Int: MediaPart]()
         while input.available > 0 {
@@ -175,11 +192,26 @@ struct StreamResponse {
                 if part.expected == 0 || part.expected == part.data.count { parts.append(part) }
             case 35: cookie = try Fields(packet).data[7]
             case 43: redirect = try Fields(packet).data[1]?.string
-            case 44: throw StreamFault.refused
-            case 46: throw StreamFault.expired
-            case 58: if try Fields(packet).number[1] == 3 { throw StreamFault.refused }
+            // SABR_ERROR may contain an opaque service error. It is not an account verdict.
+            case 44: failure = Self.serviceFault(packet)
+            case 46: if failure == nil { failure = .expired }
+            case 58:
+                let status = try Fields(packet).number[1]
+                if status == 3 { signal(3); throw StreamFault.refused }
+                if let status, (0...2).contains(status) { protectionStatus = status }
             default: continue
             }
+        }
+        // Verification takes precedence even if a reload packet came first.
+        if let failure {
+            signal(failure == .expired ? 46 : 44)
+            throw failure
+        }
+        if let protectionStatus { signal(protectionStatus) }
+        // PENDING can accompany usable media or the two initialization indexes.
+        // Do not discard them, or re-probe an empty response in a tight loop.
+        if protectionStatus == 2, redirect == nil, !parts.contains(where: { !$0.data.isEmpty }) {
+            throw StreamFault.verificationPending
         }
     }
 }

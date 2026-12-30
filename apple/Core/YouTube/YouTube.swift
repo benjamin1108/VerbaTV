@@ -58,11 +58,13 @@ struct YouTube {
         let root = try await post("player", ["videoId": id], media: true)
         return try Movie(root)
     }
-    func related(_ id: String) async throws -> [Clip] {
+    func watchNext(_ id: String) async throws -> (related: [Clip], chapters: [Chapter]) {
         let root = try await post("next", ["videoId": id])
+        let active = root.path("currentVideoEndpoint", "watchEndpoint").str("videoId")
+        let chapters = active.isEmpty || active == id ? ChapterMetadata.chapters(in: root, duration: 0) : []
         let items = FeedParser.parse(root, title: "相关推荐", filter: .video).items
             .filter { $0.id != id }
-        return items
+        return (items, chapters)
     }
     func comments(_ id: String, continuation: String? = nil) async throws -> (lines: [String], next: String?) {
         let token: String
@@ -124,7 +126,7 @@ struct Movie {
         encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
         config = Data(base64Encoded: encoded)
     }
-    func stream(height: Int, audio: String?) throws -> LocalStream {
+    func stream(height: Int, audio: String?, diagnostics: PlaybackDiagnostics? = nil) throws -> LocalStream {
         guard !live else { throw StreamFault.live }
         let cap = height == 0 ? 1080 : height
         let selected = heights.first { $0 <= cap } ?? heights.last
@@ -136,6 +138,6 @@ struct Movie {
             throw StreamFault.missing
         }
         return try LocalStream(
-            SegmentStore(spec: StreamRequest(video: video, audio: sound, config: config), url: remote))
+            SegmentStore(spec: StreamRequest(video: video, audio: sound, config: config), url: remote, diagnostics: diagnostics))
     }
 }

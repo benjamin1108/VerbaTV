@@ -9,7 +9,11 @@ import Foundation
     private var officialEnded = false
     @Published var playing = false
     @Published var loading = true
-    @Published var firstFrame = false
+    @Published var firstFrame = false {
+        didSet {
+            if firstFrame && !oldValue { diagnostics.record(.firstFrame, position: position, buffered: buffered) }
+        }
+    }
     @Published var position = 0.0
     @Published var duration = 0.0
     @Published var buffered = 0.0
@@ -57,6 +61,9 @@ import Foundation
     private var stall = Date()
     private var retries = 0
     private var generation = UUID()
+    private let diagnostics = PlaybackDiagnostics()
+    private var lastTransportState: AVPlayer.TimeControlStatus?
+    private var structuredChapters = [Chapter]()
     private var service: YouTube { YouTube(prefs: preferences, owner: profile.owner) }
 
     init(clip: Clip, prefs: Preferences, profile: Profile) {
@@ -81,23 +88,28 @@ import Foundation
         stall = started
         let session = generation
         let yt = service
+        diagnostics.record(.request, signedIn: profile.owner != "guest", position: resume)
+        lastTransportState = nil
         prepare = Task { [weak self] in
             guard let self else { return }
             do {
                 let media = try await yt.player(clip.id)
                 try Task.checkCancellation()
+                diagnostics.record(.response)
                 movie = media
                 description = media.details.str("shortDescription")
-                chapters = Self.parseChapters(description, duration: Double(media.details.str("lengthSeconds")) ?? 0)
+                updateChapters()
                 qualities = media.heights
                 audio = Array(Set(media.tracks.map(\.language))).sorted()
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
                 loadCaptions()
                 let url: URL
                 if let direct = media.direct {
+                    diagnostics.record(.direct)
                     url = direct
                 } else {
-                    let server = try media.stream(height: preferences.quality, audio: selectedAudio)
+                    diagnostics.record(.sabr)
+                    let server = try media.stream(height: preferences.quality, audio: selectedAudio, diagnostics: diagnostics)
                     stream = server
                     url = try await server.start()
                 }
@@ -120,6 +132,13 @@ import Foundation
         }
     }
 
+    private func updateChapters() {
+        guard let movie else { return }
+        let length = Double(movie.details.str("lengthSeconds")) ?? 0
+        let valid = structuredChapters.filter { length <= 0 || $0.time < length }
+        chapters = valid.isEmpty ? Self.parseChapters(description, duration: length) : valid
+    }
+
     func loadRelated() {
         recommendations?.cancel()
         loadingRelated = true
@@ -128,9 +147,13 @@ import Foundation
         let yt = service
         recommendations = Task { [weak self, clip] in
             do {
-                let result = try await yt.related(clip.id)
+                let result = try await yt.watchNext(clip.id)
                 guard let self, !Task.isCancelled, generation == session else { return }
-                related = result
+                related = result.related
+                if !result.chapters.isEmpty {
+                    structuredChapters = result.chapters
+                    updateChapters()
+                }
                 loadingRelated = false
             } catch {
                 guard let self, !Task.isCancelled, generation == session else { return }
@@ -146,6 +169,7 @@ import Foundation
         if preferences.quality > 0 {
             item.preferredMaximumResolution = CGSize(width: preferences.quality * 16 / 9, height: preferences.quality)
         }
+        diagnostics.record(.attached)
         av.replaceCurrentItem(with: item)
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
@@ -168,7 +192,9 @@ import Foundation
     private func tick() async {
         guard let item = av.currentItem, error == nil else { return }
         if item.status == .failed {
-            failure(item.error ?? StreamFault.missing)
+            let fault = await stream?.store.deliveryFailure(at: position)
+            guard !Task.isCancelled, av.currentItem === item else { return }
+            failure(fault ?? item.error ?? StreamFault.missing)
             return
         }
         // AVPlayer may expose the destination clock before it has decoded a frame.
@@ -178,7 +204,7 @@ import Foundation
         if length.isFinite, length > 0, duration != length { duration = length }
         if initialSeek && item.status == .readyToPlay {
             initialSeek = false
-            seek(startPosition)
+            seek(startPosition, restoring: true)
             if intended { resume() }
             return
         }
@@ -191,21 +217,32 @@ import Foundation
             let end = ranges.first { $0.start.seconds <= time + 0.2 && $0.end.seconds >= time }?.end.seconds ?? time
             buffered = max(0, end - time)
         }
-        playing = av.timeControlStatus == .playing
+        let state = av.timeControlStatus
+        if state != lastTransportState {
+            let stage: PlaybackDiagnostics.Stage = state == .playing ? .playing : (intended ? .waiting : .paused)
+            diagnostics.record(stage, position: time, buffered: buffered)
+            lastTransportState = state
+        }
+        playing = state == .playing
         loading = !firstFrame || (intended && av.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         progress =
             movie?.live == true || buffered <= 0
             ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
         if !intended || playing { stall = Date() }
         if intended, !playing, buffered < 0.15, -stall.timeIntervalSinceNow > 2,
-            let stream, await stream.store.deliveryDenied, !Task.isCancelled,
+            let stream, let fault = await stream.store.deliveryFailure(at: position), !Task.isCancelled,
             av.currentItem === item, !committingSeek, intended, av.timeControlStatus != .playing {
-            failure(StreamFault.refused)
+            diagnostics.record(.stall, position: position, buffered: buffered, error: fault)
+            failure(fault)
             return
         }
         guard !Task.isCancelled, !committingSeek, av.currentItem === item else { return }
         if intended, -stall.timeIntervalSinceNow > 18 {
-            failure(URLError(.timedOut))
+            let fault = await stream?.store.deliveryFailure(at: position)
+            guard !Task.isCancelled, av.currentItem === item, intended, !committingSeek,
+                  av.timeControlStatus != .playing, -stall.timeIntervalSinceNow > 18 else { return }
+            diagnostics.record(.stall, position: position, buffered: buffered, error: fault)
+            failure(fault ?? URLError(.timedOut))
             return
         }
         if firstFrame { onProgress?() }
@@ -221,20 +258,26 @@ import Foundation
 
     private func failure(_ cause: Error) {
         cancelChapter()
-        if retries < 1, cause is URLError || (cause as? StreamFault) == .expired {
+        if let resume = PlaybackRecovery.resume(for: cause, attempted: retries, position: position,
+                                                start: startPosition, initial: initialSeek) {
+            diagnostics.record(.retry, position: resume, buffered: buffered, error: cause)
             retries += 1
-            start(at: max(position, startPosition))
+            start(at: resume)
             return
         }
+        diagnostics.record(.failure, position: position, buffered: buffered, error: cause)
         av.pause()
         ticker?.cancel()
         playing = false
         loading = false
         stream?.stop()
         stream = nil
-        error =
-            cause is VerbaError || cause is StreamFault || cause is HTTPFailure
-            ? cause.localizedDescription : "播放中断，请检查网络后重试。"
+        if let http = cause as? HTTPFailure, [401, 403].contains(http.status) {
+            error = "当前媒体请求未获授权（HTTP \(http.status)）。"
+        } else {
+            error = cause is VerbaError || cause is StreamFault || cause is HTTPFailure
+                ? cause.localizedDescription : "播放中断，请检查网络后重试。"
+        }
         captionClock?.leave()
         subtitleTask?.cancel()
     }
@@ -285,11 +328,21 @@ import Foundation
             resume()
         }
     }
-    func skip(_ delta: Double) { seek(position + delta) }
-    func seek(_ seconds: Double) {
+    func skip(_ delta: Double) { seek(navigation.moving(by: delta, at: position)) }
+    func seek(_ seconds: Double, restoring: Bool = false) {
         guard seconds.isFinite else { return }
         cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        diagnostics.record(.seek, position: target, buffered: buffered)
+        // A scrub outside the local HLS buffer must not destroy a working item
+        // or publish a new bookmark before the destination is actually readable.
+        if !restoring, stream != nil, target < duration, let item = av.currentItem,
+           item.status == .readyToPlay, !item.loadedTimeRanges.contains(where: {
+               $0.timeRangeValue.containsTime(CMTime(seconds: target, preferredTimescale: 600))
+           }) {
+            preflight(target, kind: .manual)
+            return
+        }
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
         position = target
         stall = Date()
@@ -305,17 +358,22 @@ import Foundation
     }
 
     func seekChapter(_ chapter: Chapter) {
+        preflight(chapter.time, kind: .chapter)
+    }
+
+    private func preflight(_ seconds: Double, kind: ChapterNavigation.Kind) {
         guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !official else {
             show("视频尚未就绪")
             return
         }
         cancelChapter()
-        guard let request = navigation.begin(chapter.time, from: position, duration: duration) else {
-            show("章节时间超出视频长度")
+        guard let request = navigation.begin(seconds, from: position, duration: duration, kind: kind) else {
+            show("目标时间超出视频长度")
             return
         }
         let target = CMTime(seconds: request.target, preferredTimescale: 600)
         let store = stream?.store
+        diagnostics.record(.preflight, position: request.target, buffered: buffered)
         chapterTask = Task { [weak self] in
             do {
                 // Preserve the original item, captions and history while loading both tracks.
@@ -327,12 +385,18 @@ import Foundation
                 guard let self, !Task.isCancelled, av.currentItem === item,
                       navigation.finish(request) else { return }
                 chapterTask = nil
-                show((error as? StreamFault) == .refused
-                     ? "YouTube 未提供这一章的音视频，已保留原进度"
-                     : "这一章暂时无法加载，已保留原进度")
+                diagnostics.record(.seekRestored, position: position, buffered: buffered, error: error)
+                if kind == .manual {
+                    show("该位置暂时无法播放，已保留原进度")
+                } else {
+                    show((error as? StreamFault) == .refused
+                         ? "YouTube 未提供这一章的音视频，已保留原进度"
+                         : "这一章暂时无法加载，已保留原进度")
+                }
                 return
             }
             guard let self, navigation.pending == request, av.currentItem === item else { return }
+            diagnostics.record(.preflightReady, position: request.target, buffered: buffered)
             committingSeek = true
             let previous = av.currentTime()
             let ok = await av.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -340,13 +404,15 @@ import Foundation
             let actual = av.currentTime().seconds
             if ok, actual.isFinite, abs(actual - request.target) < 1 {
                 position = actual
+                diagnostics.record(.seekApplied, position: actual)
                 skipEnd = nil
                 renderCaptions()
             } else {
                 let restore = previous.isNumeric ? previous : CMTime(seconds: request.origin, preferredTimescale: 600)
                 _ = await av.seek(to: restore, toleranceBefore: .zero, toleranceAfter: .zero)
                 guard !Task.isCancelled, navigation.pending == request, av.currentItem === item else { return }
-                show("章节定位未完成")
+                diagnostics.record(.seekRestored, position: request.origin)
+                show(kind == .chapter ? "章节定位未完成" : "未能定位到该位置")
             }
             guard navigation.finish(request) else { return }
             stall = Date()
@@ -443,6 +509,7 @@ import Foundation
         movie = nil
     }
     func stop() {
+        diagnostics.record(.stopped, position: position, buffered: buffered)
         disconnect()
         onProgress = nil
         onEnd = nil
