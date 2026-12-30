@@ -33,6 +33,13 @@ public final class StatsDataSource implements DataSource {
   private final DataSource dataSource;
 
   private long bytesRead;
+  private long openedMs;
+  private long firstByteMs = -1;
+
+  /** Time from open to first nonempty read on the latest attempt or -1 if none. */
+  public long firstByteMs() {
+    return firstByteMs;
+  }
   private Uri lastOpenedUri;
   private Map<String, List<String>> lastResponseHeaders;
 
@@ -77,6 +84,8 @@ public final class StatsDataSource implements DataSource {
 
   @Override
   public long open(DataSpec dataSpec) throws IOException {
+    firstByteMs = -1;
+    openedMs = android.os.SystemClock.elapsedRealtime();
     // Reassign defaults in case dataSource.open throws an exception.
     lastOpenedUri = dataSpec.uri;
     lastResponseHeaders = Collections.emptyMap();
@@ -90,6 +99,9 @@ public final class StatsDataSource implements DataSource {
   public int read(byte[] buffer, int offset, int readLength) throws IOException {
     int bytesRead = dataSource.read(buffer, offset, readLength);
     if (bytesRead != C.RESULT_END_OF_INPUT) {
+      if (firstByteMs < 0 && bytesRead > 0) {
+        firstByteMs = android.os.SystemClock.elapsedRealtime() - openedMs;
+      }
       this.bytesRead += bytesRead;
     }
     return bytesRead;

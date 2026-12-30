@@ -1,6 +1,6 @@
 # Verba TV
 
-面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.6**。
+面向 Android TV 和 NVIDIA SHIELD 的 YouTube 客户端，基于 SmartTube 33.07 开发。当前版本为 **0.3.7-pre.1**。
 
 Apple TV、iPhone 和 iPad 移植正在验证中。详见 [Apple 安装、功能对照与已知限制](apple/README.md)。Android 与两个 Apple 平台各自独立构建和发版。
 

@@ -55,6 +55,12 @@ import com.google.android.exoplayer2.util.Util;
   private int relativeFirstIndex;
   private int readPosition;
 
+  private final ContiguousQueue contiguous = new ContiguousQueue();
+
+  synchronized long contiguousUnreadUs() {
+    return contiguous.endUs(timesUs, relativeFirstIndex, absoluteFirstIndex, readPosition, length);
+  }
+
   private long largestDiscardedTimestampUs;
   private long largestQueuedTimestampUs;
   private boolean isLastSampleQueued;
@@ -87,6 +93,7 @@ import com.google.android.exoplayer2.util.Util;
    *     must be called after the reset before any more samples can be queued.
    */
   public void reset(boolean resetUpstreamFormat) {
+    contiguous.reset();
     length = 0;
     absoluteFirstIndex = 0;
     relativeFirstIndex = 0;
@@ -116,6 +123,7 @@ import com.google.android.exoplayer2.util.Util;
    *     if the queue is now empty.
    */
   public long discardUpstreamSamples(int discardFromIndex) {
+    contiguous.reset();
     int discardCount = getWriteIndex() - discardFromIndex;
     Assertions.checkArgument(0 <= discardCount && discardCount <= (length - readPosition));
     length -= discardCount;

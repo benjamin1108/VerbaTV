@@ -205,7 +205,10 @@ final class SabrMediaPeriod
 
     @Override
     public long getNextLoadPositionUs() {
-        return compositeSequenceableLoader.getNextLoadPositionUs();
+        // The loader orders concurrent requests by their planned ends. An in-flight request
+        // does not count towards the VOD load control's high water mark.
+        return manifest.isLive() ? compositeSequenceableLoader.getNextLoadPositionUs()
+                : ChunkSampleStream.vodLoadPositionUs(sampleStreams);
     }
 
     @Override

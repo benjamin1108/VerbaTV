@@ -96,6 +96,12 @@ public interface LoadControl {
    */
   boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed);
 
+  /** Also supplies total queued time, which may include samples after a gap. */
+  default boolean shouldContinueLoading(
+      long bufferedDurationUs, float playbackSpeed, long queuedDurationUs) {
+    return shouldContinueLoading(bufferedDurationUs, playbackSpeed);
+  }
+
   /**
    * Called repeatedly by the player when it's loading the source, has yet to start playback, and
    * has the minimum amount of data necessary for playback to be started. The value returned

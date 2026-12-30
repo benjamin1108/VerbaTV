@@ -25,6 +25,11 @@ import java.util.List;
  */
 public interface ChunkSource {
 
+  /** True when a media request's guessed end cannot establish that samples arrived. */
+  default boolean estimatesMediaEnd() {
+    return false;
+  }
+
   /**
    * Adjusts a seek position given the specified {@link SeekParameters}. Chunk boundaries are used
    * as sync points.

@@ -5,7 +5,14 @@ import android.os.SystemClock;
 import androidx.annotation.VisibleForTesting;
 
 import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.LoadControl;
+import com.google.android.exoplayer2.Timeline;
+import com.google.android.exoplayer2.VodRefill;
+import com.google.android.exoplayer2.analytics.AnalyticsListener;
+import com.google.android.exoplayer2.source.MediaSourceEventListener.LoadEventInfo;
+import com.google.android.exoplayer2.source.MediaSourceEventListener.MediaLoadData;
+import java.io.IOException;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.Renderer;
 import com.google.android.exoplayer2.source.TrackGroupArray;
@@ -18,7 +25,7 @@ import com.google.android.exoplayer2.util.Util;
  * be prepared always loads till its tracks are selected (see #shouldContinueLoading). And it loads while a renderer starves with the
  * loading held (see #isStarvedLoad).
  */
-final class TimedLoadControl implements LoadControl, Player.EventListener {
+final class TimedLoadControl implements LoadControl, Player.EventListener, AnalyticsListener {
     /**
      * While a renderer starves with the loading held, the most that's loaded past what was buffered when the hold was first let
      * through (see #isStarvedLoad): two video segments, or one of the audio's. A SABR answer with no media is asked again by the first
@@ -27,6 +34,49 @@ final class TimedLoadControl implements LoadControl, Player.EventListener {
     @VisibleForTesting
     static final long STARVED_LOAD_US = 10_000_000;
     private final LoadControl mLoadControl;
+    private volatile boolean mOnDemand;
+    private final VodRefill mRefill = new VodRefill();
+    private long mResetMs;
+
+    private void resetRefill() {
+        mResetMs = SystemClock.elapsedRealtime();
+        mRefill.reset();
+    }
+
+    @Override
+    public void onSeekStarted(EventTime eventTime) {
+        resetRefill();
+    }
+
+    private boolean currentMedia(LoadEventInfo info, MediaLoadData data) {
+        return mOnDemand && info.elapsedRealtimeMs - info.loadDurationMs >= mResetMs
+                && data.dataType == C.DATA_TYPE_MEDIA
+                && (data.trackType == C.TRACK_TYPE_AUDIO || data.trackType == C.TRACK_TYPE_VIDEO);
+    }
+
+    @Override
+    public void onLoadCompleted(EventTime time, LoadEventInfo info, MediaLoadData data) {
+        if (!currentMedia(info, data)) return;
+        Runtime runtime = Runtime.getRuntime();
+        long heapRoom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory());
+        long reserve = Math.max(16L * 1024 * 1024, runtime.maxMemory() / 8);
+        int bitrate = data.trackFormat != null ? data.trackFormat.bitrate : -1;
+        mRefill.sample(data.trackType == C.TRACK_TYPE_AUDIO, info.loadDurationMs, info.bytesLoaded,
+                bitrate, Math.max(0, heapRoom - reserve));
+    }
+
+    @Override
+    public void onLoadError(EventTime time, LoadEventInfo info, MediaLoadData data,
+                            IOException error, boolean wasCanceled) {
+        if (currentMedia(info, data)) mRefill.error();
+    }
+
+    @Override
+    public void onTimelineChanged(Timeline timeline, Object manifest, int reason) {
+        if (reason != Player.TIMELINE_CHANGE_REASON_DYNAMIC) resetRefill();
+        Timeline.Window window = timeline.getWindowCount() == 1 ? timeline.getWindow(0, new Timeline.Window()) : null;
+        mOnDemand = window != null && !window.isDynamic && window.durationUs > 0;
+    }
     /**
      * A hold isn't let through with this much in the buffer or more: the heap's share (see ExoPlayerInitializer#applyByteLimit)
      */
@@ -117,7 +167,15 @@ final class TimedLoadControl implements LoadControl, Player.EventListener {
 
     @Override
     public boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed) {
-        boolean isLoading = mLoadControl.shouldContinueLoading(bufferedDurationUs, playbackSpeed);
+        return shouldContinueLoading(bufferedDurationUs, playbackSpeed, bufferedDurationUs);
+    }
+
+    @Override
+    public boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed, long queuedDurationUs) {
+        boolean isLoading = mLoadControl instanceof DefaultLoadControl
+                ? ((DefaultLoadControl) mLoadControl).shouldContinueLoading(bufferedDurationUs, playbackSpeed,
+                        queuedDurationUs, mOnDemand ? mRefill.plan() : null)
+                : mLoadControl.shouldContinueLoading(bufferedDurationUs, playbackSpeed);
 
         // Asked before the tracks are selected, the source still preparing: DefaultLoadControl's byte target is 0 till they are (see
         // DefaultLoadControl#reset), reached at 0 bytes, and the high buffers put the bytes before the time (see
@@ -131,7 +189,8 @@ final class TimedLoadControl implements LoadControl, Player.EventListener {
         // The control's own decision: a hold let through below is a hold still, its buffer is as full as its limits allow (see
         // ErrorFixerController#checkHeldLoad)
 
-        if (!isLoading && isStarvedLoad(bufferedDurationUs, allocatedBytes)) {
+        long retainedUs = mOnDemand ? Math.max(bufferedDurationUs, queuedDurationUs) : bufferedDurationUs;
+        if (!isLoading && isStarvedLoad(retainedUs, allocatedBytes)) {
             return true;
         }
 

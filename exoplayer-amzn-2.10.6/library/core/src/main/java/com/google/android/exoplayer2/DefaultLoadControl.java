@@ -247,6 +247,7 @@ public class DefaultLoadControl implements LoadControl {
   private final boolean retainBackBufferFromKeyframe;
 
   private int targetBufferSize;
+  private final PlaybackTrace trace = new PlaybackTrace();
   private boolean isBuffering;
   private boolean hasVideo;
 
@@ -382,8 +383,18 @@ public class DefaultLoadControl implements LoadControl {
 
   @Override
   public boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed) {
-    boolean targetBufferSizeReached = allocator.getTotalBytesAllocated() >= targetBufferSize;
+    return shouldContinueLoading(bufferedDurationUs, playbackSpeed, bufferedDurationUs, null);
+  }
+
+  /** Lets a player opt into earlier refill for finite on-demand timelines only. */
+  public boolean shouldContinueLoading(
+      long bufferedDurationUs, float playbackSpeed, long queuedDurationUs, VodRefill.Plan plan) {
+    int allocated = allocator.getTotalBytesAllocated();
+    boolean targetBufferSizeReached = allocated >= targetBufferSize;
     long minBufferUs = hasVideo ? minBufferVideoUs : minBufferAudioUs;
+    if (plan != null) {
+      minBufferUs = plan.triggerUs(minBufferUs, maxBufferUs, playbackSpeed, targetBufferSize, allocated);
+    }
     if (playbackSpeed > 1) {
       // The playback speed is faster than real time, so scale up the minimum required media
       // duration to keep enough media buffered for a playout duration of minBufferUs.
@@ -391,11 +402,21 @@ public class DefaultLoadControl implements LoadControl {
           Util.getMediaDurationForPlayoutDuration(minBufferUs, playbackSpeed);
       minBufferUs = Math.min(mediaDurationMinBufferUs, maxBufferUs);
     }
-    if (bufferedDurationUs < minBufferUs) {
+    if (plan != null && plan.full(queuedDurationUs, maxBufferUs)) {
+      isBuffering = false;
+    } else if (bufferedDurationUs < minBufferUs) {
       isBuffering = prioritizeTimeOverSizeThresholds || !targetBufferSizeReached;
     } else if (bufferedDurationUs >= maxBufferUs || targetBufferSizeReached) {
       isBuffering = false;
     } // Else don't change the buffering state
+    if (trace.due((isBuffering ? 1 : 0) + (targetBufferSizeReached ? 2 : 0))) {
+      PlaybackTrace.event("refill=" + isBuffering + " cursor=" + bufferedDurationUs / 1000
+          + " queued=" + queuedDurationUs / 1000 + " low=" + minBufferUs / 1000 + " high=" + maxBufferUs / 1000
+          + " bytes=" + allocator.getTotalBytesAllocated() + " limit=" + targetBufferSize
+          + " byteLimit=" + targetBufferSizeReached + " timeFirst=" + prioritizeTimeOverSizeThresholds
+          + (plan == null ? "" : " tailMs=" + plan.tailMs + " capacityPct=" + (int) (plan.capacity * 100)
+              + " burst=" + plan.batchBytes + " heapRoom=" + plan.heapRoom + " recovery=" + plan.recovering));
+    }
     return isBuffering;
   }
 

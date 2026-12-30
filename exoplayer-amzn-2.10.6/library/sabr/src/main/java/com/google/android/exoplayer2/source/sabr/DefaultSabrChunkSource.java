@@ -629,6 +629,11 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     }
 
     @Override
+    public boolean estimatesMediaEnd() {
+        return !manifest.isLive() && (trackType == C.TRACK_TYPE_AUDIO || trackType == C.TRACK_TYPE_VIDEO);
+    }
+
+    @Override
     public void onChunkLoadCompleted(Chunk chunk) {
         if (chunk instanceof SessionWaitChunk) {
             return; // it made no request

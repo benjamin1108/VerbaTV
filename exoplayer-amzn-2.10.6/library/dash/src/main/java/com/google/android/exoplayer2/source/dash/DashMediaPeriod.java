@@ -290,7 +290,8 @@ import java.util.regex.Pattern;
 
   @Override
   public long getNextLoadPositionUs() {
-    return compositeSequenceableLoader.getNextLoadPositionUs();
+    return manifest.dynamic ? compositeSequenceableLoader.getNextLoadPositionUs()
+        : ChunkSampleStream.vodLoadPositionUs(sampleStreams);
   }
 
   @Override

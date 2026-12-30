@@ -224,6 +224,11 @@ public class SampleQueue implements TrackOutput {
     return metadataQueue.getLargestQueuedTimestampUs();
   }
 
+  /** Last contiguous unread timestamp, or Long.MIN_VALUE if all samples reached the renderer. */
+  public long contiguousUnreadUs() {
+    return metadataQueue.contiguousUnreadUs();
+  }
+
   /**
    * Returns whether the last sample of the stream has knowingly been queued. A return value of
    * {@code false} means that the last sample had not been queued or that it's unknown whether the

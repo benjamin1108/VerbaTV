@@ -407,8 +407,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
   // Private methods.
 
+  private final PlaybackTrace playbackTrace = new PlaybackTrace();
+
   private void setState(int state) {
     if (playbackInfo.playbackState != state) {
+      if (PlaybackTrace.ENABLED) PlaybackTrace.event("state=" + state
+          + " pos=" + playbackInfo.positionUs / 1000 + " play=" + playWhenReady);
       playbackInfo = playbackInfo.copyWithPlaybackState(state);
     }
   }
@@ -545,6 +549,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
     MediaPeriodHolder loadingPeriod = queue.getLoadingPeriod();
     playbackInfo.bufferedPositionUs = loadingPeriod.getBufferedPositionUs();
     playbackInfo.totalBufferedDurationUs = getTotalBufferedDurationUs();
+    if (playbackTrace.due(playbackInfo.playbackState)) {
+      PlaybackTrace.event("clock=" + playbackInfo.playbackState + " pos=" + playbackInfo.positionUs / 1000
+          + " buf=" + playbackInfo.totalBufferedDurationUs / 1000 + " load=" + playbackInfo.isLoading
+          + " play=" + playWhenReady + " speed=" + mediaClock.getPlaybackParameters().speed);
+    }
   }
 
   private void doSomeWork() throws ExoPlaybackException, IOException {
@@ -633,6 +642,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
   }
 
   private void seekToInternal(SeekPosition seekPosition) throws ExoPlaybackException {
+    if (PlaybackTrace.ENABLED) PlaybackTrace.event("seek=" + seekPosition.windowPositionUs / 1000
+        + " pos=" + playbackInfo.positionUs / 1000 + " buf=" + playbackInfo.totalBufferedDurationUs / 1000);
     playbackInfoUpdate.incrementPendingOperationAcks(/* operationAcks= */ 1);
 
     MediaPeriodId periodId;
@@ -1693,7 +1704,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
         getTotalBufferedDurationUs(/* bufferedPositionInLoadingPeriodUs= */ nextLoadPositionUs);
     boolean continueLoading =
         loadControl.shouldContinueLoading(
-            bufferedDurationUs, mediaClock.getPlaybackParameters().speed);
+            bufferedDurationUs, mediaClock.getPlaybackParameters().speed,
+            getTotalBufferedDurationUs(loadingPeriodHolder.getBufferedPositionUs()));
     setIsLoading(continueLoading);
     if (continueLoading) {
       loadingPeriodHolder.continueLoading(rendererPositionUs);
@@ -1800,6 +1812,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
             ? playbackInfo.positionUs
             : loadingMediaPeriodHolder.getBufferedPositionUs();
     playbackInfo.totalBufferedDurationUs = getTotalBufferedDurationUs();
+    if (playbackTrace.due(playbackInfo.playbackState)) {
+      PlaybackTrace.event("clock=" + playbackInfo.playbackState + " pos=" + playbackInfo.positionUs / 1000
+          + " buf=" + playbackInfo.totalBufferedDurationUs / 1000 + " load=" + playbackInfo.isLoading
+          + " play=" + playWhenReady + " speed=" + mediaClock.getPlaybackParameters().speed);
+    }
     if ((loadingMediaPeriodChanged || loadingTrackSelectionChanged)
         && loadingMediaPeriodHolder != null
         && loadingMediaPeriodHolder.prepared) {

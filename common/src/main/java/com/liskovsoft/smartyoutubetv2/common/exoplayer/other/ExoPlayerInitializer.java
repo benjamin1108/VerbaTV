@@ -63,6 +63,7 @@ public class ExoPlayerInitializer {
         SimpleExoPlayer player = ExoPlayerFactory.newSimpleInstance(context, renderersFactory, trackSelector, timedLoadControl);
         // Told when the player buffers with play asked: a hold is let through then (see TimedLoadControl#isStarvedLoad)
         player.addListener(timedLoadControl);
+        player.addAnalyticsListener(timedLoadControl);
 
         // New initializer
         //SimpleExoPlayer player = ExoPlayerFactory.newSimpleInstance(

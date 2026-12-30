@@ -17,6 +17,9 @@ package com.google.android.exoplayer2.source.chunk;
 
 import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.PlaybackTrace;
+import com.google.android.exoplayer2.PlayableBuffer;
+import com.google.android.exoplayer2.upstream.HttpDataSource;
 import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.FormatHolder;
 import com.google.android.exoplayer2.SeekParameters;
@@ -59,6 +62,20 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
   private static final String TAG = "ChunkSampleStream";
 
   public final int primaryTrackType;
+  private final PlaybackTrace trace = new PlaybackTrace();
+
+  private void traceChunk(String phase, Chunk chunk, long durationMs) {
+    if (!PlaybackTrace.ENABLED) return;
+    Format format = chunk.trackFormat;
+    long tail = primarySampleQueue.getLargestQueuedTimestampUs();
+    PlaybackTrace.event(phase + "=" + primaryTrackType + " req=" + System.identityHashCode(chunk)
+        + " src=" + chunkSource.getClass().getSimpleName() + " start=" + chunk.startTimeUs / 1000
+        + " end=" + chunk.endTimeUs / 1000 + " tail=" + tail / 1000
+        + " elapsed=" + durationMs + " ttfb=" + chunk.dataSource.firstByteMs()
+        + " bytes=" + chunk.bytesLoaded() + " reason=" + chunk.trackSelectionReason
+        + (format == null ? "" : " codec=" + format.codecs + " rate=" + format.bitrate
+        + " height=" + format.height));
+  }
 
   private final int[] embeddedTrackTypes;
   private final Format[] embeddedTrackFormats;
@@ -244,20 +261,45 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
    */
   @Override
   public long getBufferedPositionUs() {
+    if (trace.due(loadingFinished ? 1 : 0)) {
+      PlaybackTrace.event("queue=" + primaryTrackType + " pts=" + primarySampleQueue.contiguousUnreadUs() / 1000
+          + " tail=" + primarySampleQueue.getLargestQueuedTimestampUs() / 1000
+          + " busy=" + loader.isLoading() + " next=" + getNextLoadPositionUs() / 1000);
+    }
     if (loadingFinished) {
       return C.TIME_END_OF_SOURCE;
     } else if (isPendingReset()) {
       return pendingResetPositionUs;
     } else {
-      long bufferedPositionUs = lastSeekPositionUs;
       BaseMediaChunk lastMediaChunk = getLastMediaChunk();
       BaseMediaChunk lastCompletedMediaChunk = lastMediaChunk.isLoadCompleted() ? lastMediaChunk
           : mediaChunks.size() > 1 ? mediaChunks.get(mediaChunks.size() - 2) : null;
-      if (lastCompletedMediaChunk != null) {
-        bufferedPositionUs = Math.max(bufferedPositionUs, lastCompletedMediaChunk.endTimeUs);
-      }
-      return Math.max(bufferedPositionUs, primarySampleQueue.getLargestQueuedTimestampUs());
+      return PlayableBuffer.positionUs(chunkSource.estimatesMediaEnd(), lastSeekPositionUs,
+          lastCompletedMediaChunk != null ? lastCompletedMediaChunk.endTimeUs : lastSeekPositionUs,
+          primarySampleQueue.getLargestQueuedTimestampUs());
     }
+  }
+
+  /** Finite A/V refill uses the shorter sampled track, excluding in-flight estimates. */
+  public static long vodLoadPositionUs(ChunkSampleStream<?>[] streams) {
+    long shortest = Long.MAX_VALUE;
+    for (ChunkSampleStream<?> stream : streams) {
+      if (stream.loadingFinished) continue;
+      long positionUs;
+      if (stream.isPendingReset()) {
+        positionUs = stream.pendingResetPositionUs;
+      } else if (stream.primaryTrackType == C.TRACK_TYPE_AUDIO
+          || stream.primaryTrackType == C.TRACK_TYPE_VIDEO) {
+        long end = stream.primarySampleQueue.contiguousUnreadUs();
+        // With all samples in the renderer the last emitted timestamp still counts.
+        if (end == Long.MIN_VALUE) end = stream.primarySampleQueue.getLargestQueuedTimestampUs();
+        positionUs = Math.max(stream.lastSeekPositionUs, end);
+      } else {
+        positionUs = stream.getNextLoadPositionUs();
+      }
+      shortest = Math.min(shortest, positionUs);
+    }
+    return shortest == Long.MAX_VALUE ? C.TIME_END_OF_SOURCE : shortest;
   }
 
   /**
@@ -435,6 +477,7 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
 
   @Override
   public void onLoadCompleted(Chunk loadable, long elapsedRealtimeMs, long loadDurationMs) {
+    traceChunk("done", loadable, loadDurationMs);
     chunkSource.onChunkLoadCompleted(loadable);
     eventDispatcher.loadCompleted(
         loadable.dataSpec,
@@ -524,6 +567,16 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
     }
 
     boolean canceled = !loadErrorAction.isRetry();
+    if (PlaybackTrace.ENABLED) {
+      Throwable cause = error;
+      for (int i = 0; i < 8 && cause.getCause() != null
+          && !(cause instanceof HttpDataSource.InvalidResponseCodeException); i++) cause = cause.getCause();
+      PlaybackTrace.event("error=" + primaryTrackType + " req=" + System.identityHashCode(loadable)
+          + " kind=" + cause.getClass().getSimpleName() + " count=" + errorCount
+          + " retry=" + !canceled + " elapsed=" + loadDurationMs + " bytes=" + bytesLoaded
+          + " http=" + (cause instanceof HttpDataSource.InvalidResponseCodeException
+              ? ((HttpDataSource.InvalidResponseCodeException) cause).responseCode : -1));
+    }
     eventDispatcher.loadError(
         loadable.dataSpec,
         loadable.getUri(),
@@ -590,6 +643,7 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
       mediaChunk.init(mediaChunkOutput);
       mediaChunks.add(mediaChunk);
     }
+    traceChunk("begin", loadable, 0);
     long elapsedRealtimeMs =
         loader.startLoading(
             loadable, this, loadErrorHandlingPolicy.getMinimumLoadableRetryCount(loadable.type));
@@ -611,7 +665,15 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
     if (isPendingReset()) {
       return pendingResetPositionUs;
     } else {
-      return loadingFinished ? C.TIME_END_OF_SOURCE : getLastMediaChunk().endTimeUs;
+      if (loadingFinished) return C.TIME_END_OF_SOURCE;
+      BaseMediaChunk last = getLastMediaChunk();
+      // While busy, reserve the request's end for dispatch so the other track can load in
+      // parallel. Once complete, order tracks by what arrived. Keep the source cursor used
+      // by getNextChunk intact for indexing, seek retries and period-end detection.
+      if (chunkSource.estimatesMediaEnd() && last.isLoadCompleted()) {
+        return Math.max(lastSeekPositionUs, primarySampleQueue.getLargestQueuedTimestampUs());
+      }
+      return last.endTimeUs;
     }
   }
 
