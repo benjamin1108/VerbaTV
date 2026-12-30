@@ -179,7 +179,8 @@ struct MobilePlayer: View {
                     RoundAction("speaker.slash", "静音", highlighted: playback.av.isMuted) { playback.av.isMuted.toggle(); resetClock() }
                     if picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
                     if !playback.chapters.isEmpty {
-                        MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
+                        MobileChapterMenu(player: playback, chapters: playback.chapters,
+                                          declined: playback.declinedChapter, interaction: $lastInteraction)
                             .equatable()
                     }
                     RoundAction("text.badge.plus", "播放队列") { panel = .queue }
@@ -233,6 +234,15 @@ struct MobilePlayer: View {
                 recommendations
                 RoundAction("text.badge.plus", "播放队列") { panel = .queue }
                 Menu {
+                    if !playback.chapters.isEmpty {
+                        Menu("章节", systemImage: "list.number") {
+                            ForEach(playback.chapters) { chapter in
+                                Button(chapter.time.mediaTime + "    " + chapter.title) {
+                                    playback.officialSeek(chapter)
+                                }
+                            }
+                        }.disabled(!playback.firstFrame)
+                    }
                     Button("AI 双语字幕", systemImage: "sparkles") { panel = .studio }
                     Button { playback.selectTrack(nil) } label: {
                         trackLabel(model.profile.configured ? "恢复 AI 双语字幕" : "关闭原生字幕",
@@ -288,14 +298,22 @@ struct MobilePlayer: View {
 private struct MobileChapterMenu: View, Equatable {
     let player: Playback
     let chapters: [Chapter]
+    let declined: Double?
     @Binding var interaction: Date
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.player === rhs.player && lhs.chapters == rhs.chapters
+        lhs.player === rhs.player && lhs.chapters == rhs.chapters && lhs.declined == rhs.declined
     }
 
     var body: some View {
         Menu {
+            if let declined {
+                Button("使用 YouTube 播放器观看 " + declined.mediaTime) {
+                    player.openDeclinedChapter(declined)
+                    interaction = Date()
+                }
+                Divider()
+            }
             ForEach(chapters) { chapter in
                 Button(chapter.time.mediaTime + "    " + chapter.title) {
                     player.seekChapter(chapter)

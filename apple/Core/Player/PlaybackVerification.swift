@@ -11,6 +11,7 @@ struct PlaybackVerification {
         case stop
     }
 
+    private(set) var confirmed = false
     private(set) var pending = false
     private(set) var consecutiveEmpty = 0
     private(set) var renewed = false
@@ -18,6 +19,16 @@ struct PlaybackVerification {
     private var serviceBudget: Int?
 
     mutating func blockRenewal() { blocked = true }
+
+    var mayRequestMedia: Bool { !blocked && !renewed && serviceBudget != 0 }
+
+    /// Promote a speculative PENDING miss to a single on-screen request.
+    /// Its service allowance is shared with the normal pending response path.
+    mutating func admitDemand() -> Bool {
+        guard mayRequestMedia else { return false }
+        if let budget = serviceBudget { serviceBudget = budget - 1 }
+        return true
+    }
 
     /// One response can deliver both selected tracks. A concurrent reader must
     /// never count the same network result a second time or renew independently.
@@ -27,7 +38,10 @@ struct PlaybackVerification {
             blocked = true
             return .stop
         }
-        if let status { pending = status == 2 }
+        if let status {
+            pending = status == 2
+            confirmed = status == 1
+        }
         if let maximumRetries, pending {
             serviceBudget = min(serviceBudget ?? Int.max, max(0, maximumRetries))
         }
@@ -36,9 +50,8 @@ struct PlaybackVerification {
             if !pending { serviceBudget = nil }
             return .accept
         }
-        guard !blocked, canRenew, !renewed, !backoff, serviceBudget != 0 else { return .stop }
+        guard canRenew, !backoff, admitDemand() else { return .stop }
         consecutiveEmpty += 1
-        if let budget = serviceBudget { serviceBudget = budget - 1 }
         if consecutiveEmpty < 3 { return .wait(milliseconds: 250 * consecutiveEmpty) }
         renewed = true
         consecutiveEmpty = 0

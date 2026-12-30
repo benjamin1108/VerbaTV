@@ -206,7 +206,7 @@ private struct MP4Index {
 
 /// Validate headers before admitting any body and cap the received bytes even for chunked responses.
 /// The serial delegate queue owns each transfer's mutable data. Only registration crosses queues.
-private final class RangeSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class RangeSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = RangeSession()
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral

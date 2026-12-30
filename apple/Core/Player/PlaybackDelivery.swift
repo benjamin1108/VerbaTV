@@ -4,9 +4,20 @@ import Foundation
 /// response, authorization notice, or seek cancellation isn't a speed sample.
 struct PlaybackDelivery {
     private(set) var bandwidth: Int?
+    private var latency = [Int]()
+    private var recent = [Int]()
+    // Isolate an outlier from the refill target. The wire estimate retains its smoothing.
+    var recentBandwidth: Int? { recent.isEmpty ? nil : recent.sorted()[recent.count / 2] }
+    var tail: Double { Double(latency.max() ?? 0) / 1000 }
+
     mutating func observe(bytes: Int, milliseconds: Int) {
-        guard (32_768...50_331_648).contains(bytes), milliseconds > 0 else { return }
+        guard (1...50_331_648).contains(bytes), milliseconds > 0 else { return }
+        latency.append(milliseconds)
+        if latency.count > 16 { latency.removeFirst() }
+        guard bytes >= 32_768 else { return }
         let sample = min(1_000_000_000, bytes * 8_000 / milliseconds)
+        recent.append(sample)
+        if recent.count > 3 { recent.removeFirst() }
         let old = bandwidth ?? sample
         bandwidth = sample < old ? (sample + old) / 2 : (sample + 3 * old) / 4
     }

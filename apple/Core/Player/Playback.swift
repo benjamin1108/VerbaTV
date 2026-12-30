@@ -7,6 +7,11 @@ import Foundation
     let clip: Clip
     @Published var official = false
     private var officialEnded = false
+    #if os(iOS)
+    @Published private(set) var declinedChapter: Double?
+    @Published private(set) var officialJump: ChapterNavigation.Request?
+    private(set) var officialStart: Double?
+    #endif
     @Published var playing = false
     @Published var loading = true
     @Published var firstFrame = false {
@@ -86,6 +91,11 @@ import Foundation
     func start(at resume: Double) {
         disconnect()
         official = false
+        #if os(iOS)
+        declinedChapter = nil
+        officialStart = nil
+        officialJump = nil
+        #endif
         startPosition = resume
         initialSeek = resume > 0
         loading = true
@@ -121,7 +131,7 @@ import Foundation
                     stream = server
                     await server.store.setPlaybackRate(preferences.speed)
                     try Task.checkCancellation()
-                    url = try await server.start()
+                    url = try await server.start(resume: resume)
                 }
                 try Task.checkCancellation()
                 guard session == generation else { return }
@@ -213,8 +223,25 @@ import Foundation
         let length = item.duration.seconds
         if length.isFinite, length > 0, duration != length { duration = length }
         if initialSeek && item.status == .readyToPlay {
+            let target = duration > 0 ? min(duration, startPosition) : startPosition
+            diagnostics.record(.seek, position: target)
+            committingSeek = true
+            let ok = await av.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                   toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, av.currentItem === item, initialSeek, committingSeek else { return }
+            committingSeek = false
+            let actual = av.currentTime().seconds
+            guard ok, actual.isFinite, abs(actual - target) < 1 else {
+                let fault = await stream?.store.deliveryFailure(at: target)
+                guard !Task.isCancelled, av.currentItem === item, initialSeek else { return }
+                failure(fault ?? VerbaError("未能恢复到上次观看的位置。"))
+                return
+            }
             initialSeek = false
-            seek(startPosition, restoring: true)
+            position = actual
+            stall = Date()
+            diagnostics.record(.seekApplied, position: actual)
+            renderCaptions()
             if intended { resume() }
             return
         }
@@ -224,8 +251,12 @@ import Foundation
                 stall = Date()
             }
             let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
-            let end = ranges.first { $0.start.seconds <= time + 0.2 && $0.end.seconds >= time }?.end.seconds ?? time
-            buffered = max(0, end - time)
+            buffered = ReservePolicy.loaded(at: time, ranges: ranges)
+            if let store = stream?.store {
+                await store.updateBuffer(position: time, loaded: buffered,
+                                         active: intended && firstFrame && !initialSeek && navigation.pending == nil)
+                guard !Task.isCancelled, av.currentItem === item, !committingSeek else { return }
+            }
         }
         let state = av.timeControlStatus
         if state != lastTransportState {
@@ -301,20 +332,62 @@ import Foundation
     }
 
     #if os(iOS)
-    // This route is only entered by an explicit tap on the mobile error screen.
+    // Both entry points require an explicit tap. Never silently swap players.
     func openOfficialPlayer() {
         guard error != nil else { return }
+        enterOfficialPlayer(at: max(position, initialSeek ? startPosition : 0))
+    }
+
+    func openDeclinedChapter(_ target: Double) {
+        guard !official, error == nil, target == declinedChapter, navigation.pending == nil,
+              chapters.contains(where: { $0.time == target }) else { return }
+        enterOfficialPlayer(at: target)
+    }
+
+    private func enterOfficialPlayer(at target: Double) {
+        cancelChapter()
+        ticker?.cancel()
+        av.pause()
         av.replaceCurrentItem(with: nil)
-        position = max(position, initialSeek ? startPosition : 0)
+        stream?.stop()
+        stream = nil
+        if let endToken {
+            NotificationCenter.default.removeObserver(endToken)
+            self.endToken = nil
+        }
+        officialStart = target
+        officialJump = nil
+        declinedChapter = nil
         firstFrame = false
         official = true
         officialEnded = false
+        loading = true
+        playing = false
+        notice = nil
         error = nil
-        loadCaptions()
+        // A rejected chapter still has the active native subtitle task.
+        if captionClock == nil || subtitleTask?.isCancelled == true { loadCaptions() }
+    }
+
+    func officialSeek(_ chapter: Chapter) {
+        guard official, firstFrame, error == nil, chapters.contains(where: { $0.time == chapter.time }),
+              chapter.time.isFinite, chapter.time >= 0, duration <= 0 || chapter.time < duration else { return }
+        officialJump = ChapterNavigation.Request(kind: .chapter, target: chapter.time, origin: position)
+    }
+
+    func issuedOfficialSeek(_ id: UUID, sent: Bool) {
+        guard officialJump?.id == id else { return }
+        officialJump = nil
+        if !sent { show("YouTube 播放器暂时无法跳到这一章") }
     }
 
     func officialTime(_ elapsed: Double, length: Double, state: Int) {
         guard official, elapsed.isFinite, elapsed >= 0, elapsed < 100_000_000, length.isFinite else { return }
+        // An initializing iframe reports zero even for a nonzero start.
+        // A request or JavaScript acknowledgement is not a new bookmark.
+        guard firstFrame || state == 1 else { return }
+        officialStart = nil
+        initialSeek = false
         position = elapsed
         duration = max(0, length)
         if state == 1 { firstFrame = true; officialEnded = false }
@@ -347,14 +420,15 @@ import Foundation
         }
     }
     func skip(_ delta: Double) { seek(navigation.moving(by: delta, at: position)) }
-    func seek(_ seconds: Double, restoring: Bool = false) {
-        guard seconds.isFinite else { return }
+    func seek(_ seconds: Double) {
+        guard seconds.isFinite, !initialSeek else { return }
         cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         diagnostics.record(.seek, position: target, buffered: buffered)
+        if let store = stream?.store { Task { await store.cancelRefill() } }
         // A scrub outside the local HLS buffer must not destroy a working item
         // or publish a new bookmark before the destination is actually readable.
-        if !restoring, stream != nil, target < duration, let item = av.currentItem,
+        if stream != nil, target < duration, let item = av.currentItem,
            item.status == .readyToPlay, !item.loadedTimeRanges.contains(where: {
                $0.timeRangeValue.containsTime(CMTime(seconds: target, preferredTimescale: 600))
            }) {
@@ -380,11 +454,14 @@ import Foundation
     }
 
     private func preflight(_ seconds: Double, kind: ChapterNavigation.Kind) {
-        guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !official else {
+        guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !initialSeek, !official else {
             show("视频尚未就绪")
             return
         }
         cancelChapter()
+        #if os(iOS)
+        declinedChapter = nil
+        #endif
         guard let request = navigation.begin(seconds, from: position, duration: duration, kind: kind) else {
             show("目标时间超出视频长度")
             return
@@ -404,6 +481,13 @@ import Foundation
                       navigation.finish(request) else { return }
                 chapterTask = nil
                 diagnostics.record(.seekRestored, position: position, buffered: buffered, error: error)
+                #if os(iOS)
+                if kind == .chapter, (error as? StreamFault) == .refused {
+                    declinedChapter = request.target
+                    show("YouTube 要求验证。已保留原进度，可在章节菜单选择 YouTube 播放器")
+                    return
+                }
+                #endif
                 if kind == .manual {
                     show("该位置暂时无法播放，已保留原进度")
                 } else {

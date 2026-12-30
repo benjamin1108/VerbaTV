@@ -144,6 +144,35 @@ extension Checks {
         require(await seek.renewals == 0, "chapter lookahead cannot renew the session")
         await seeking.stop()
 
+        // A look-ahead has no right to renew a pending session. Neither
+        // should it consume the foreground player's chance to receive media.
+        for allowed in [true, false] {
+            let wait = allowed ? pending : Source.message(58, field(1, 2) + field(2, 0))
+            let source = Source([first, wait, Source.accepted + Source.media(2)])
+            let player = store(source)
+            try await player.prepare()
+            for _ in 0..<2 {
+                let skipped = await failed { try await player.prepareChapter(at: 6) }
+                require(skipped == .verificationPending, "no repeated speculative requests")
+            }
+            require(await source.count == 2, "pending lookahead is isolated")
+            let data = try? await player.deliver("1-2.m4s")
+            require(allowed ? data == Data([11]) : data == nil,
+                    "ordinary delivery can consume a pending range only with a remaining budget")
+            require(await source.count == (allowed ? 3 : 2), "no probe when pending carries zero retries")
+            require(await source.renewals == 0, "no premature renewal for a speculative miss")
+            await player.stop()
+        }
+        let limited = Source([first, Source.message(58, field(1, 2) + field(2, 1)), pending])
+        let restricted = store(limited)
+        try await restricted.prepare()
+        _ = await failed { try await restricted.prepareChapter(at: 6) }
+        let stopped = await failed { _ = try await restricted.deliver("1-2.m4s") }
+        require(stopped == .verificationPending, "remaining attempt is charged to foreground demand")
+        require(await limited.count == 3, "one permitted read, no extra renewal")
+        await restricted.stop()
+        print("PASS pending chapter does not permanently withhold authorized foreground media")
+
         func candidate(_ audioRow: JSON, live: Bool = false) throws -> Movie {
             let values: JSON = ["adaptiveFormats": [video, audioRow], "serverAbrStreamingUrl": endpoint]
             let config = ["videoPlaybackUstreamerConfig": "CQ=="]

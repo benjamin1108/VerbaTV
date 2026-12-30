@@ -16,6 +16,11 @@ struct WireReader {
         defer { cursor += count }
         return bytes.subdata(in: cursor..<(cursor + count))
     }
+    mutating func skip(_ count: Int) throws {
+        guard count >= 0, count <= available else { throw StreamFault.truncated }
+        cursor += count
+    }
+
     mutating func byte() throws -> Int {
         guard available > 0 else { throw StreamFault.truncated }
         defer { cursor += 1 }
@@ -174,6 +179,26 @@ struct StreamResponse {
     private(set) var backoffMS = 0
     private(set) var mutations = [PlaybackSessionState.Mutation]()
 
+    /// Count only the UMP MEDIA payload, excluding the leading header ID.
+    /// Not a claim of complete fragments, correct tracks or usable content.
+    /// A malformed envelope returns unknown; it must never be reported as zero.
+    static func mediaByteCount(in response: Data) -> Int? {
+        var cursor = WireReader(response)
+        var total = 0
+        do {
+            while cursor.available > 0 {
+                let kind = try cursor.ump()
+                let length = try cursor.ump()
+                try cursor.skip(length)
+                if kind == 21 {
+                    guard length > 0 else { return nil }
+                    total += length - 1
+                }
+            }
+            return total
+        } catch { return nil }
+    }
+
     // Match only the documented, non-sensitive discriminator. Never retain or
     // surface arbitrary upstream text, action numbers or nested status strings.
     private static func serviceFault(_ packet: Data) -> StreamFault {
@@ -197,10 +222,23 @@ struct StreamResponse {
             let packet = try input.take(length)
             switch type {
             case 20:
-                let meta = try Fields(packet)
+                guard let meta = try? Fields(packet) else {
+                    if failure == nil { failure = .truncated }
+                    continue
+                }
                 let id = meta.number[1] ?? 0
-                guard let itag = meta.number[3] else { throw StreamFault.truncated }
-                let segment = meta.number[8] == 1 ? 0 : meta.number[9] ?? -1
+                // MediaHeader may name the track in FormatId only. A bad
+                // header must not mask a later protection verdict in this UMP.
+                let format = meta.data[13].flatMap { try? Fields($0) }
+                guard meta.data[13] == nil || format != nil, (0...255).contains(id),
+                      let itag = format?.number[1] ?? meta.number[3], itag > 0,
+                      meta.number[3] == nil || meta.number[3] == itag,
+                      let segment = meta.number[8] == 1 ? 0 : meta.number[9], segment >= 0,
+                      segment != 0 || meta.number[8] == 1 else {
+                    open[id] = nil
+                    if failure == nil { failure = .truncated }
+                    continue
+                }
                 open[id] = MediaPart(track: itag, index: segment, expected: meta.number[14] ?? 0)
             case 21:
                 guard let first = packet.first else { throw StreamFault.truncated }
@@ -232,7 +270,7 @@ struct StreamResponse {
         }
         // Verification takes precedence even if a reload packet came first.
         if let failure {
-            signal(failure == .expired ? 46 : 44)
+            if failure != .truncated { signal(failure == .expired ? 46 : 44) }
             throw failure
         }
         if let protectionStatus { signal(protectionStatus) }

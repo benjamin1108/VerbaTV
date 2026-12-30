@@ -5,7 +5,7 @@ import Foundation
 final class PlaybackDiagnostics: @unchecked Sendable {
     enum Stage: String, Encodable, Sendable {
         case request, response, direct, indexed, sabr, segment, segmentResponse, redirect, pendingWait, renewal, backoff
-        case attached, firstFrame, playing, paused, waiting, stall, seek
+        case attached, firstFrame, playing, paused, waiting, stall, seek, refusedPayload
         case preflight, preflightReady, seekApplied, seekRestored, retry, failure, cancelled, stopped
     }
 

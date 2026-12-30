@@ -16,8 +16,9 @@ final class LocalStream {
         listener = try NWListener(using: config)
     }
     deinit { listener.cancel() }
-    func start() async throws -> URL {
-        try await store.prepare()
+    func start(resume: Double = 0) async throws -> URL {
+        try await store.prepare(resume: resume)
+        try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             starting = continuation
             listener.stateUpdateHandler = { [weak self] state in

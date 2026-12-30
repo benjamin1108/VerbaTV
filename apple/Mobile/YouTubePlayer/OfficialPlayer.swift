@@ -7,6 +7,7 @@ struct OfficialPlayer: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var playback: Playback?
+        var issued: UUID?
         init(_ playback: Playback) { self.playback = playback }
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let event = message.body as? JSON,
@@ -51,7 +52,8 @@ struct OfficialPlayer: UIViewRepresentable {
         let origin = "https://" + (Bundle.main.bundleIdentifier ?? "dev.luma.verba.mobile").lowercased()
         let id = playback.clip.id
         guard id.matchesPattern("^[A-Za-z0-9_-]{11}$") else { return view }
-        let start = Int(max(0, min(100_000_000, playback.position)))
+        let start = Int(max(0, min(100_000_000, playback.officialStart ?? playback.position)))
+        let muted = playback.av.isMuted
         let html = """
         <!doctype html><html><head>
         <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -63,10 +65,12 @@ struct OfficialPlayer: UIViewRepresentable {
         function onYouTubeIframeAPIReady() {
           const player = new YT.Player('player', {
             width:'100%',height:'100%',videoId:'\(id)',
-            playerVars:{playsinline:1,controls:1,autoplay:1,start:\(start),origin:'\(origin)'},
+            playerVars:{playsinline:1,controls:1,autoplay:\(muted ? 0 : 1),start:\(start),origin:'\(origin)'},
             events:{
               onReady: () => {
                 initialized = true;
+                if (\(muted ? "true" : "false")) { player.mute(); player.playVideo(); }
+                window.verbaSeek = seconds => { player.seekTo(seconds, true); return true; };
                 setInterval(() => send({state:player.getPlayerState(),time:player.getCurrentTime() || 0,
                   length:player.getDuration() || 0}), 150);
               },
@@ -80,7 +84,16 @@ struct OfficialPlayer: UIViewRepresentable {
         view.loadHTMLString(html, baseURL: URL(string: origin))
         return view
     }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        guard let request = playback.officialJump, request.id != coordinator.issued else { return }
+        coordinator.issued = request.id
+        view.callAsyncJavaScript("return window.verbaSeek(seconds)", arguments: ["seconds": request.target],
+                                 in: nil, in: .page) { [weak coordinator] result in
+            let sent = (try? result.get() as? Bool) == true
+            coordinator?.playback?.issuedOfficialSeek(request.id, sent: sent)
+        }
+    }
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.playback = nil
         view.configuration.userContentController.removeScriptMessageHandler(forName: "verba")
