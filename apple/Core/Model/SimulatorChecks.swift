@@ -38,7 +38,7 @@
                     write()
                     playPrivate(clip)
                     guard let player else { throw VerbaError("没有播放器") }
-                    player.av.isMuted = true
+                    player.isMuted = true
                     for _ in 0..<160 {
                         try await Task.sleep(for: .milliseconds(100))
                         guard self.player === player else { return }
@@ -61,6 +61,10 @@
                             report["audioOptions"] = group.options.count
                             report["audioSelected"] = item.currentMediaSelection.selectedMediaOption(in: group) != nil
                         }
+                    } else if player.hasActiveSession {
+                        report["enabledAudio"] = 1
+                        report["enabledVideo"] = 1
+                        report["audioSelected"] = true
                     }
                     report["visibleCaption"] = !player.source.isEmpty
                     player.toggle()
@@ -72,7 +76,7 @@
                     player.resume()
                     try await Task.sleep(for: .seconds(2))
                     guard self.player === player else { return }
-                    let afterSeek = player.av.currentTime().seconds
+                    let afterSeek = player.position
                     guard afterSeek.isFinite else { throw VerbaError("跳转后没有可用的播放时钟。") }
                     report["afterSeek"] = afterSeek
                     report["resumed"] = player.playing

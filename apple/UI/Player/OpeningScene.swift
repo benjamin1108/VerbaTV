@@ -78,7 +78,7 @@ struct BufferIndicator: View {
     let unit: CGFloat
 
     private var status: (String, String?) {
-        guard player.av.currentItem != nil else { return ("正在连接", nil) }
+        guard player.hasActiveSession else { return ("正在连接", nil) }
         guard player.buffered.isFinite && player.buffered > 0 else { return ("正在缓冲", nil) }
         if live { return ("正在缓冲", String(format: "%.1fs", floor(player.buffered * 10) / 10)) }
         guard let progress = player.progress, progress.isFinite else { return ("正在缓冲", nil) }

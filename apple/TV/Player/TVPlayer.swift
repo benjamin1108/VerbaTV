@@ -285,7 +285,7 @@ struct TVPlayer: View {
             if !playback.audio.isEmpty {
                 item("volume", "speaker.wave.2", "音轨", "音轨", selected: playback.selectedAudio != nil, action: chooseAudio)
             }
-            item("mute", "speaker.slash", "静音", "静音", selected: playback.av.isMuted) { playback.av.isMuted.toggle() }
+            item("mute", "speaker.slash", "静音", "静音", selected: playback.isMuted) { playback.isMuted.toggle() }
             item("fill", "arrow.up.left.and.arrow.down.right", "填充画面", "填充", selected: fill) { fill.toggle() }
             if picture.possible { item("pip", "pip.enter", "画中画", "画中画", action: picture.toggle) }
             item("share", "qrcode", "分享", "分享") { nav.push(.share(clip)) }

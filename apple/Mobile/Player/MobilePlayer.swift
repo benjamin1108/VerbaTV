@@ -64,7 +64,7 @@ struct MobilePlayer: View {
     private func resetClock() { lastInteraction = Date() }
 
     private func native(width w: CGFloat, height h: CGFloat, portrait: Bool) -> some View {
-        let source = playback.av.currentItem?.presentationSize ?? .zero
+        let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
         let videoWidth = fill ? w : min(w, h * aspect)
         let videoHeight = fill ? h : min(h, w / aspect)
@@ -176,7 +176,7 @@ struct MobilePlayer: View {
                     tracks
                     RoundAction("repeat.1", "单条循环", highlighted: model.prefs.loop) { model.prefs.loop.toggle(); resetClock() }
                     RoundAction("arrow.up.left.and.arrow.down.right", "填充画面", highlighted: fill) { fill.toggle(); resetClock() }
-                    RoundAction("speaker.slash", "静音", highlighted: playback.av.isMuted) { playback.av.isMuted.toggle(); resetClock() }
+                    RoundAction("speaker.slash", "静音", highlighted: playback.isMuted) { playback.isMuted.toggle(); resetClock() }
                     if picture.possible { RoundAction("pip.enter", "画中画", action: picture.toggle) }
                     if !playback.chapters.isEmpty {
                         MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)

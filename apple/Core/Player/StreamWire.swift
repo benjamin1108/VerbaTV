@@ -95,25 +95,50 @@ struct MediaTrack: Hashable {
     let itag: Int
     let height: Int
     let rate: Int
+    let fps: Int
+    let hdr: Bool
+    let directURL: URL?
     let language: String
     let audioID: String
     let preferred: Bool
     let format: Data
     let codec: String
     var isAudio: Bool { height == 0 }
+    var isSABRCompatible: Bool {
+        codec.hasPrefix("avc1.") || codec.hasPrefix("mp4a.")
+    }
 
     init?(_ row: JSON) {
         let mime = row.str("mimeType")
         let codecName = mime.components(separatedBy: "\"").dropFirst().first ?? ""
+        let videoSupported =
+            (mime.hasPrefix("video/mp4") && (codecName.hasPrefix("avc1.") || codecName.hasPrefix("av01.")))
+            || (mime.hasPrefix("video/webm") && codecName.hasPrefix("vp9"))
+        let audioSupported =
+            (mime.hasPrefix("audio/mp4") && codecName.hasPrefix("mp4a."))
+            || (mime.hasPrefix("audio/webm") && codecName.hasPrefix("opus"))
         guard
-            (mime.hasPrefix("video/mp4") && codecName.hasPrefix("avc1."))
-                || (mime.hasPrefix("audio/mp4") && codecName.hasPrefix("mp4a.")),
+            videoSupported || audioSupported,
             row.num("itag") > 0, row["isDrc"] as? Bool != true
         else { return nil }
         codec = codecName
         itag = row.num("itag")
         height = row.num("height")
         rate = row.num("bitrate")
+        fps = row.num("fps")
+        let transfer = row.object("colorInfo").str("transferCharacteristics")
+        hdr =
+            codecName == "vp9.2"
+            || transfer == "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"
+            || transfer == "COLOR_TRANSFER_CHARACTERISTICS_ARIB_STD_B67"
+        let rawURL = row.str("url")
+        if let parsed = URL(string: rawURL), parsed.scheme == "https",
+            parsed.host?.hasSuffix(".googlevideo.com") == true
+        {
+            directURL = parsed
+        } else {
+            directURL = nil
+        }
         let info = row.object("audioTrack")
         language = info.str("displayName").isEmpty ? "原声" : info.str("displayName")
         audioID = info.str("id")

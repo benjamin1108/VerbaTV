@@ -7,6 +7,41 @@ final class AVSurfaceView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     var firstFrame: NSKeyValueObservation?
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+    weak var activeMPVLayer: MPVMetalLayer?
+    #endif
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let metal = activeMPVLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metal.frame = bounds
+            let scale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
+            if metal.contentsScale != scale {
+                metal.contentsScale = scale
+            }
+            CATransaction.commit()
+        }
+        #endif
+    }
+
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+    func attachMPVLayer(_ metal: MPVMetalLayer?) {
+        if activeMPVLayer === metal { return }
+        activeMPVLayer?.removeFromSuperlayer()
+        activeMPVLayer = metal
+        if let metal {
+            metal.framebufferOnly = true
+            metal.backgroundColor = UIColor.black.cgColor
+            metal.contentsScale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
+            metal.frame = bounds
+            layer.addSublayer(metal)
+            setNeedsLayout()
+        }
+    }
+    #endif
 }
 
 @MainActor
@@ -31,7 +66,7 @@ final class PictureWindow: ObservableObject {
 }
 
 struct PlaybackSurface: UIViewRepresentable {
-    let playback: Playback
+    @ObservedObject var playback: Playback
     let picture: PictureWindow
     var fill = false
 
@@ -40,6 +75,10 @@ struct PlaybackSurface: UIViewRepresentable {
         surface.backgroundColor = .black
         surface.playerLayer.player = playback.av
         picture.bind(surface.playerLayer)
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        surface.attachMPVLayer(playback.mpv?.metalLayer)
+        playback.mpv?.setAspectFill(fill)
+        #endif
         surface.firstFrame = surface.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak playback] layer, _ in
             DispatchQueue.main.async {
                 guard let playback, layer.player === playback.av, layer.isReadyForDisplay else { return }
@@ -51,10 +90,17 @@ struct PlaybackSurface: UIViewRepresentable {
 
     func updateUIView(_ view: AVSurfaceView, context: Context) {
         view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        view.attachMPVLayer(playback.mpv?.metalLayer)
+        playback.mpv?.setAspectFill(fill)
+        #endif
     }
 
     static func dismantleUIView(_ view: AVSurfaceView, coordinator: ()) {
         view.firstFrame?.invalidate()
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        view.attachMPVLayer(nil)
+        #endif
         view.playerLayer.player = nil
     }
 }

@@ -1,11 +1,56 @@
 import Foundation
 
+actor VisitorTokenStore {
+    static let shared = VisitorTokenStore()
+    private var cached: String?
+    private var expires: Date = .distantPast
+    private var inflight: Task<String, Error>?
+
+    func token(language: String, region: String) async throws -> String {
+        if let cached, !cached.isEmpty, Date() < expires { return cached }
+        if let inflight { return try await inflight.value }
+        let task = Task<String, Error> {
+            let body: JSON = [
+                "context": [
+                    "client": [
+                        "clientName": "WEB",
+                        "clientVersion": "2.20260907.06.00",
+                        "hl": language,
+                        "gl": region,
+                    ]
+                ]
+            ]
+            let req = try Transport.request(
+                "https://www.youtube.com/youtubei/v1/guide?prettyPrint=false",
+                body: body, agent: YouTube.visionAgent)
+            let root = try await Transport.fetch(req).json
+            let value = root.object("responseContext").str("visitorData")
+            guard !value.isEmpty else { throw VerbaError("未能获取播放访客会话令牌。") }
+            return value
+        }
+        inflight = task
+        defer { inflight = nil }
+        let fresh = try await task.value
+        cached = fresh
+        expires = Date().addingTimeInterval(3600)
+        return fresh
+    }
+
+    func invalidate() {
+        cached = nil
+        expires = .distantPast
+    }
+}
+
 struct YouTube {
     // Keep the media context in sync with the bundled MediaServiceCore client profile.
     static let version = "21.26.4"
     static let device = "iPhone16,2"
     static let os = "18.3.2.22D82"
     static let agent = "com.google.ios.youtube/\(version) (\(device); U; CPU iOS 18_3_2 like Mac OS X;)"
+    static let visionVersion = "1.02"
+    static let visionAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     let prefs: Preferences
     let owner: String
     init(prefs: Preferences = Preferences(), owner: String = "guest") {
@@ -13,14 +58,22 @@ struct YouTube {
         self.owner = owner
     }
 
-    func post(_ route: String, _ params: JSON, media: Bool = false, tv: Bool = false) async throws -> JSON {
-        let name = media ? "IOS" : tv ? "TVHTML5" : "WEB"
-        let version = media ? Self.version : tv ? "7.20260901.15.00" : "2.20260907.06.00"
-        let ua = media ? Self.agent : tv ? "Mozilla/5.0 Cobalt/25.lts.30.1034943-gold" : "Mozilla/5.0"
+    func post(_ route: String, _ params: JSON, media: Bool = false, tv: Bool = false, visionVisitor: String? = nil)
+        async throws -> JSON
+    {
+        let isVision = visionVisitor != nil
+        let name = isVision ? "VISIONOS" : media ? "IOS" : tv ? "TVHTML5" : "WEB"
+        let version = isVision ? Self.visionVersion : media ? Self.version : tv ? "7.20260901.15.00" : "2.20260907.06.00"
+        let ua = isVision ? Self.visionAgent : media ? Self.agent : tv ? "Mozilla/5.0 Cobalt/25.lts.30.1034943-gold" : "Mozilla/5.0"
         var client: JSON = [
             "clientName": name, "clientVersion": version, "hl": prefs.language, "gl": prefs.region, "userAgent": ua,
         ]
-        if media {
+        if let visionVisitor {
+            client.merge([
+                "clientScreen": "WATCH", "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+                "osName": "visionOS", "osVersion": "26.5.23O471", "visitorData": visionVisitor,
+            ]) { $1 }
+        } else if media {
             client.merge([
                 "deviceModel": Self.device, "deviceMake": "Apple", "osVersion": Self.os, "osName": "iPhone",
             ]) { $1 }
@@ -29,9 +82,14 @@ struct YouTube {
         }
         var body = params
         body["context"] = ["client": client]
-        let req = try Transport.request(
+        var req = try Transport.request(
             "https://www.youtube.com/youtubei/v1/" + route + "?prettyPrint=false",
             body: body, agent: ua)
+        if let visionVisitor {
+            req.setValue("101", forHTTPHeaderField: "X-Youtube-Client-Name")
+            req.setValue(Self.visionVersion, forHTTPHeaderField: "X-Youtube-Client-Version")
+            req.setValue(visionVisitor, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
         let root = try await Transport.fetch(req).json
         guard !root.isEmpty else { throw VerbaError("无法读取 YouTube 响应。") }
         return root
@@ -65,8 +123,25 @@ struct YouTube {
     }
 
     func player(_ id: String) async throws -> Movie {
+        let params: JSON = ["videoId": id, "contentCheckOk": true, "racyCheckOk": true]
+        if let visitor = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region) {
+            if let root = try? await post("player", params, visionVisitor: visitor),
+                let movie = try? Movie(root, userAgent: Self.visionAgent),
+                movie.direct != nil || movie.hasDirectAdaptive
+            {
+                return movie
+            }
+            await VisitorTokenStore.shared.invalidate()
+            if let fresh = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region),
+                let root = try? await post("player", params, visionVisitor: fresh),
+                let movie = try? Movie(root, userAgent: Self.visionAgent),
+                movie.direct != nil || movie.hasDirectAdaptive
+            {
+                return movie
+            }
+        }
         let root = try await post("player", ["videoId": id], media: true)
-        return try Movie(root)
+        return try Movie(root, userAgent: Self.agent)
     }
     func related(_ id: String) async throws -> [Clip] {
         let root = try await post("next", ["videoId": id])
@@ -102,6 +177,7 @@ struct YouTube {
 
 struct Movie {
     var direct: URL?
+    let userAgent: String
     let details: JSON
     let captions: [JSON]
     let formats: [MediaTrack]
@@ -110,8 +186,12 @@ struct Movie {
     var live: Bool { details["isLive"] as? Bool == true }
     var heights: [Int] { Array(Set(formats.map(\.height).filter { $0 > 0 })).sorted(by: >) }
     var tracks: [MediaTrack] { formats.filter(\.isAudio).sorted { $0.rate > $1.rate } }
+    var hasDirectAdaptive: Bool {
+        formats.contains { !$0.isAudio && $0.directURL != nil } && tracks.contains { $0.directURL != nil }
+    }
 
-    init(_ root: JSON) throws {
+    init(_ root: JSON, userAgent: String = YouTube.agent) throws {
+        self.userAgent = userAgent
         let status = root.object("playabilityStatus")
         guard status.str("status") == "OK" else {
             throw VerbaError(status.str("reason").isEmpty ? "此视频当前无法播放。" : status.str("reason"))
@@ -123,7 +203,8 @@ struct Movie {
         let hls = data.str("hlsManifestUrl")
         let src =
             hls.isEmpty ? data.rows("formats").first { $0.str("mimeType").hasPrefix("video/mp4") }?.str("url") : hls
-        if let src, let url = URL(string: src), url.scheme == "https", url.host?.hasSuffix(".googlevideo.com") == true
+        if let src, let url = URL(string: src), url.scheme == "https",
+            url.host?.hasSuffix(".googlevideo.com") == true || url.host?.hasSuffix(".youtube.com") == true
         {
             direct = url
         }
@@ -134,14 +215,69 @@ struct Movie {
         encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
         config = Data(base64Encoded: encoded)
     }
+
+    func directPair(height: Int, audio: String?) -> DirectMediaPair? {
+        guard !live else { return nil }
+        let directVideos = formats.filter { !$0.isAudio && $0.directURL != nil }
+        let directAudios = tracks.filter { $0.directURL != nil }
+        guard !directVideos.isEmpty else { return nil }
+        let availableHeights = Array(Set(directVideos.map(\.height).filter { $0 > 0 })).sorted(by: >)
+        let cap = height == 0 ? (availableHeights.first ?? 2160) : height
+        guard let selectedHeight = availableHeights.first(where: { $0 <= cap }) ?? availableHeights.last else {
+            return nil
+        }
+        // Prefer VP9 / VP9.2 HDR or H.264 over AV1 so Apple TV 4K (A15) and older devices decode smoothly without AV1 hardware requirement, while iPhone 17PM also plays 4K60 HDR cleanly via MPV.
+        let candidates = directVideos.filter { $0.height == selectedHeight }
+        let chosenVideo = candidates.max { lhs, rhs in
+            let lScore = Self.videoCodecRank(lhs, targetHeight: selectedHeight)
+            let rScore = Self.videoCodecRank(rhs, targetHeight: selectedHeight)
+            if lScore != rScore { return lScore < rScore }
+            if lhs.fps != rhs.fps { return lhs.fps < rhs.fps }
+            return lhs.rate < rhs.rate
+        }
+        guard let video = chosenVideo, let videoURL = video.directURL else { return nil }
+        let languageAudios = directAudios.filter { audio != nil ? $0.language == audio : $0.preferred }
+        let pool = languageAudios.isEmpty ? directAudios : languageAudios
+        let chosenAudio = pool.max { lhs, rhs in
+            let lM4a = lhs.codec.hasPrefix("mp4a.") ? 1 : 0
+            let rM4a = rhs.codec.hasPrefix("mp4a.") ? 1 : 0
+            if lM4a != rM4a { return lM4a < rM4a }
+            return lhs.rate < rhs.rate
+        }
+        return DirectMediaPair(
+            video: videoURL,
+            audio: chosenAudio?.directURL,
+            userAgent: userAgent,
+            height: video.height,
+            hdr: video.hdr
+        )
+    }
+
+    private static func videoCodecRank(_ track: MediaTrack, targetHeight: Int) -> Int {
+        if targetHeight > 1080 {
+            if track.codec == "vp9.2" { return 4 }
+            if track.codec.hasPrefix("vp9") { return 3 }
+            if track.codec.hasPrefix("avc1.") { return 2 }
+            return 1
+        } else {
+            if track.codec.hasPrefix("avc1.") { return 4 }
+            if track.codec == "vp9.2" { return 3 }
+            if track.codec.hasPrefix("vp9") { return 2 }
+            return 1
+        }
+    }
+
     func stream(height: Int, audio: String?) throws -> LocalStream {
         guard !live else { throw StreamFault.live }
-        let cap = height == 0 ? 1080 : height
-        let selected = heights.first { $0 <= cap } ?? heights.last
+        let sabrFormats = formats.filter { !$0.isAudio && $0.isSABRCompatible }
+        let sabrAudios = tracks.filter(\.isSABRCompatible)
+        let sabrHeights = Array(Set(sabrFormats.map(\.height).filter { $0 > 0 })).sorted(by: >)
+        let cap = height == 0 ? 1080 : min(1080, height)
+        let selected = sabrHeights.first { $0 <= cap } ?? sabrHeights.last
         guard let config, !config.isEmpty, !remote.isEmpty, let selected,
-            let video = formats.filter({ $0.height == selected }).max(by: { $0.rate < $1.rate }),
-            let sound = tracks.first(where: { $0.language == audio }) ?? tracks.first(where: \.preferred)
-                ?? tracks.first
+            let video = sabrFormats.filter({ $0.height == selected }).max(by: { $0.rate < $1.rate }),
+            let sound = sabrAudios.first(where: { $0.language == audio }) ?? sabrAudios.first(where: \.preferred)
+                ?? sabrAudios.first
         else {
             throw StreamFault.missing
         }

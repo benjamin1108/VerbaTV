@@ -17,6 +17,10 @@
 		EFCB15FD987696B26C21989048214566 /* verba_preview.png in Resources */ = {isa = PBXBuildFile; fileRef = 847A3C43BAD8A04B61817254A9BECD9E /* verba_preview.png */; };
 		F4C84A5E8771A18524839FF5CEE02441 /* OFL-NotoSansSC.txt in Resources */ = {isa = PBXBuildFile; fileRef = AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */; };
 		FBC1F597536CE095CFDEFFB35A3D064B /* noto_sc_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */; };
+		C10040000000000000000004 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = C10040000000000000000002 /* MPVKit */; };
+		C10040000000000000000005 /* MPVKit in Frameworks */ = {isa = PBXBuildFile; productRef = C10040000000000000000003 /* MPVKit */; };
+		C10040000000000000000007 /* ca-roots.crt in Resources */ = {isa = PBXBuildFile; fileRef = C10040000000000000000006 /* ca-roots.crt */; };
+		C10040000000000000000008 /* ca-roots.crt in Resources */ = {isa = PBXBuildFile; fileRef = C10040000000000000000006 /* ca-roots.crt */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -30,6 +34,7 @@
 		A9204F8115C110893D9D4FD2F5EEAE78 /* noto_sc_semibold.ttf */ = {isa = PBXFileReference; includeInIndex = 1; name = noto_sc_semibold.ttf; path = ../smarttubetv/src/main/res/font/noto_sc_semibold.ttf; sourceTree = "<group>"; };
 		AE985470415A28F9F595939BC497E8B5 /* OFL-NotoSansSC.txt */ = {isa = PBXFileReference; includeInIndex = 1; name = "OFL-NotoSansSC.txt"; path = "../smarttubetv/src/main/assets/font-licenses/OFL-NotoSansSC.txt"; sourceTree = "<group>"; };
 		B4361FB8BD23ED266CDA11AD5E84F2E2 /* Mobile-Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "Mobile-Info.plist"; sourceTree = "<group>"; };
+		C10040000000000000000006 /* ca-roots.crt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = "ca-roots.crt"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -68,6 +73,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C10040000000000000000004 /* MPVKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -75,6 +81,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C10040000000000000000005 /* MPVKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -115,6 +122,7 @@
 				6D83E753C3CC5BD4742F209C8B678F78 /* TV-Info.plist */,
 				B4361FB8BD23ED266CDA11AD5E84F2E2 /* Mobile-Info.plist */,
 				37AB1786E32D04721F2D75AA /* Mobile.xcconfig */,
+				C10040000000000000000006 /* ca-roots.crt */,
 			);
 			sourceTree = "<group>";
 		};
@@ -162,6 +170,9 @@
 				7196BC08EE01AC0C1DF58A1583C23FB7 /* Mobile */,
 			);
 			name = VerbaMobile;
+			packageProductDependencies = (
+				C10040000000000000000002 /* MPVKit */,
+			);
 			productName = VerbaMobile;
 			productReference = 562227DC5AEFED8540E8BE38CED72DBC /* VerbaMobile.app */;
 			productType = "com.apple.product-type.application";
@@ -184,6 +195,9 @@
 				A3BF208EBE93BC1B7896047595A285CF /* TV */,
 			);
 			name = VerbaTV;
+			packageProductDependencies = (
+				C10040000000000000000003 /* MPVKit */,
+			);
 			productName = VerbaTV;
 			productReference = 95C5F908EE87B3391FD0BDBB973DD338 /* VerbaTV.app */;
 			productType = "com.apple.product-type.application";
@@ -207,6 +221,9 @@
 			);
 			mainGroup = 7003B5516C26A2235A6DA77635CD4656;
 			minimizedProjectReferenceProxies = 0;
+			packageReferences = (
+				C10040000000000000000001 /* XCRemoteSwiftPackageReference "MPVKit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 159565F97409704852A63F4167F626DD /* Products */;
 			projectDirPath = "";
@@ -228,6 +245,7 @@
 				EFCB15FD987696B26C21989048214566 /* verba_preview.png in Resources */,
 				E46732A7C91A9CBCC55A4E9A27653E80 /* jakarta_medium.ttf in Resources */,
 				3EB4C1989A20AABE9429D6955F019CB5 /* noto_sc_semibold.ttf in Resources */,
+				C10040000000000000000007 /* ca-roots.crt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -240,6 +258,7 @@
 				73F38606412DE96601E38D5C6D1D3DA0 /* verba_preview.png in Resources */,
 				01F7A4D7F8CAB95E8751FC581C60E20E /* jakarta_medium.ttf in Resources */,
 				FBC1F597536CE095CFDEFFB35A3D064B /* noto_sc_semibold.ttf in Resources */,
+				C10040000000000000000008 /* ca-roots.crt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -521,6 +540,30 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		C10040000000000000000001 /* XCRemoteSwiftPackageReference "MPVKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/mpvkit/MPVKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.1.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		C10040000000000000000002 /* MPVKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C10040000000000000000001 /* XCRemoteSwiftPackageReference "MPVKit" */;
+			productName = MPVKit;
+		};
+		C10040000000000000000003 /* MPVKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C10040000000000000000001 /* XCRemoteSwiftPackageReference "MPVKit" */;
+			productName = MPVKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 5F4B63911CF91CFF2022A46359FEF33D /* Project object */;
 }

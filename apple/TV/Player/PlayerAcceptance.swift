@@ -25,7 +25,7 @@ extension VerbaModel {
             self.playPrivate(Clip(id: "jNQXAC9IVRw", title: "Me at the zoo", channel: "jawed"))
             self.profile = original
             guard let playback = self.player else { return }
-            playback.av.isMuted = true
+            playback.isMuted = true
             var selected = false
             for _ in 0..<300 {
                 try? await Task.sleep(for: .milliseconds(100))

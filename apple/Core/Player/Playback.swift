@@ -1,9 +1,32 @@
 import AVFoundation
 import Combine
 import Foundation
+#if os(iOS) || os(tvOS)
+import UIKit
+#endif
 
 @MainActor final class Playback: ObservableObject {
     let av = AVPlayer()
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+    @Published private(set) var mpv: MPVSession?
+    private var relay: DirectStreamRelay?
+    private var bgTokens = [NSObjectProtocol]()
+    #endif
+    @Published private(set) var videoSize: CGSize = .zero
+    @Published var isMuted: Bool = false {
+        didSet {
+            av.isMuted = isMuted
+            #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+            mpv?.setMuted(isMuted)
+            #endif
+        }
+    }
+    var hasActiveSession: Bool {
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if mpv != nil { return true }
+        #endif
+        return av.currentItem != nil
+    }
     let clip: Clip
     @Published var official = false
     private var officialEnded = false
@@ -93,6 +116,28 @@ import Foundation
                 audio = Array(Set(media.tracks.map(\.language))).sorted()
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
                 loadCaptions()
+                #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+                if let pair = media.directPair(height: preferences.quality, audio: selectedAudio) {
+                    let bridge = try DirectStreamRelay(
+                        video: pair.video, audio: pair.audio, userAgent: pair.userAgent)
+                    let localURLs = try await bridge.start()
+                    try Task.checkCancellation()
+                    guard session == generation else {
+                        bridge.stop()
+                        return
+                    }
+                    relay = bridge
+                    let relayedPair = DirectMediaPair(
+                        video: localURLs.video,
+                        audio: localURLs.audio,
+                        userAgent: pair.userAgent,
+                        height: pair.height,
+                        hdr: pair.hdr
+                    )
+                    try attachMPV(relayedPair)
+                    return
+                }
+                #endif
                 let url: URL
                 if let direct = media.direct {
                     url = direct
@@ -140,6 +185,42 @@ import Foundation
         }
     }
 
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+    private func attachMPV(_ pair: DirectMediaPair) throws {
+        let engine = try MPVSession(hdr: pair.hdr, userAgent: pair.userAgent)
+        mpv = engine
+        isMuted = av.isMuted
+        initialSeek = false
+        engine.load(
+            pair: pair,
+            startAt: startPosition,
+            speed: preferences.speed,
+            muted: isMuted,
+            play: intended
+        )
+        let bg = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.mpv?.enterBackground() }
+        }
+        let fg = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.mpv?.enterForeground(resumePlayback: self.intended)
+            }
+        }
+        bgTokens = [bg, fg]
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.tick()
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+    #endif
+
     private func attach(_ url: URL, live: Bool) {
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = live ? 15 : 12
@@ -147,6 +228,20 @@ import Foundation
             item.preferredMaximumResolution = CGSize(width: preferences.quality * 16 / 9, height: preferences.quality)
         }
         av.replaceCurrentItem(with: item)
+        if let movie, !movie.live,
+            let preferredTrack = movie.tracks.first(where: { selectedAudio != nil ? $0.language == selectedAudio : $0.preferred }),
+            let rawCode = preferredTrack.audioID.split(separator: ".").first.map(String.init), !rawCode.isEmpty
+        {
+            Task { @MainActor [weak self] in
+                guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+                      self?.av.currentItem === item else { return }
+                let matches = AVMediaSelectionGroup.mediaSelectionOptions(
+                    from: group.options, with: Locale(identifier: rawCode))
+                if let match = matches.first {
+                    item.select(match, in: group)
+                }
+            }
+        }
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
@@ -166,7 +261,68 @@ import Foundation
     }
 
     private func tick() async {
-        guard let item = av.currentItem, error == nil else { return }
+        guard error == nil else { return }
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let engine = mpv {
+            let snap = engine.snapshot()
+            if snap.failed {
+                failure(VerbaError("视频流加载失败，请重试。"))
+                return
+            }
+            if snap.size.width > 0 && snap.size.height > 0 && videoSize != snap.size {
+                videoSize = snap.size
+            }
+            if snap.duration > 0 && duration != snap.duration {
+                duration = snap.duration
+            }
+            if snap.firstFrame && !firstFrame {
+                firstFrame = true
+            }
+            if !committingSeek, snap.position.isFinite, snap.position >= 0, snap.position < 100_000_000 {
+                if abs(snap.position - position) > 0.01 {
+                    position = snap.position
+                    stall = Date()
+                }
+            }
+            buffered = snap.buffered
+            playing = firstFrame && !snap.paused && !snap.buffering && !snap.eof
+            loading = !firstFrame || (intended && snap.buffering)
+            progress =
+                movie?.live == true || buffered <= 0
+                ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
+            if !intended || playing { stall = Date() }
+            if snap.eof && firstFrame {
+                if preferences.loop {
+                    seek(0)
+                    resume()
+                } else {
+                    playing = false
+                    intended = false
+                    onEnd?()
+                }
+                return
+            }
+            if intended, !firstFrame, -stall.timeIntervalSinceNow > 22 {
+                failure(URLError(.timedOut))
+                return
+            }
+            if firstFrame { onProgress?() }
+            if navigation.pending == nil, preferences.sponsorSkip, playing,
+                let mark = segments.first(where: { position >= $0.start && position < $0.end }), mark.end != skipEnd
+            {
+                skipEnd = mark.end
+                seek(mark.end)
+                show("已跳过赞助内容")
+            }
+            renderCaptions()
+            return
+        }
+        #endif
+        guard let item = av.currentItem else { return }
+        let pSize = item.presentationSize
+        if pSize.width > 0 && pSize.height > 0 && videoSize != pSize {
+            videoSize = pSize
+        }
         if item.status == .failed {
             failure(item.error ?? StreamFault.missing)
             return
@@ -227,6 +383,12 @@ import Foundation
             return
         }
         av.pause()
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        mpv?.shutdown()
+        mpv = nil
+        relay?.stop()
+        relay = nil
+        #endif
         ticker?.cancel()
         playing = false
         loading = false
@@ -244,6 +406,12 @@ import Foundation
     func openOfficialPlayer() {
         guard error != nil else { return }
         av.replaceCurrentItem(with: nil)
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        mpv?.shutdown()
+        mpv = nil
+        relay?.stop()
+        relay = nil
+        #endif
         position = max(position, initialSeek ? startPosition : 0)
         firstFrame = false
         official = true
@@ -274,11 +442,21 @@ import Foundation
     }
     func resume() {
         intended = true
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let mpv {
+            mpv.setSpeed(preferences.speed)
+            mpv.setPaused(false)
+            return
+        }
+        #endif
         av.playImmediately(atRate: Float(preferences.speed))
     }
     func toggle() {
         if intended {
             intended = false
+            #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+            mpv?.setPaused(true)
+            #endif
             av.pause()
             playing = false
         } else {
@@ -293,6 +471,13 @@ import Foundation
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
         position = target
         stall = Date()
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let mpv {
+            mpv.seek(to: target)
+            renderCaptions()
+            return
+        }
+        #endif
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         renderCaptions()
     }
@@ -305,6 +490,27 @@ import Foundation
     }
 
     func seekChapter(_ chapter: Chapter) {
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let mpv {
+            guard error == nil, !official else {
+                show("视频尚未就绪")
+                return
+            }
+            cancelChapter()
+            guard let request = navigation.begin(chapter.time, from: position, duration: duration) else {
+                show("章节时间超出视频长度")
+                return
+            }
+            _ = navigation.finish(request)
+            position = request.target
+            skipEnd = nil
+            stall = Date()
+            mpv.seek(to: request.target)
+            if intended { mpv.setPaused(false) }
+            renderCaptions()
+            return
+        }
+        #endif
         guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !official else {
             show("视频尚未就绪")
             return
@@ -358,6 +564,9 @@ import Foundation
 
     func setSpeed(_ speed: Double) {
         preferences.speed = max(0.25, min(speed, 4))
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        mpv?.setSpeed(preferences.speed)
+        #endif
         if intended { resume() }
     }
     func setQuality(_ height: Int) {
@@ -434,6 +643,16 @@ import Foundation
             NotificationCenter.default.removeObserver(endToken)
             self.endToken = nil
         }
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        for token in bgTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        bgTokens.removeAll()
+        mpv?.shutdown()
+        mpv = nil
+        relay?.stop()
+        relay = nil
+        #endif
         av.pause()
         av.replaceCurrentItem(with: nil)
         stream?.stop()

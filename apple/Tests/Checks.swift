@@ -191,7 +191,54 @@ struct Checks {
         let node: JSON = ["videoRenderer": ["videoId": "12345678901", "title": ["simpleText": "Example"]] as JSON]
         let feed = FeedParser.parse(["contents": [node, node]], title: "Results")
         require(feed.items.map(\.title) == ["Example"], "deduplicate")
-        print("PASS stream framing, explicit server refusal, renderer deduplication")
+
+        let visionRoot: JSON = [
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": ["videoId": "LXb3EKWsInQ", "lengthSeconds": "314"],
+            "streamingData": [
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/example/file/index.m3u8",
+                "adaptiveFormats": [
+                    [
+                        "itag": 337, "height": 2160, "fps": 60, "bitrate": 28_000_000,
+                        "mimeType": "video/webm; codecs=\"vp9.2\"",
+                        "colorInfo": ["transferCharacteristics": "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"],
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=337",
+                    ] as JSON,
+                    [
+                        "itag": 701, "height": 2160, "fps": 60, "bitrate": 25_000_000,
+                        "mimeType": "video/mp4; codecs=\"av01.0.13M.10\"",
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=701",
+                    ] as JSON,
+                    [
+                        "itag": 299, "height": 1080, "fps": 60, "bitrate": 6_000_000,
+                        "mimeType": "video/mp4; codecs=\"avc1.64002A\"",
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=299",
+                    ] as JSON,
+                    [
+                        "itag": 140, "bitrate": 128_000,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "audioTrack": ["displayName": "German", "id": "de.10", "audioIsDefault": false],
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&lang=de",
+                    ] as JSON,
+                    [
+                        "itag": 140, "bitrate": 128_000,
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "audioTrack": ["displayName": "English original", "id": "en-US.4", "audioIsDefault": true],
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=140&lang=en",
+                    ] as JSON,
+                ],
+            ],
+        ]
+        let visionMovie = try Movie(visionRoot, userAgent: YouTube.visionAgent)
+        require(visionMovie.heights == [2160, 1080], "4K adaptive ladder parsed")
+        let pair4K = visionMovie.directPair(height: 0, audio: nil)
+        require(pair4K?.height == 2160 && pair4K?.hdr == true, "auto selects 4K HDR VP9.2")
+        require(pair4K?.video.absoluteString.contains("itag=337") == true, "prefers VP9.2 over AV1 for A15/Apple TV & MPV")
+        require(pair4K?.audio?.absoluteString.contains("lang=en") == true, "selects original audio track over dubs")
+        let pair1080 = visionMovie.directPair(height: 1080, audio: "German")
+        require(pair1080?.height == 1080 && pair1080?.video.absoluteString.contains("itag=299") == true, "1080p prefers avc1")
+        require(pair1080?.audio?.absoluteString.contains("lang=de") == true, "explicit audio track selection")
+        print("PASS stream framing, explicit server refusal, renderer deduplication, 4K HDR direct pair selection")
     }
 
     static func main() async throws {
