@@ -128,10 +128,11 @@ struct StreamRequest {
     let video: MediaTrack
     let audio: MediaTrack
     let config: Data
-    func encode(position: Int, cookie: Data?) -> Data {
+    func encode(position: Int, cookie: Data?, bandwidth: Int? = nil, speed: Double = 1) -> Data {
         var state = field(28, position) + field(21, video.height) + field(16, video.height)
-        state += field(23, max(4_000_000, video.rate)) + field(40, 0)
-        state += encodeNumber(35 * 8 + 5) + Data([0, 0, 128, 63])  // playback_rate = 1.0
+        state += field(23, bandwidth ?? max(1, video.rate + audio.rate)) + field(40, 0)
+        let rate = Float(speed.isFinite ? min(4, max(0.25, speed)) : 1)
+        state += encodeNumber(35 * 8 + 5) + withUnsafeBytes(of: rate.bitPattern.littleEndian) { Data($0) }
         if !audio.audioID.isEmpty { state += field(69, audio.audioID) }
         let device = field(12, "Apple") + field(13, YouTube.device)
         let platform = field(16, 5) + field(17, YouTube.version) + field(18, "iPhone") + field(19, YouTube.os)
@@ -175,9 +176,18 @@ struct StreamResponse {
                 if part.expected == 0 || part.expected == part.data.count { parts.append(part) }
             case 35: cookie = try Fields(packet).data[7]
             case 43: redirect = try Fields(packet).data[1]?.string
-            case 44: throw StreamFault.refused
+            case 44:
+                #if STREAM_LAB
+                Lab.log("serviceError 44")
+                #endif
+                throw StreamFault.refused
             case 46: throw StreamFault.expired
-            case 58: if try Fields(packet).number[1] == 3 { throw StreamFault.refused }
+            case 58:
+                let status = try Fields(packet).number[1]
+                #if STREAM_LAB
+                Lab.log("protection \(status ?? -1) \(parts.count)")
+                #endif
+                if status == 3 { throw StreamFault.refused }
             default: continue
             }
         }

@@ -50,6 +50,9 @@ import Foundation
     private var stall = Date()
     private var retries = 0
     private var generation = UUID()
+    private let adaptation = AdaptiveQuality()
+    private var seekEpoch: UInt64 = 0
+    private var lastReserveUpdate = 0.0
     private var service: YouTube { YouTube(prefs: preferences, owner: profile.owner) }
 
     init(clip: Clip, prefs: Preferences, profile: Profile) {
@@ -77,7 +80,11 @@ import Foundation
         prepare = Task { [weak self] in
             guard let self else { return }
             do {
+                #if STREAM_LAB
+                let media = try await Lab.movie(yt, id: clip.id)
+                #else
                 let media = try await yt.player(clip.id)
+                #endif
                 try Task.checkCancellation()
                 movie = media
                 description = media.details.str("shortDescription")
@@ -93,6 +100,10 @@ import Foundation
                     let server = try media.stream(height: preferences.quality, audio: selectedAudio)
                     stream = server
                     url = try await server.start()
+                    if intended && !initialSeek && !Task.isCancelled {
+                        _ = await server.store.update(epoch: seekEpoch, position: 0, loaded: 0,
+                            speed: preferences.speed, active: true, automatic: preferences.quality == 0)
+                    }
                 }
                 try Task.checkCancellation()
                 guard session == generation else { return }
@@ -102,6 +113,9 @@ import Foundation
                 failure(error)
             }
         }
+        #if STREAM_LAB
+        if Lab.mode != "real" { return }
+        #endif
         recommendations = Task { [weak self, clip] in
             async let related = try? yt.related(clip.id)
             let markers: [SponsorSegment] = yt.prefs.sponsorSkip ? await SponsorSegment.fetch(clip.id) : []
@@ -160,8 +174,18 @@ import Foundation
                 stall = Date()
             }
             let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
-            let end = ranges.first { $0.start.seconds <= time + 0.2 && $0.end.seconds >= time }?.end.seconds ?? time
-            buffered = max(0, end - time)
+            let contiguous = ReservePolicy.loaded(at: time, ranges: ranges)
+            if buffered != contiguous { buffered = contiguous }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let stream, now - lastReserveUpdate >= 0.24 {
+                lastReserveUpdate = now
+                let epoch = seekEpoch
+                let snapshot = await stream.store.update(epoch: epoch, position: time, loaded: contiguous,
+                    speed: preferences.speed, active: intended && !initialSeek && navigation.pending == nil,
+                    automatic: preferences.quality == 0)
+                guard !Task.isCancelled, av.currentItem === item, seekEpoch == epoch else { return }
+                if let snapshot { considerLowerQuality(snapshot, for: stream) }
+            }
         }
         playing = av.timeControlStatus == .playing
         loading = !firstFrame || (intended && av.timeControlStatus == .waitingToPlayAtSpecifiedRate)
@@ -193,6 +217,7 @@ import Foundation
 
     private func failure(_ cause: Error) {
         cancelChapter()
+        adaptation.cancel()
         if retries < 1, cause is URLError || (cause as? StreamFault) == .expired {
             retries += 1
             start(at: max(position, startPosition))
@@ -249,6 +274,7 @@ import Foundation
     }
     func toggle() {
         if intended {
+            adaptation.cancel()
             intended = false
             av.pause()
             playing = false
@@ -262,11 +288,22 @@ import Foundation
         cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
+        markSeek(target)
         position = target
         stall = Date()
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         renderCaptions()
     }
+    private func markSeek(_ seconds: Double) {
+        adaptation.cancel()
+        seekEpoch &+= 1
+        lastReserveUpdate = 0
+        if let store = stream?.store {
+            let epoch = seekEpoch
+            Task { await store.reposition(epoch, to: seconds) }
+        }
+    }
+
     private func cancelChapter() {
         chapterTask?.cancel()
         chapterTask = nil
@@ -281,6 +318,7 @@ import Foundation
             return
         }
         cancelChapter()
+        adaptation.cancel()
         guard let request = navigation.begin(chapter.time, from: position, duration: duration) else {
             show("章节时间超出视频长度")
             return
@@ -305,6 +343,7 @@ import Foundation
             }
             guard let self, navigation.pending == request, av.currentItem === item else { return }
             committingSeek = true
+            markSeek(request.target)
             let previous = av.currentTime()
             let ok = await av.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled, navigation.pending == request, av.currentItem === item else { return }
@@ -391,8 +430,34 @@ import Foundation
             if !Task.isCancelled { self?.notice = nil }
         }
     }
+    private func considerLowerQuality(_ snapshot: SegmentStore.Snapshot, for source: LocalStream) {
+        guard preferences.quality == 0, intended, firstFrame, navigation.pending == nil,
+              !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live else { return }
+        let epoch = seekEpoch
+        adaptation.prepare(movie: movie, source: source, budget: budget, clock: { [weak self] in
+            self?.av.currentTime().seconds ?? .nan
+        }) { [weak self] alternate, url in
+            guard let self, stream === source, epoch == seekEpoch, intended, error == nil,
+                  navigation.pending == nil, preferences.quality == 0 else { return false }
+            let clock = av.currentTime().seconds
+            guard clock.isFinite, clock >= 0, clock + 5 < duration else { return false }
+            startPosition = clock
+            initialSeek = true
+            stall = Date()
+            ticker?.cancel()
+            if let endToken { NotificationCenter.default.removeObserver(endToken) }
+            stream = alternate
+            av.pause()
+            attach(url, live: false)
+            source.stop()
+            show("网络波动，已自动调低画质")
+            return true
+        }
+    }
+
     private func disconnect() {
         generation = UUID()
+        adaptation.cancel(reset: true)
         cancelChapter()
         notice = nil
         ticker?.cancel()
