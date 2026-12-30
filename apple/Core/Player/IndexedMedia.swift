@@ -27,7 +27,7 @@ struct IndexedMedia: Hashable, Sendable {
         guard Self.isClear(row), row.str("type") != "FORMAT_STREAM_TYPE_OTF",
               (mime.hasPrefix("video/mp4;") && mime.contains("codecs=\"avc1.")) ||
               (mime.hasPrefix("audio/mp4;") && mime.contains("codecs=\"mp4a.")),
-              !mime.contains(","), let url = Self.mediaURL(row.str("url")),
+              !mime.contains(","), let url = Self.seekableFileURL(row.str("url")),
               let length = Self.number(row["contentLength"]),
               let initialization = Self.range(row.object("initRange"), length),
               let index = Self.range(row.object("indexRange"), length),
@@ -37,6 +37,17 @@ struct IndexedMedia: Hashable, Sendable {
         isAudio = mime.hasPrefix("audio/")
         self.initialization = initialization
         indexRange = index
+    }
+
+    /// Indexed and progressive files must support arbitrary byte offsets.
+    /// An address for a fixed slice cannot be used as the whole resource.
+    /// Inspect the decoded parameter name only. Never rewrite the supplied URL.
+    static func seekableFileURL(_ raw: String) -> URL? {
+        guard let url = mediaURL(raw),
+              let parsed = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parsed.queryItems?.contains(where: { $0.name.lowercased() == "range" }) != true
+        else { return nil }
+        return url
     }
 
     static func mediaURL(_ raw: String) -> URL? {

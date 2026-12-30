@@ -54,6 +54,28 @@ extension Checks {
         require(list.direct(height: 720)?.lastPathComponent == "480", "respect a manual cap")
         require(list.direct(height: 144)?.lastPathComponent == "360", "lowest when below every format")
         require(list.tracks.isEmpty, "do not offer unrelated audio for muxed input")
+        let manifest = base + "index.m3u8?variant=A%2BB&v=1&v=2"
+        for suffix in ["range=0-1023", "a=1&Range=8-", "ra%6Ege=2-4", "range", "range=&range=1-3"] {
+            let fixed = base + "asset?" + suffix
+            let bounded = video.merging(["url": fixed]) { _, new in new }
+            let offer = try movie([bounded, audio], [row(720, fixed)], hls: manifest, sabr: true)
+            require(offer.route == .hls && offer.direct(height: 0)?.absoluteString == manifest,
+                    "a fixed byte slice cannot serve as a seekable file, keep the offered HLS URL intact")
+            let onlySlice = try movie([], [row(720, fixed)])
+            require(onlySlice.route == .unavailable, "never hand a fixed MP4 slice to AVPlayer")
+        }
+        let whole = base + "asset?x=range%3D0-1&myrange=ok&x=2"
+        let untouched = try movie([], [row(720, whole)])
+        require(untouched.direct(height: 0)?.absoluteString == whole, "preserve unrelated query values and order")
+        let vod = try movie([video, half], [mux], hls: manifest, sabr: true)
+        require(vod.route == .hls && vod.direct(height: 0)?.absoluteString == manifest,
+                "a service-issued VOD manifest precedes SABR")
+        require(plain.manifestAvailability == .absent && list.manifestAvailability == .rejected &&
+                vod.manifestAvailability == .available, "missing, filtered and usable HLS are distinct")
+        let pairWithHLS = try movie([video, audio], hls: manifest)
+        require(pairWithHLS.manifestAvailability == .available && pairWithHLS.route == .indexed,
+                "manifest availability is independent of the selected delivery route")
+        print("PASS fixed byte slices, VOD HLS precedence, manifest availability and unmodified addresses")
         let live = try movie([video, audio], [mux], hls: base + "manifest", live: true)
         require(live.route == .hls && live.direct(height: 0)?.lastPathComponent == "manifest", "live HLS")
         let invalid = try movie([], [["mimeType": "video/mp4; codecs=\"avc1.4d401f\"", "url": base+"silent"],

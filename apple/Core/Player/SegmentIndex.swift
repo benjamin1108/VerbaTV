@@ -116,17 +116,24 @@ actor SegmentStore {
         return sessionFailure as? StreamFault == .refused
     }
 
-    init(spec: StreamRequest, url: String, diagnostics: PlaybackDiagnostics? = nil,
-         renewal: PlaybackRenewal? = nil, fetch: @escaping Fetch = {
-        try await RangeSession.shared.read($0, limit: 48 * 1024 * 1024) { response in
-            guard (200..<300).contains(response.statusCode) else {
-                let delay = Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0
-                throw HTTPFailure(status: response.statusCode, retry: max(0, delay))
-            }
-            guard response.expectedContentLength <= 48 * 1024 * 1024 else { throw StreamFault.truncated }
+    // Record the actual HTTP result separately from UMP protection status.
+    // Synthetic transports never report a fabricated HTTP code.
+    static func validateResponse(_ response: HTTPURLResponse, diagnostics: PlaybackDiagnostics?) throws {
+        diagnostics?.record(.sabrHTTP, status: response.statusCode)
+        guard (200..<300).contains(response.statusCode) else {
+            let delay = Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0
+            throw HTTPFailure(status: response.statusCode, retry: max(0, delay))
         }
-    }) {
-        self.fetch = fetch
+        guard response.expectedContentLength <= 48 * 1024 * 1024 else { throw StreamFault.truncated }
+    }
+
+    init(spec: StreamRequest, url: String, diagnostics: PlaybackDiagnostics? = nil,
+         renewal: PlaybackRenewal? = nil, fetch: Fetch? = nil) {
+        self.fetch = fetch ?? { request in
+            try await RangeSession.shared.read(request, limit: 48 * 1024 * 1024) { response in
+                try Self.validateResponse(response, diagnostics: diagnostics)
+            }
+        }
         self.renewal = renewal
         self.spec = spec
         self.diagnostics = diagnostics

@@ -5,9 +5,18 @@ import Foundation
 final class PlaybackDiagnostics: @unchecked Sendable {
     enum Stage: String, Encodable, Sendable {
         case request, response, direct, indexed, sabr, segment, segmentResponse, redirect, pendingWait, renewal, backoff
+        case hlsAbsent, hlsRejected, hlsAvailable, nativeHLS, sabrHTTP
         case checkUnknown, proofOK, proofNotRequired, proofPending, proofPendingMissing, proofInvalid, proofMissing
         case attached, firstFrame, playing, paused, waiting, stall, seek, refusedPayload
         case preflight, preflightReady, seekApplied, seekRestored, retry, failure, cancelled, stopped
+    }
+
+    func recordManifest(_ availability: Movie.ManifestAvailability) {
+        switch availability {
+        case .absent: record(.hlsAbsent)
+        case .rejected: record(.hlsRejected)
+        case .available: record(.hlsAvailable)
+        }
     }
 
     func recordVerification(status: Int, attached: Bool?, at seconds: Double) {

@@ -96,6 +96,27 @@ extension Checks {
         require(protection.compactMap { $0["stage"] as? String } == expected, "verification evidence categories")
         require(protection.allSatisfy { Set($0.keys) == ["date", "play", "stage", "positionMS", "sabr"] },
                 "record only the verdict and numeric timing, never credentials or message bodies")
+        first.recordManifest(.absent)
+        first.recordManifest(.rejected)
+        first.recordManifest(.available)
+        let endpoint = URL(string: "https://fixture.googlevideo.com/path?private=doNotRecord")!
+        for code in [200, 206, 403] {
+            let response = HTTPURLResponse(url: endpoint, statusCode: code, httpVersion: nil, headerFields: nil)!
+            do {
+                try SegmentStore.validateResponse(response, diagnostics: first)
+                require(code != 403, "HTTP denial must be handled before UMP parsing")
+            } catch let http as HTTPFailure {
+                require(http.status == 403 && code == 403, "preserve the service HTTP status")
+            }
+        }
+        await journal.flush()
+        let transport = try rows().suffix(6)
+        require(transport.compactMap { $0["stage"] as? String } ==
+                ["hlsAbsent", "hlsRejected", "hlsAvailable", "sabrHTTP", "sabrHTTP", "sabrHTTP"],
+                "manifest availability and transport status are independent")
+        require(transport.compactMap { $0["status"] as? Int } == [200, 206, 403] &&
+                transport.allSatisfy { Set($0.keys).isSubset(of: ["date", "play", "stage", "status"]) },
+                "transport journal contains no URL, query, headers or UMP verdict")
         for n in 0..<300 { first.record(.segmentResponse, bytes: n) }
         await journal.flush()
         let bounded = try rows()

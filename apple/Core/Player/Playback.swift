@@ -113,6 +113,7 @@ import Foundation
                 let media = try await yt.player(clip.id)
                 try Task.checkCancellation()
                 diagnostics.record(.response)
+                diagnostics.recordManifest(media.manifestAvailability)
                 movie = media
                 description = media.details.str("shortDescription")
                 updateChapters()
@@ -122,7 +123,7 @@ import Foundation
                 loadCaptions()
                 let url: URL
                 if let direct = media.direct(height: preferences.quality) {
-                    diagnostics.record(.direct)
+                    diagnostics.record(media.route == .hls ? .nativeHLS : .direct)
                     url = direct
                 } else {
                     diagnostics.record(media.route == .indexed ? .indexed : .sabr)
@@ -426,12 +427,10 @@ import Foundation
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         diagnostics.record(.seek, position: target, buffered: buffered)
         if let store = stream?.store { Task { await store.cancelRefill() } }
-        // A scrub outside the local HLS buffer must not destroy a working item
-        // or publish a new bookmark before the destination is actually readable.
-        if stream != nil, target < duration, let item = av.currentItem,
-           item.status == .readyToPlay, !item.loadedTimeRanges.contains(where: {
-               $0.timeRangeValue.containsTime(CMTime(seconds: target, preferredTimescale: 600))
-           }) {
+        // A buffered destination can still take multiple ticks to seek.
+        // Use the same confirmed clock for native HLS, progressive and local
+        // items. Only uncached local segments require a transport preflight.
+        if target < duration, movie?.live != true, !official, av.currentItem?.status == .readyToPlay {
             preflight(target, kind: .manual)
             return
         }
@@ -507,7 +506,7 @@ import Foundation
             if ok, actual.isFinite, abs(actual - request.target) < 1 {
                 position = actual
                 diagnostics.record(.seekApplied, position: actual)
-                skipEnd = nil
+                if kind == .chapter || skipEnd.map({ actual > $0 + 3 }) == true { skipEnd = nil }
                 renderCaptions()
             } else {
                 let restore = previous.isNumeric ? previous : CMTime(seconds: request.origin, preferredTimescale: 600)

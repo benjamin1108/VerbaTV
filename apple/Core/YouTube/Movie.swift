@@ -4,6 +4,8 @@ import Foundation
 /// requests. No source switching on a denial or when a later fragment is missing.
 struct Movie {
     enum Route { case hls, progressive, indexed, sabr, unavailable }
+    enum ManifestAvailability { case absent, rejected, available }
+    let manifestAvailability: ManifestAvailability
     let route: Route
     let details: JSON
     let captions: [JSON]
@@ -26,7 +28,7 @@ struct Movie {
         init?(_ row: JSON) {
             let mime = row.str("mimeType")
             guard mime.hasPrefix("video/mp4;"), mime.contains("avc1."), mime.contains("mp4a."),
-                  let direct = IndexedMedia.mediaURL(row.str("url")),
+                  let direct = IndexedMedia.seekableFileURL(row.str("url")),
                   (0...16_384).contains(row.num("height")) else { return nil }
             url = direct
             height = row.num("height")
@@ -45,7 +47,9 @@ struct Movie {
         let activeLive = details["isLive"] as? Bool == true
         let adaptive = data.rows("adaptiveFormats").filter(IndexedMedia.isClear).compactMap(MediaTrack.init)
         let indexed = adaptive.filter { $0.indexed != nil }
-        hls = IndexedMedia.mediaURL(data.str("hlsManifestUrl"))
+        let manifest = data.str("hlsManifestUrl")
+        hls = IndexedMedia.mediaURL(manifest)
+        manifestAvailability = hls != nil ? .available : manifest.isEmpty ? .absent : .rejected
         muxed = data.rows("formats").filter(IndexedMedia.isClear).compactMap(Progressive.init).sorted {
             $0.height == $1.height ? $0.rate > $1.rate : $0.height > $1.height
         }
