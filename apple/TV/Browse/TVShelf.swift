@@ -1,5 +1,34 @@
 import SwiftUI
 
+// A video can be visible in several rows at once. Give each occurrence
+// its own focus value without changing the public accessibility identifier.
+extension Shelf {
+    func focusKey(_ item: Clip) -> String { "card.\(id.utf8.count).\(id).\(item.id)" }
+    func item(forFocus key: String) -> Clip? {
+        guard key.hasPrefix("card.\(id.utf8.count).\(id).") else { return nil }
+        return items.first { focusKey($0) == key }
+    }
+}
+
+/// Materialize the source shelf before it can scroll its own horizontal list.
+/// Lazy stacks use the IDs of their ForEach data, not the composite focus keys.
+struct TVRowReturn: ViewModifier {
+    @EnvironmentObject private var browse: BrowseState
+    let groups: [Shelf]
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { reader in
+            content.task(id: browse.returnCard) {
+                guard let key = browse.returnCard,
+                      let shelf = groups.first(where: { $0.item(forFocus: key) != nil }) else { return }
+                await Task.yield()
+                guard !Task.isCancelled, browse.returnCard == key else { return }
+                reader.scrollTo(shelf.id, anchor: .center)
+            }
+        }
+    }
+}
+
 struct TVShelf: View {
     @EnvironmentObject private var model: VerbaModel
     @EnvironmentObject private var nav: TVNavigation
@@ -12,33 +41,59 @@ struct TVShelf: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(shelf.title.simplified(model.prefs.language)).font(.system(size: 34, weight: .semibold))
                 .lineLimit(1).padding(.horizontal, 110)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 30) {
-                    ForEach(shelf.items) { clip in
-                        TVSelectButton(focused: focus.wrappedValue == clip.id,
-                                       action: { browse.open(clip, model: model) },
-                                       hold: { nav.push(.menu(clip), returningTo: clip.id) }) {
-                            ClipCard(clip: clip, language: model.prefs.language, progress: model.watched(clip),
-                                     width: tall ? 240 : 400, tall: tall, multiline: browse.options.multiline)
-                        }
-                        .verbaButton(.clear).focused(focus, equals: clip.id)
-                        .accessibilityIdentifier("clip." + clip.id)
-                        .observeTitle(clip, model: model)
-                        .onAppear {
-                            if model.canLoadMore(shelf.id), !browse.route.isOffline, shelf.items.last?.id == clip.id {
-                                Task { await model.more(in: shelf.id) }
-                            }
-                        }
-                    }
-                    if shelf.next != nil && !browse.route.isOffline {
-                        Button { Task { await model.more(in: shelf.id) } } label: {
-                            Text(model.loadingRows.contains(shelf.id) ? "正在加载…" : "加载更多")
-                                .frame(width: 240, height: 78)
-                        }.verbaButton(.secondary).disabled(!model.canLoadMore(shelf.id))
-                    }
-                }.padding(.horizontal, 110).padding(.vertical, 6)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    cards
+                }
+                .task(id: browse.returnCard) {
+                    guard let key = browse.returnCard, let clip = shelf.item(forFocus: key) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, browse.returnCard == key else { return }
+                    reader.scrollTo(clip.id, anchor: .center)
+                }
             }
         }.focusSection()
+    }
+
+    private var cards: some View {
+        LazyHStack(spacing: 30) {
+            ForEach(shelf.items) { clip in
+                let target = shelf.focusKey(clip)
+                TVSelectButton(focused: focus.wrappedValue == target,
+                               action: {
+                    if let route = clip.linkedRoute { browse.show(route, push: true, from: target) }
+                    else { browse.open(clip, model: model) }
+                }, hold: { nav.push(.menu(clip), returningTo: target) }) {
+                    ClipCard(clip: clip, language: model.prefs.language, progress: model.watched(clip),
+                             width: tall ? 240 : 400, tall: tall, multiline: browse.options.multiline)
+                }
+                .verbaButton(.clear).focused(focus, equals: target)
+                .accessibilityIdentifier("clip." + clip.id)
+                .accessibilityValue(shelf.title.simplified(model.prefs.language))
+                .observeTitle(clip, model: model)
+                .task(id: browse.returnCard == target) {
+                    guard browse.returnCard == target else { return }
+                    // A card may be pre-rendered below the viewport. Wait for both
+                    // scroll readers and the tvOS focus environment to commit.
+                    try? await Task.sleep(for: .milliseconds(90))
+                    guard !Task.isCancelled, browse.returnCard == target,
+                          nav.panel == nil, model.active == nil else { return }
+                    focus.wrappedValue = target
+                    browse.didRestoreFocus(target)
+                }
+                .onAppear {
+                    if model.canLoadMore(shelf.id), !browse.route.isOffline, shelf.items.last?.id == clip.id {
+                        Task { await model.more(in: shelf.id) }
+                    }
+                }
+            }
+            if shelf.next != nil && !browse.route.isOffline {
+                Button { Task { await model.more(in: shelf.id) } } label: {
+                    Text(model.loadingRows.contains(shelf.id) ? "正在加载…" : "加载更多")
+                        .frame(width: 240, height: 78)
+                }.verbaButton(.secondary).disabled(!model.canLoadMore(shelf.id))
+            }
+        }.padding(.horizontal, 110).padding(.vertical, 6)
     }
 }
 
@@ -107,12 +162,14 @@ struct TVGuest: View {
                     .font(.system(size: 32)).foregroundStyle(Color(rgb: 0xC3D2DE)).padding(.top, 22)
                 HStack(spacing: 24) {
                     Button { browse.show(.search) } label: { Text("搜索视频").frame(width: 278, height: 92) }
-                        .focused(focus, equals: "#guest-search")
+                        .verbaButton(.chip).focused(focus, equals: "#guest-search")
                     Button { nav.push(model.accounts.isEmpty ? .login : .accounts, returningTo: "#guest-account") } label: { Text(model.accounts.isEmpty ? "登录账号" : "切换账号").frame(width: 256, height: 92) }
-                        .focused(focus, equals: "#guest-account").accessibilityIdentifier("guest.account")
+                        .verbaButton(.chip).focused(focus, equals: "#guest-account").accessibilityIdentifier("guest.account")
                     Button { nav.push(.studio, returningTo: "#guest-studio") } label: { Text("AI 双语字幕").frame(width: 298, height: 92) }
+                        .verbaButton(.chip)
+                        .accessibilityLabel("打开 AI 双语字幕工作台")
                         .focused(focus, equals: "#guest-studio").accessibilityIdentifier("guest.studio")
-                }.verbaButton(.chip).padding(.top, 56)
+                }.accessibilityElement(children: .contain).focusSection().padding(.top, 56)
                 if let message {
                     HStack(spacing: 20) {
                         Text(message).foregroundStyle(Color.secondaryText).font(.system(size: 26)).lineLimit(2)
@@ -176,12 +233,16 @@ struct TVSearch: View {
                         LazyVStack(spacing: 24) {
                             ForEach(groups) { TVShelf(shelf: $0, focus: focus) }
                         }.padding(.bottom, 60)
-                    }
+                    }.modifier(TVRowReturn(groups: groups))
                 }
             }
         }
         .padding(.top, 158)
-        .onAppear { DispatchQueue.main.async { focus.wrappedValue = groups.first?.items.first?.id ?? "#query" } }
+        .onAppear {
+            let first = groups.first.flatMap { row in row.items.first.map(row.focusKey) }
+            let target = browse.returnCard ?? first ?? "#query"
+            DispatchQueue.main.async { focus.wrappedValue = target }
+        }
     }
 
     private var recent: some View {

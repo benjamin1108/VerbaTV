@@ -17,10 +17,12 @@ struct TVPlayer: View {
     @State private var lastInteraction = Date()
     @State private var controlsHeight: CGFloat = 480
     @State private var showLink = false
+    @State private var showRelated = false
+    @FocusState private var retryFocused: Bool
     @FocusState private var focus: String?
     @Namespace private var playerScope
 
-    private var interactive: Bool { nav.panel == nil && menu == nil && playback.error == nil }
+    private var interactive: Bool { nav.panel == nil && menu == nil && !showRelated && playback.error == nil }
     private var rate: String { SettingOptions.speed(model.prefs.speed) }
     private var skip: Double { Double(model.prefs.seekStep) }
     private var choices: [Int] { [0] + playback.qualities.filter { $0 > 0 } }
@@ -29,9 +31,11 @@ struct TVPlayer: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             PlayerLayers(clip: clip, playback: playback, picture: picture, fill: fill,
-                         controlsHeight: controls ? controlsHeight : 0, hideCaptions: menu != nil)
+                         controlsHeight: controls ? controlsHeight : 0, hideCaptions: menu != nil || showRelated)
             if let issue = playback.error {
                 errorActions(issue)
+            } else if showRelated {
+                relatedPanel
             } else if let menu {
                 TVChoicePanel(menu: menu) { self.menu = nil; reveal(origin) }
             } else if controls {
@@ -57,7 +61,7 @@ struct TVPlayer: View {
         .focusScope(playerScope)
         .background {
             TVPlayerExit(enabled: interactive && !controls && !showLink) {
-                if model.player === playback, nav.panel == nil, !controls, menu == nil { model.closePlayer() }
+                if model.player === playback, interactive, !controls { model.closePlayer() }
             }
         }
         .ignoresSafeArea()
@@ -65,6 +69,7 @@ struct TVPlayer: View {
         .onExitCommand {
             guard nav.panel == nil, model.player === playback else { return }
             if showLink { showLink = false }
+            else if showRelated { closeRelated() }
             else if menu != nil { menu = nil; reveal(origin) }
             else if controls && playback.error == nil { hide() }
             else { model.closePlayer() }
@@ -219,10 +224,12 @@ struct TVPlayer: View {
             }
             item("cc", "captions.bubble", "原生字幕", "原生字幕", kind: .setting,
                  selected: playback.selectedTrack != nil, action: chooseTrack)
-            item("quality", "display", "画质", "画质 " + SettingOptions.resolution(model.prefs.quality), kind: .setting) {
+            item("quality", "display", "画质", TVTrackMenu.qualityCaption(model.prefs.quality), kind: .setting) {
                 let options = choices
-                menu = ChoiceMenu(title: "画质", items: options.map(SettingOptions.resolution),
-                                  selected: options.firstIndex(of: model.prefs.quality)) { index in
+                let selected = options.firstIndex(of: model.prefs.quality)
+                let title = selected == nil ? "首选画质 · 此视频未列出 \(model.prefs.quality)p" : "首选画质"
+                let labels = options.map { $0 == 0 ? "默认" : SettingOptions.resolution($0) }
+                menu = ChoiceMenu(title: title, items: labels, selected: selected) { index in
                     model.prefs.quality = options[index]
                     playback.setQuality(options[index])
                 }
@@ -235,7 +242,6 @@ struct TVPlayer: View {
         switch lastTool {
         case "chapters" where playback.chapters.isEmpty,
              "queue" where model.queue.isEmpty,
-             "related" where playback.related.isEmpty,
              "volume" where playback.audio.isEmpty,
              "pip" where !picture.possible:
             return "info"
@@ -277,9 +283,7 @@ struct TVPlayer: View {
             if !model.queue.isEmpty {
                 item("queue", "text.badge.plus", "播放队列", "队列") { chooseVideo(model.queue, "播放队列") }
             }
-            if !playback.related.isEmpty {
-                item("related", "rectangle.stack", "相关推荐", "推荐") { chooseVideo(playback.related, "相关推荐") }
-            }
+            item("related", "rectangle.stack", "相关推荐", "推荐") { showRelated = true }
             Spacer(minLength: 18)
             item("repeat", "repeat.1", "单条循环", "循环", selected: model.prefs.loop) { model.prefs.loop.toggle() }
             if !playback.audio.isEmpty {
@@ -309,11 +313,51 @@ struct TVPlayer: View {
     }
     private func chooseAudio() {
         let list = playback.audio
-        let selection = playback.selectedAudio.flatMap { list.firstIndex(of: $0) }
-        menu = ChoiceMenu(title: "音轨", items: list, selected: selection) { playback.selectAudio(list[$0]) }
+        let selection = TVTrackMenu.audioIndex(list, selected: playback.selectedAudio, active: playback.activeAudio)
+        menu = ChoiceMenu(title: "音轨", items: list, selected: selection) { index in
+            if index != selection { playback.selectAudio(list[index]) }
+        }
     }
     private func chooseVideo(_ clips: [Clip], _ label: String) {
         menu = ChoiceMenu(title: label, items: clips.map(\.title), selected: nil) { model.play(clips[$0]) }
+    }
+
+    private var related: TVRelated {
+        TVRelated(items: playback.related, current: clip.id, blocked: Set(browse.options.blocked.keys),
+                  loading: playback.loadingRelated, failed: playback.relatedIssue != nil)
+    }
+
+    private func closeRelated() {
+        guard showRelated, model.player === playback else { return }
+        showRelated = false
+        reveal("related")
+    }
+
+    @ViewBuilder private var relatedPanel: some View {
+        switch related {
+        case .videos(let videos):
+            let choices = ChoiceMenu(title: "相关推荐", items: videos.map { $0.title.simplified(model.prefs.language) },
+                                     selected: nil) { index in
+                guard model.player === playback, case .videos(let current) = related,
+                      let next = current.first(where: { $0.id == videos[index].id }) else { return }
+                model.play(next)
+            }
+            TVChoicePanel(menu: choices, close: closeRelated)
+        case .loading:
+            TVSheet(title: "相关推荐", close: closeRelated) {
+                ProgressView("正在加载相关推荐…").frame(maxWidth: .infinity, minHeight: 120)
+            }
+        case .failed, .empty:
+            TVSheet(title: "相关推荐", subtitle: playback.relatedIssue ?? "暂时没有更多推荐视频。", close: closeRelated) {
+                TVRow("重新加载", icon: "arrow.clockwise") {
+                    guard model.player === playback, !playback.loadingRelated else { return }
+                    playback.loadRelated()
+                }
+                .accessibilityIdentifier("player.related.retry")
+                .focused($retryFocused)
+                .onAppear { retryFocused = true }
+            }
+        }
     }
 
     @ViewBuilder

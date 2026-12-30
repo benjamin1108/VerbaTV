@@ -1,3 +1,13 @@
+import Foundation
+
+enum CaptionTypography {
+    static func scale(available: CGFloat, measured: @autoclosure () -> CGFloat, fixed: Bool) -> CGFloat {
+        if fixed { return 1 }
+        return min(1, max(0.8, available / max(measured(), 1)))
+    }
+}
+
+#if canImport(UIKit)
 import SwiftUI
 
 /// Preview and playback share one layout. Only the media clock supplies live text.
@@ -53,20 +63,29 @@ struct CaptionSurface: View {
         let idx = (target ? StudioField.targetSize : .sourceSize).index(profile)
         #if os(iOS)
         let fontScale = max(unit, 0.64)
+        let fixed = false
         #else
         let fontScale = unit
+        let fixed = true
         #endif
         let size = (target ? CaptionPalette.targetSizes : CaptionPalette.sourceSizes)[idx] * fontScale
         let font = target ? VerbaType.target : VerbaType.source
         let color = CaptionPalette.colors[(target ? StudioField.targetColor : .sourceColor).index(profile)]
         let width = unit * (960 - 124)
         let kerning = size * (target ? 0.014 : 0.004)
-        let uiFont = UIFont(name: font, size: size) ?? .systemFont(ofSize: size)
-        let measured = (text as NSString).size(withAttributes: [.font: uiFont, .kern: kerning]).width
-        let ratio = min(1, max(0.8, width / max(measured, 1)))
+        func measuredWidth() -> CGFloat {
+            let uiFont = UIFont(name: font, size: size) ?? .systemFont(ofSize: size)
+            return (text as NSString).size(withAttributes: [.font: uiFont, .kern: kerning]).width
+        }
+        // Long TV captions wrap at the viewer's chosen size, including in the preview.
+        let ratio = CaptionTypography.scale(available: width, measured: measuredWidth(), fixed: fixed)
         return Text(verbatim: text)
             .font(.custom(font, fixedSize: size * ratio))
             .lineLimit(nil)
+            #if os(tvOS)
+            .minimumScaleFactor(1)
+            .allowsTightening(false)
+            #endif
             .kerning(kerning * ratio)
             .lineSpacing(0.04 * size)
             .foregroundStyle(color)
@@ -101,3 +120,4 @@ struct StudioPreview: View {
         }
     }
 }
+#endif

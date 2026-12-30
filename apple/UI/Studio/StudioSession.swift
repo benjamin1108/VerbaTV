@@ -42,6 +42,17 @@ final class StudioSession: ObservableObject {
             prompt = .key
             #endif
         case .model:
+            #if os(tvOS) && DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--tv-model-samples"), draft.key.isEmpty {
+                candidate = draft
+                let models = (1...15).map { index in
+                    ModelInfo(provider: draft.provider, id: "qwen-demo-\(index)",
+                              row: ["capabilities": ["TG"], "features": index == 15 ? ["structured-outputs"] : []])
+                }
+                presentModels(models, candidate: draft)
+                return
+            }
+            #endif
             if draft.key.isEmpty { edit(.key) }
             else { fetch(draft) }
         default:

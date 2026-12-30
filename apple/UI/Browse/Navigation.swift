@@ -142,7 +142,7 @@ final class BrowseState: ObservableObject {
     func show(_ next: BrowseRoute, push: Bool = false, from card: String? = nil) {
         if route != next && push {
             var snapshot: BrowseSnapshot?
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if let model = boundModel, model.profile.owner == owner, model.page == route.key,
                model.query == route.query { snapshot = BrowseSnapshot(model) }
             #endif
@@ -183,6 +183,12 @@ final class BrowseState: ObservableObject {
         filters = draft
         if route.key == "search" && !route.query.isEmpty { refresh() }
     }
+
+    #if os(tvOS)
+    func didRestoreFocus(_ key: String) {
+        if returnCard == key { returnCard = nil }
+    }
+    #endif
 
     func refresh() {
         pull?.cancel()

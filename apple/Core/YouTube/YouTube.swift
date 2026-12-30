@@ -42,17 +42,7 @@ struct YouTube {
         let home = context ?? HomeFeed(sources: .live(self))
         let result: Feed
         if page == "home" {
-            #if os(tvOS)
-            // The remote's guest screen deliberately focuses Search when YouTube
-            // returns no Home feed. Keep this entry point and its focus order.
-            if owner == "guest" {
-                result = try await publicRows(id: "FEwhat_to_watch", name: "推荐", tv: true)
-            } else {
-                result = try await home.load(preview: preview)
-            }
-            #else
             result = try await home.load(preview: preview)
-            #endif
         } else if page == "subscriptions" && home.sources.signedIn {
             result = try await home.subscriptions(home: false)
         } else if owner != "guest" && ["library", "playlists", "uploads", "playlist"].contains(page) {

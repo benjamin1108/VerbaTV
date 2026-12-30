@@ -77,6 +77,8 @@ final class VerbaModel: ObservableObject {
         #if DEBUG && targetEnvironment(simulator)
             #if os(iOS)
             configureReviewAccount()
+            #elseif os(tvOS)
+            configureTVReview()
             #endif
             simulateIfRequested()
         #endif
@@ -327,7 +329,12 @@ final class VerbaModel: ObservableObject {
         do {
             let newer = try await AppRelease.latest()
             Store.save("last.check", Date().timeIntervalSince1970)
+            #if os(tvOS)
+            update = newer.map { "发现 tvOS 公开版本 \($0)，请从 GitHub 获取并签名。" }
+                ?? "未发现更高的 tvOS 公开版本。本机签名的构建需单独核对。"
+            #else
             update = newer.map { "发现新版 \($0)，请从对应平台的 GitHub Release 获取并重新签名。" } ?? "已是最新版本"
+            #endif
         } catch {
             if !automatic { update = "无法检查更新，请稍后再试。" }
         }

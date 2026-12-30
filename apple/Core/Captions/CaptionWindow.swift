@@ -4,6 +4,8 @@ import Foundation
 /// Proof work can finish out of order, so only consecutive speech counts towards the lead.
 struct CaptionWindow {
     let timeline: Timeline
+    private let stabilizeEdges: Bool
+    private static let bridgeLimitMs = 160
     private var held: Cue?
     private var heldIndex: Int?
     private var text = ""
@@ -13,11 +15,45 @@ struct CaptionWindow {
     private(set) var reviewing = false
     private(set) var buffered = 0
     var started: Bool { previous >= 0 }
-    init(_ timeline: Timeline) { self.timeline = timeline }
+    init(_ timeline: Timeline) {
+        #if os(tvOS)
+        self.init(timeline, stabilizeEdges: true)
+        #else
+        self.init(timeline, stabilizeEdges: false)
+        #endif
+    }
+
+    init(_ timeline: Timeline, stabilizeEdges: Bool) {
+        self.timeline = timeline
+        self.stabilizeEdges = stabilizeEdges
+    }
+
+    // A tiny clock correction must not redisplay the preceding line. Only
+    // bridge to a known boundary, so real silence and the track end stay clear.
+    private func bridges(_ now: Int, held: Cue, raw: Int?, following: Int) -> Bool {
+        guard now >= held.end else { return false }
+        let cues = timeline.cues
+        var boundary = following < cues.count ? cues[following].start : Int.max
+        if let raw {
+            guard cues[raw].start < held.start else { return false }
+            boundary = min(boundary, cues[raw].end)
+        }
+        return boundary != Int.max && boundary - held.end <= Self.bridgeLimitMs
+    }
 
     mutating func at(_ now: Int, preview: String, proof: [Phrase?]?, complete: Bool) -> (String, String) {
         let (raw, following) = timeline.lookup(now)
         let discontinuity = previous >= 0 && (now < previous - 150 || now > previous + 1500)
+        if stabilizeEdges, !discontinuity {
+            if now < previous {
+                guard let held else { return ("", "") }
+                return (held.text, text)
+            }
+            if let held, bridges(now, held: held, raw: raw, following: following) {
+                previous = now
+                return (held.text, text)
+            }
+        }
         previous = now
         if let held, now >= held.start, now < held.end, merged || heldIndex == raw {
             let minimum = max(1200, min(2600, 65 * preview.utf16.count))

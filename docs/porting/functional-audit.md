@@ -1,5 +1,9 @@
 # Verba TV 跨平台功能审计
 
+## tvOS Build 8 增补
+
+[Apple TV 专项验收](tvos-build8-audit.md) 对照 Android 0.3.10（2511），记录首页、频道、遥控焦点、播放、字幕和更新。该端的构建号独立于移动版。
+
 ## iPhone 与 iPad Build 8 增补
 
 首页、订阅视频、频道、切号和播放返回以 [移动端首页复验](ios-home-acceptance.md) 为准。频道数量、登录页、构建成功和安装结果均不能证明用户看到了可播放的推荐。其余项保留下文的结论和限制。

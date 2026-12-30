@@ -1,5 +1,5 @@
 #!/bin/bash
-# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|chapter|buffered|refused|controls|pairing|login [DEVICE_CLIENT_FILE]
+# Isolated UI acceptance. Usage: bash apple/Scripts/test-tv.sh playback|chapter|buffered|refused|controls|pairing|home|delayed|pages|deep|player-channel|creator|subscription|duplicate|about|search|related|preview|models|login [DEVICE_CLIENT_FILE]
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
@@ -11,6 +11,19 @@ case "$1" in
   refused) scenario=testUnavailableChapterPreservesPlayback ;;
   controls) scenario=testControlSwitch; conditions="DEBUG VERBA_PLAYER_QA" ;;
   pairing) scenario=testPhonePrompt ;;
+  home) scenario=testHomePublic ;;
+  delayed) scenario=testHomeSlow ;;
+  pages) scenario=testHomePagedChannel ;;
+  deep) scenario=testHomeDeepChannel ;;
+  player-channel) scenario=testHomePlayerChannel ;;
+  creator) scenario=testHomeCreator ;;
+  subscription) scenario=testHomeUnknownSubscription ;;
+  duplicate) scenario=testHomeRepeated ;;
+  about) scenario=testHomeAbout ;;
+  search) scenario=testHomeSearchFromVideo ;;
+  related) scenario=testHomeRelatedPanel; conditions="DEBUG VERBA_PLAYER_QA" ;;
+  preview) scenario=testHomeStudioPreview ;;
+  models) scenario=testHomeModelScroll ;;
   login) scenario=testSignIn; test -f "$2" ;;
   *) exit 2 ;;
 esac

@@ -68,10 +68,31 @@ extension VerbaModel {
             guard account == profile.owner else { return }
             browseEpoch = UUID()
             subscriptions[clip.channelID] = enable
+            #if os(tvOS)
+            if !enable { removeTVSubscription(clip.channelID) }
+            #endif
             confirm(enable ? "已订阅频道" : "已取消订阅")
             await reloadSubscriptionsIfVisible()
         } catch {
             if account == profile.owner { self.error = error.localizedDescription }
         }
     }
+
+    #if os(tvOS) || os(macOS)
+    /// A failed refresh can retain the current feed. Remove confirmed cancellations
+    /// from subscription rows first, without treating the creator as blocked.
+    func removeTVSubscription(_ channel: String) {
+        guard !channel.isEmpty, page == "home" || page == "subscriptions" else { return }
+        sections = sections.compactMap { original in
+            guard original.id == "subscriptions" || original.id == "recent-uploads" else { return original }
+            var row = original
+            row.items.removeAll { $0.channelID == channel }
+            if case .uploads(let ids, let token) = row.next {
+                let remaining = ids.filter { $0 != channel }
+                row.next = remaining.isEmpty && token == nil ? nil : .uploads(channels: remaining, nextPage: token)
+            }
+            return row.items.isEmpty && row.next == nil ? nil : row
+        }
+    }
+    #endif
 }
