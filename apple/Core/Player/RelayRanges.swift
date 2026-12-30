@@ -44,13 +44,15 @@ final class RelayWindow {
     let blockSize: Int
     let bitrate: Int
     let audio: Bool
+    let audioSpacing: TimeInterval
     private(set) var total: Int?
     private(set) var mime: String?
     private var validator: String?
     private var bulkUntil = 0.0
     private var cache = [(span: Range<Int>, bytes: Data)]()
 
-    init(bitrate: Int, requested: Int, audio: Bool = false) {
+    init(bitrate: Int, requested: Int, audio: Bool = false, audioSpacing: TimeInterval = 0) {
+        self.audioSpacing = audio ? min(8, max(0, audioSpacing)) : 0
         self.audio = audio
         self.bitrate = bitrate
         segmented = requested != 1
@@ -152,6 +154,9 @@ struct RelaySample {
     var fallbacks = 0
     var failure: Int?
     var failedTrack = ""
+    #if os(tvOS) || os(macOS)
+    var failedRequest: RelayRefusal?
+    #endif
     var videoRequests = 0
     var audioRequests = 0
     var refused: Int? {

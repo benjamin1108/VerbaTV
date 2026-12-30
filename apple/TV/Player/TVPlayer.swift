@@ -240,8 +240,10 @@ struct TVPlayer: View {
                 let options = choices
                 menu = ChoiceMenu(title: "画质", items: options.map(SettingOptions.resolution),
                                   selected: options.firstIndex(of: model.prefs.quality)) { index in
-                    model.prefs.quality = options[index]
-                    playback.setQuality(options[index])
+                    let height = options[index]
+                    guard height != playback.preferences.quality else { return }
+                    model.prefs.quality = height
+                    playback.setQuality(height)
                 }
             }
             item("speed", "speedometer", "速度 " + rate, "速度 " + rate, kind: .setting, selected: speed != 1, action: chooseSpeed)
@@ -331,8 +333,12 @@ struct TVPlayer: View {
     }
     private func chooseAudio() {
         let list = playback.audio
-        let selection = playback.selectedAudio.flatMap { list.firstIndex(of: $0) }
-        menu = ChoiceMenu(title: "音轨", items: list, selected: selection) { playback.selectAudio(list[$0]) }
+        let current = playback.tvAudioLanguage ?? playback.selectedAudio
+        let selection = current.flatMap { list.firstIndex(of: $0) }
+        menu = ChoiceMenu(title: "音轨", items: list, selected: selection) { index in
+            guard index != selection else { return }
+            playback.selectAudio(list[index])
+        }
     }
     private func chooseVideo(_ clips: [Clip], _ label: String) {
         menu = ChoiceMenu(title: label, items: clips.map(\.title), selected: nil) { model.play(clips[$0]) }
@@ -347,7 +353,8 @@ struct TVPlayer: View {
                 QRCode(url: url).frame(width: 490, height: 490).frame(maxWidth: .infinity)
             }
         } else {
-            TVSheet(title: "暂时无法播放", subtitle: issue, width: 1080, close: model.closePlayer) {
+            let detail = [issue, playback.tvFailureDetail].filter { !$0.isEmpty }.joined(separator: "\n")
+            TVSheet(title: "暂时无法播放", subtitle: detail, width: 1080, close: model.closePlayer) {
                 TVRow("重试", icon: "arrow.clockwise", action: playback.retry)
                 TVRow("在 YouTube 中打开", icon: "arrow.up.forward.app") {
                     guard let url = URL(string: "youtube://" + target) else { showLink = true; return }

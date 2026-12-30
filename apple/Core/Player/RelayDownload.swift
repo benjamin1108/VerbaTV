@@ -134,6 +134,8 @@ private final class RelayDownload: @unchecked Sendable {
     private var suspended = false
     private var parallel = false
     private var resumedRange: Range<Int>?
+    private var nextAudioRead = 0.0
+    private var waitingForAudio = false
 
     var video: Bool { !window.audio }
     // Keep the loopback write queue short. Sending a whole prefetched block
@@ -197,6 +199,24 @@ private final class RelayDownload: @unchecked Sendable {
         task.resume()
     }
 
+    // One 1 MiB block covers about 65 s of 128 kbps audio. The local socket
+    // can accept the entire block long before the player consumes it. Pace
+    // only additional origin reads on that socket, never a new seek or cache
+    // hit. Keep the gap well below the demuxer's 20 s network timeout.
+    private func deferAudioRead() -> Bool {
+        guard !video, window.audioSpacing > 0 else { return false }
+        if waitingForAudio { return true }
+        let remaining = nextAudioRead - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0, let queue = session.delegateQueue.underlyingQueue else { return false }
+        waitingForAudio = true
+        queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
+            guard let self, !self.closed else { return }
+            self.waitingForAudio = false
+            self.schedule()
+        }
+        return true
+    }
+
     private func schedule() {
         guard parallel, !closed, inFlight < highWater else { return }
         // Stream the requested bytes immediately. Wait until the initial probe is
@@ -224,6 +244,11 @@ private final class RelayDownload: @unchecked Sendable {
                 upper = cached.lowerBound
             }
             if !blocks.isEmpty && (video ? current.active : current.audioActive) >= window.limit { return }
+            if deferAudioRead() { return }
+            if !video && window.audioSpacing > 0 {
+                let fraction = Double(upper - next) / Double(window.blockSize)
+                nextAudioRead = ProcessInfo.processInfo.systemUptime + fraction * window.audioSpacing
+            }
             if blocks.isEmpty && cursor == requested?.start { owner.prioritize(self) }
             var req = original
             req.setValue("bytes=\(next)-\(upper - 1)", forHTTPHeaderField: "Range")
@@ -242,6 +267,15 @@ private final class RelayDownload: @unchecked Sendable {
                    original.httpMethod != "HEAD" || [401, 403, 429].contains(http.statusCode) {
                     $0.failure = http.statusCode
                     $0.failedTrack = video ? "视频" : "音频"
+                    #if os(tvOS) || os(macOS)
+                    $0.failedRequest = RelayRefusal(
+                        status: http.statusCode, video: video, head: original.httpMethod == "HEAD",
+                        offset: block.span?.lowerBound ?? resumedRange?.lowerBound ?? requested?.start,
+                        speculative: blocks.first !== block, attached: conn != nil,
+                        active: video ? $0.active : $0.audioActive,
+                        videoBytes: $0.videoBytes, audioBytes: $0.audioBytes,
+                        videoRequests: $0.videoRequests, audioRequests: $0.audioRequests)
+                    #endif
                 }
             }
             if !sentHeader { forwardHeader(http) }

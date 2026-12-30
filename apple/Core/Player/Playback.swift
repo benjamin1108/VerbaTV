@@ -68,6 +68,11 @@ import UIKit
     private var captionClock: CaptionClock?
     @Published private(set) var selectedTrack: String?
     @Published private(set) var selectedAudio: String?
+    #if os(tvOS)
+    private(set) var tvAudioLanguage: String?
+    private(set) var tvFailureDetail = ""
+    private var tvTracks: TVMediaTracks?
+    #endif
     var activeAudio: String? {
         selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
     }
@@ -112,6 +117,11 @@ import UIKit
         disconnect()
         official = false
         pendingJump = nil
+        #if os(tvOS)
+        tvAudioLanguage = nil
+        tvFailureDetail = ""
+        tvTracks = nil
+        #endif
         stats = PlaybackStats()
         lastStatsTime = 0
         previousSample = RelaySample()
@@ -152,6 +162,12 @@ import UIKit
                     }
                     relay = bridge
                     stats = PlaybackStats(pair)
+                    #if os(tvOS)
+                    let audioTrack = pair.audio.flatMap { url in media.tracks.first { $0.directURL == url } }
+                    tvAudioLanguage = audioTrack?.language
+                    tvTracks = TVMediaTracks(pair: pair, videoItag: media.formats.first { $0.directURL == pair.video }?.itag,
+                                             audioItag: audioTrack?.itag)
+                    #endif
                     lastStatsTime = ProcessInfo.processInfo.systemUptime
                     let relayedPair = DirectMediaPair(
                         video: localURLs.video,
@@ -469,6 +485,14 @@ import UIKit
             return
         }
         av.pause()
+        #if os(tvOS) && canImport(Libmpv)
+        if let failure = relay?.sample.failedRequest, let tracks = tvTracks {
+            let report = TVMediaFailure(tracks: tracks, request: failure, hadFrame: firstFrame,
+                                        seeking: pendingJump != nil, concurrency: preferences.videoConcurrency)
+            tvFailureDetail = report.summary
+            report.save()
+        }
+        #endif
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         mpv?.shutdown()
         mpv = nil

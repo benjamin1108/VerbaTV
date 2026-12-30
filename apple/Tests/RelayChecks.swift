@@ -9,6 +9,8 @@ private final class TestOrigin: @unchecked Sendable {
     private let queue = DispatchQueue(label: "verba.tests.relay")
     private var pending: CheckedContinuation<URL, Error>?
     private var didTruncate = false
+    private var audioOffsets = [Int]()
+    var requestedAudioOffsets: [Int] { queue.sync { audioOffsets } }
 
     init() throws {
         var data = Data()
@@ -60,7 +62,9 @@ private final class TestOrigin: @unchecked Sendable {
                 conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
                 return
             }
-            if raw.hasPrefix("get /deny") {
+            let audio = raw.hasPrefix("get /audio-refusal ")
+            if audio { self.audioOffsets.append(range.start) }
+            if raw.hasPrefix("get /deny") || (audio && range.start > 0) {
                 let reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
                 return
@@ -141,10 +145,17 @@ extension Checks {
             let (data, response) = try await client.data(for: r)
             return (data, response as! HTTPURLResponse)
         }
-        for mode in ["normal", "short", "wrong", "deny", "single", "probe", "early", "attached", "seek"] {
-            let bridge = try DirectStreamRelay(video: url.appendingPathComponent(mode), audio: url,
+        for mode in ["normal", "short", "wrong", "deny", "single", "probe", "early", "attached", "seek",
+                     "audioFirst", "audioLater"] {
+            let audioURL: URL
+            switch mode {
+            case "audioFirst": audioURL = url.appendingPathComponent("deny")
+            case "audioLater": audioURL = url.appendingPathComponent("audio-refusal")
+            default: audioURL = url
+            }
+            let bridge = try DirectStreamRelay(video: url.appendingPathComponent(mode), audio: audioURL,
                                                userAgent: "Test", concurrency: mode == "single" ? 1 : 3)
-            let primed = ["early", "attached", "seek", "deny", "single"].contains(mode)
+            let primed = ["early", "attached", "seek", "deny", "single", "audioLater"].contains(mode)
             let local = try await bridge.start(prepareTracks: primed)
             defer { bridge.stop() }
             if mode == "single" {
@@ -184,6 +195,43 @@ extension Checks {
             }
             require(response.statusCode == 206 && data == origin.bytes, "exact ordered body including tail: \(mode)")
             require(response.expectedContentLength == Int64(data.count), "reconstructed length")
+            if mode == "audioFirst" {
+                let (_, http) = try await read(local.audio!, range: "bytes=0-")
+                let failed = bridge.sample
+                let request = failed.failedRequest
+                require(http.statusCode == 403 && failed.failedTrack == "音频" && request?.videoBytes == Int64(data.count) &&
+                        request?.audioBytes == 0 && request?.audioRequests == 1 && request?.offset == 0 &&
+                        request?.phase == "首段", "first audio request denied after successful video")
+            }
+            if mode == "audioLater" {
+                // The relay has already sent 206 locally when the second upstream range fails.
+                // The local client may therefore report an incomplete body instead of HTTP 403.
+                do {
+                    let (prefix, http) = try await read(local.audio!, range: "bytes=0-")
+                    require(http.statusCode == 206 && prefix == data.prefix(unit), "only the accepted audio prefix")
+                } catch let error as URLError where error.code == .networkConnectionLost {}
+                let failed = bridge.sample
+                require(failed.refused == 403 && failed.failedTrack == "音频" && failed.lastTransportError == 0,
+                        "the upstream audio refusal survives the local reader disconnect")
+                require(failed.videoBytes == data.count && failed.audioBytes == unit && failed.audioRequests == 2,
+                        "video and the first audio range both succeeded")
+                let request = failed.failedRequest
+                require(request?.videoBytes == sample.videoBytes && request?.videoRequests == sample.videoRequests &&
+                        request?.audioBytes == Int64(unit) && request?.audioRequests == 2,
+                        "freeze both tracks' counters at the audio refusal")
+                require(request?.status == 403 && request?.video == false && request?.offset == unit &&
+                        request?.attached == true && request?.speculative == false && request?.phase == "后续分段",
+                        "report the blocked range, not the initial demuxer offset")
+                for offset in [unit, 0] {
+                    let (_, duplicate) = try await read(local.audio!, range: "bytes=\(offset)-")
+                    require(duplicate.statusCode == 403, "denied audio stays denied after a reader reconnect")
+                }
+                let stopped = bridge.sample
+                require(stopped.retries == 0 && stopped.fallbacks == 0 && stopped.audioActive == 0 &&
+                        stopped.audioRequests == 2 && origin.requestedAudioOffsets == [0, unit],
+                        "no upstream audio request after refusal, even on rewind")
+                print("PASS independent audio 403 on first or later range, request attribution and denial latch")
+            }
             if mode == "single" { require(sample.peak == 1, "single mode has no speculative tasks") }
             if mode == "short" { require(sample.retries == 1, "repair a truncated response exactly once") }
             if mode == "wrong" { require(sample.fallbacks == 1 && sample.limit == 1, "reject wrong offset and resume serially") }
@@ -210,6 +258,43 @@ extension Checks {
                 require(head.isEmpty && headers.value(forHTTPHeaderField: "Content-Length") == "21", "HEAD stays HEAD")
             }
         }
+        // Simulate tvOS audio pacing on a shorter clock. Waits are per reader:
+        // another seek and a cached read must not be delayed by the pending timer.
+        let paced = try DirectStreamRelay(video: url, audio: url, userAgent: "Test",
+                                          concurrency: 3, audioSpacing: 0.9)
+        let pair = try await paced.start()
+        defer { paced.stop() }
+        let start = ProcessInfo.processInfo.systemUptime
+        async let pendingRead = read(pair.audio!, range: "bytes=0-1342177")
+        for _ in 0..<200 where paced.sample.audioBytes < unit || paced.sample.audioActive > 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        require(paced.sample.audioBytes == unit && paced.sample.audioRequests == 1,
+                "a fast first audio response must not trigger immediate lookahead")
+        let (cached, _) = try await read(pair.audio!, range: "bytes=1000-1999")
+        require(cached == origin.bytes.subdata(in: 1000..<2000) && paced.sample.audioRequests == 1,
+                "cached audio is available while pacing the next origin read")
+        let (jumped, _) = try await read(pair.audio!, range: "bytes=4000000-4000999")
+        require(jumped == origin.bytes.subdata(in: 4000000..<4001000) && paced.sample.audioRequests == 2,
+                "an independent seek must not wait for audio lookahead")
+        let (full, _) = try await pendingRead
+        require(full == origin.bytes.prefix(1342178) && paced.sample.audioRequests == 3 &&
+                ProcessInfo.processInfo.systemUptime - start >= 0.88, "resume paced audio in byte order")
+        let stopped = try DirectStreamRelay(video: url, audio: url, userAgent: "Test",
+                                             concurrency: 3, audioSpacing: 0.6)
+        let toStop = try await stopped.start()
+        let waiting = Task { try await read(toStop.audio!, range: "bytes=0-") }
+        for _ in 0..<200 where stopped.sample.audioBytes < unit || stopped.sample.audioActive > 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        require(stopped.sample.audioBytes == unit && stopped.sample.audioRequests == 1, "waiting for audio")
+        stopped.stop()
+        _ = await waiting.result
+        try await Task.sleep(for: .milliseconds(650))
+        require(stopped.sample.audioRequests == 1 && stopped.sample.audioActive == 0,
+                "stopped session cannot issue delayed requests")
+        print("PASS paced audio continuation, cached overlap, independent seek and timer cancellation")
+
         // Model an FFmpeg seek that opens a new range before closing the old one.
         let concurrent = try DirectStreamRelay(video: url.appendingPathComponent("overlap"),
                                                audio: nil, userAgent: "Test", concurrency: 2)
