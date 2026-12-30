@@ -1,6 +1,6 @@
 # Apple TV · tvOS 0.3.5 (8) 专项检查
 
-本次只更新 Apple TV。对照 Android TV 0.3.10（2511，`25763c2`）和共享主线 `46c8714`。移动版同号 Build 8 是独立的 iOS 目标。此处“通过”仅适用于对应测试环境。
+本节记录首轮 Apple TV 专项检查。后续 Apple TV 和移动真机的播放核验见 [共享播放问题复验](apple-playback-verification.md)。对照 Android TV 0.3.10（2511，`25763c2`）和共享主线 `46c8714`。移动版同号 Build 8 是独立的 iOS 目标。此处“通过”仅适用于对应测试环境。
 
 ## 版本为什么落后
 

@@ -8,6 +8,7 @@ final class Review: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
         if name.contains("testControlSwitch") || name.contains("testHome") { return }
         app.launchArguments = ["--tv-empty-home"]
         app.launch()

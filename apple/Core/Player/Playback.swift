@@ -71,6 +71,13 @@ import Foundation
         preferences = prefs
         self.profile = profile
         av.actionAtItemEnd = .pause
+        #if targetEnvironment(simulator)
+            // UI tests may open a clip repeatedly. Mute before attaching any item.
+            if ProcessInfo.processInfo.environment["VERBA_UI_TEST_MUTE"] == "1" {
+                av.isMuted = true
+                return
+            }
+        #endif
         #if os(tvOS) || os(iOS)
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         #endif
