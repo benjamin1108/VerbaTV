@@ -104,9 +104,22 @@ struct MobilePlayer: View {
             RoundAction("xmark", "关闭播放器", action: model.closePlayer)
             Text(clip.title.simplified(model.prefs.language)).font(.headline).lineLimit(1)
             Spacer(minLength: 0)
+            recommendations
             RoundAction("sparkles", "AI 双语字幕", highlighted: true) { panel = .studio }
             RoundAction("ellipsis", "更多操作") { panel = .menu(clip) }
         }
+    }
+
+    private var recommendations: some View {
+        Button { panel = .related } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "rectangle.stack.fill")
+                Text("相关推荐").font(.subheadline.weight(.medium))
+            }
+            .foregroundStyle(Color.snow).padding(.horizontal, 10).frame(height: 38)
+            .background(Color(rgb: 0x1B3041, alpha: 0.9), in: Capsule())
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).fixedSize().accessibilityLabel("相关推荐")
     }
 
     private var transport: some View {
@@ -169,12 +182,6 @@ struct MobilePlayer: View {
                         MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
                             .equatable()
                     }
-                    if !playback.related.isEmpty {
-                        Menu {
-                            ForEach(playback.related) { item in Button(item.title) { model.play(item) } }
-                        } label: { Image(systemName: "rectangle.stack").frame(width: 44, height: 44) }
-                        .accessibilityLabel("相关推荐")
-                    }
                     RoundAction("text.badge.plus", "播放队列") { panel = .queue }
                     RoundAction("bubble.left.and.bubble.right", "评论") { panel = .comments(clip) }
                     RoundAction("info.circle", "视频信息") { panel = .details(clip) }
@@ -190,36 +197,63 @@ struct MobilePlayer: View {
     private var tracks: some View {
         Menu {
             Button("AI 双语字幕") { panel = .studio }
-            Button(model.profile.configured ? "恢复 AI 双语字幕" : "关闭原生字幕") { playback.selectTrack(nil) }
+            Button { playback.selectTrack(nil) } label: {
+                trackLabel(model.profile.configured ? "恢复 AI 双语字幕" : "关闭原生字幕", selected: playback.selectedTrack == nil)
+            }
             Section("原生字幕") {
-                ForEach(playback.tracks, id: \.self) { track in Button(track) { playback.selectTrack(track) } }
+                ForEach(playback.tracks, id: \.self) { track in
+                    Button { playback.selectTrack(track) } label: { trackLabel(track, selected: playback.selectedTrack == track) }
+                }
             }
             if !playback.audio.isEmpty {
                 Section("音轨") {
-                    ForEach(playback.audio, id: \.self) { name in Button(name) { playback.selectAudio(name) } }
+                    ForEach(playback.audio, id: \.self) { name in
+                        Button { playback.selectAudio(name) } label: { trackLabel(name, selected: playback.activeAudio == name) }
+                    }
                 }
             }
         } label: { Image(systemName: "captions.bubble").frame(width: 44, height: 44) }
         .accessibilityLabel("字幕与音轨")
     }
 
+    @ViewBuilder private func trackLabel(_ name: String, selected: Bool) -> some View {
+        if selected { Label(name, systemImage: "checkmark") } else { Text(name) }
+    }
+
     private func official(width: CGFloat, height: CGFloat) -> some View {
         let compact = height < 480
-        let captionSpace: CGFloat = model.profile.configured ? min(136, max(68, height * 0.16)) : 0
+        let captions = model.profile.configured || playback.selectedTrack != nil
+        let captionSpace: CGFloat = captions ? min(136, max(68, height * 0.16)) : 0
         let available = max(120, height - 64 - captionSpace - (compact ? 0 : 56))
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 RoundAction("xmark", "关闭播放器", action: model.closePlayer)
-                Text("YouTube").font(.headline)
-                Spacer()
-                if let url { Link("在浏览器打开", destination: url).font(.subheadline).foregroundStyle(Color.seaGlass) }
-                RoundAction("sparkles", "AI 双语字幕", highlighted: true) { panel = .studio }
+                if width > 440 { Text("YouTube").font(.headline) }
+                Spacer(minLength: 0)
+                recommendations
+                RoundAction("text.badge.plus", "播放队列") { panel = .queue }
+                Menu {
+                    Button("AI 双语字幕", systemImage: "sparkles") { panel = .studio }
+                    Button { playback.selectTrack(nil) } label: {
+                        trackLabel(model.profile.configured ? "恢复 AI 双语字幕" : "关闭原生字幕",
+                                   selected: playback.selectedTrack == nil)
+                    }
+                    ForEach(playback.tracks, id: \.self) { track in
+                        Button { playback.selectTrack(track) } label: { trackLabel(track, selected: playback.selectedTrack == track) }
+                    }
+                    if let url { Link("在浏览器打开", destination: url) }
+                } label: {
+                    Image(systemName: "captions.bubble").frame(width: 44, height: 44)
+                }.accessibilityLabel("字幕与播放选项")
                 RoundAction("ellipsis", "更多操作") { panel = .menu(clip) }
             }.padding(.horizontal, 10).frame(height: 56)
             Spacer(minLength: 0)
             OfficialPlayer(playback: playback)
                 .frame(width: min(width, available * 16 / 9), height: min(available, width * 9 / 16))
-            if model.profile.configured {
+            if let message = playback.notice {
+                Text(message).font(.footnote).foregroundStyle(Color.secondaryText).lineLimit(2).padding(.horizontal)
+            }
+            if captions {
                 CaptionSurface(profile: subtitleProfile, source: playback.source, target: playback.translation)
                     .frame(width: min(width, captionSpace * 7.5), height: captionSpace)
             }

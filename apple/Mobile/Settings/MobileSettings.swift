@@ -75,6 +75,8 @@ struct MobileSettings: View {
 
 struct MobileSidebar: View {
     @EnvironmentObject private var browse: BrowseState
+    @EnvironmentObject private var model: VerbaModel
+    @State private var studio = false
     @Environment(\.dismiss) private var dismiss
     var editing = false
 
@@ -118,8 +120,14 @@ struct MobileSidebar: View {
                         }
                     }.foregroundStyle(browse.route.id == item.id ? Color.seaGlass : Color.snow)
                 }
-                NavigationLink("管理栏目和启动项") { MobileSidebar(editing: true) }
+                Section {
+                    NavigationLink { MobileAccounts() } label: { Label(model.account, systemImage: "person.crop.circle") }
+                    Button("AI 双语字幕", systemImage: "sparkles") { studio = true }
+                    NavigationLink { MobileSettings() } label: { Label("设置", systemImage: "gearshape") }
+                    NavigationLink("管理栏目和启动项") { MobileSidebar(editing: true) }
+                }
             }
         }.navigationTitle(editing ? "管理栏目" : "栏目")
+        .fullScreenCover(isPresented: $studio) { MobileStudio(model: model) { studio = false } }
     }
 }

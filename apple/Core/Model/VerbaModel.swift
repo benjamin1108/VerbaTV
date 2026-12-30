@@ -37,14 +37,33 @@ final class VerbaModel: ObservableObject {
     private var played = [Clip]()
     private var incognito = false
     private var removedDuringPlayback = false
-    var canLoadMore: Bool { cursor != nil && !isLoading }
-    private var page = "", query = "", cursor: String?
-    private var request = UUID()
+    @Published var loadingRows = Set<String>()
+    @Published var feedNotice: String?
+    @Published private(set) var accountRevision = 0
+    var page = "", query = "", searchParams: String?
+    var pager = ShelfPager()
+    var browseEpoch = UUID()
+    let visibleTitles = VisibleTitles()
+    var request = UUID()
+    var viewing = ViewingSuggestions()
+    var blockedChannels = Set<String>()
+    #if os(macOS) || (DEBUG && targetEnvironment(simulator))
+    var sourceOverride: HomeSources?
+    #endif
     private var loginID = UUID()
     private var automaticCheck: Task<Void, Never>?
     private var lastSave = Date.distantPast
-    private var api: YouTube { YouTube(prefs: prefs, owner: profile.owner) }
+    var api: YouTube { YouTube(prefs: prefs, owner: profile.owner) }
     private var owner: String { profile.owner }
+
+    #if os(macOS)
+    // Core checks must not open the keychain or initialize an actual account.
+    init(testSources: HomeSources) {
+        profile = Profile(owner: "isolated-tests")
+        prefs = Preferences(autoUpdate: false)
+        sourceOverride = testSources
+    }
+    #endif
 
     init() {
         #if os(tvOS)
@@ -56,69 +75,15 @@ final class VerbaModel: ObservableObject {
         let selected = Store.read("active", "guest")
         switchAccount(accounts.contains { $0.id == selected } ? selected : "guest")
         #if DEBUG && targetEnvironment(simulator)
+            #if os(iOS)
+            configureReviewAccount()
+            #endif
             simulateIfRequested()
         #endif
     }
 
-    private func localShelf(_ items: [Clip], _ label: String) -> [Shelf] {
+    func localShelf(_ items: [Clip], _ label: String) -> [Shelf] {
         items.isEmpty ? [] : [Shelf(id: page, title: label, items: items)]
-    }
-    func load(_ page: String, query: String = "", searchParams: String? = nil) async {
-        let id = UUID()
-        request = id
-        isLoading = true
-        defer { if id == request { isLoading = false } }
-        self.page = page
-        self.query = query
-        sections = []
-        cursor = nil
-        error = nil
-        if page == "history" {
-            sections = localShelf(history, "本机历史记录")
-            return
-        }
-        if page == "watchLater" {
-            sections = localShelf(later, "本机稍后观看")
-            return
-        }
-        if page == "search" && query.trimmed.isEmpty { return }
-        do {
-            let feed = try await api.feed(page, query: query, searchParams: searchParams)
-            guard id == request, !Task.isCancelled else { return }
-            sections = feed.shelves
-            for shelf in sections where shelf.id == "subscriptions" {
-                for item in shelf.items { subscriptions[item.channelID] = true }
-            }
-            cursor = feed.token
-            if page == "home" {
-                if !history.isEmpty {
-                    let recent = Shelf(id: "recent-local", title: "继续观看", items: Array(history.prefix(20)))
-                    sections.insert(recent, at: 0)
-                }
-                scheduleUpdate()
-            }
-        } catch {
-            guard id == request, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
-        }
-    }
-
-    func more() async {
-        guard !isLoading, let next = cursor else { return }
-        let id = request
-        isLoading = true
-        defer { if request == id { isLoading = false } }
-        do {
-            let result = try await api.feed(page, query: query, token: next)
-            guard id == request, !Task.isCancelled else { return }
-            var seen = Set(sections.flatMap { $0.items.map(\.id) })
-            let extra = result.items.filter { seen.insert($0.id).inserted }
-            cursor = extra.isEmpty ? nil : result.token
-            if sections.isEmpty { sections = result.shelves }
-            else { sections[sections.count - 1].items += extra }
-        } catch {
-            if request == id, !Task.isCancelled { self.error = error.localizedDescription }
-        }
     }
     func cancelLogin() {
         loginID = UUID()
@@ -139,7 +104,7 @@ final class VerbaModel: ObservableObject {
             let sameAccount = identity.id == owner
             switchAccount(identity.id)
             LoginReceipt.authorized.save()
-            if sameAccount { await load("home") }
+            if sameAccount { accountRevision &+= 1 }
             return nil
         } catch {
             guard id == loginID, !Task.isCancelled else { return "已取消登录。" }
@@ -153,11 +118,12 @@ final class VerbaModel: ObservableObject {
         cancelLogin()
         TranslationQueue.shared.reset()
         automaticCheck?.cancel()
-        request = UUID()
-        sections = []
-        isLoading = false
-        error = nil
-        cursor = nil
+        clearPage()
+        browseEpoch = UUID()
+        blockedChannels = []
+        #if os(macOS) || (DEBUG && targetEnvironment(simulator))
+        sourceOverride = nil
+        #endif
         played = []
         account = accounts.first { $0.id == id }?.name ?? "访客"
         profile = Profile(owner: id)
@@ -174,6 +140,7 @@ final class VerbaModel: ObservableObject {
         queue = Store.read("queue." + id, [])
         later = Store.read("later." + id, [])
         history = Store.read("history." + id, [])
+        viewing = Store.read("viewing." + id, ViewingSuggestions())
         bookmarks = Store.read("bookmarks." + id, [:])
         Store.save("active", id)
     }
@@ -186,7 +153,7 @@ final class VerbaModel: ObservableObject {
             try Vault.delete("profile." + id)
             accounts.removeAll { $0.id == id }
             Store.save("accounts", accounts)
-            for key in ["queue.", "later.", "history.", "bookmarks.", "verba.browse.v1.", "preferences."] {
+            for key in ["queue.", "later.", "history.", "bookmarks.", "viewing.", "verba.browse.v1.", "preferences."] {
                 UserDefaults.standard.removeObject(forKey: key + id)
             }
         } catch { self.error = error.localizedDescription }
@@ -236,9 +203,12 @@ final class VerbaModel: ObservableObject {
     }
     func forget(_ clip: Clip) {
         if active?.id == clip.id { removedDuringPlayback = true }
+        viewing.forget(clip.id)
+        Store.save("viewing." + owner, viewing)
         bookmarks[clip.id] = nil
         history.removeAll { $0.id == clip.id }
         saveHistory()
+        updateLocalRows()
     }
     private func saveHistory() {
         Store.save("bookmarks." + owner, bookmarks)
@@ -247,12 +217,13 @@ final class VerbaModel: ObservableObject {
     }
 
     func watched(_ clip: Clip) -> Double { bookmarks[clip.id]?.progress ?? 0 }
-    func play(_ clip: Clip) { begin(clip) }
-    func playFromStart(_ clip: Clip) { begin(clip, restart: true) }
+    func play(_ clip: Clip) { begin(clip, privateSession: incognito) }
+    func playFromStart(_ clip: Clip) { begin(clip, restart: true, privateSession: incognito) }
     func playPrivate(_ clip: Clip) { begin(clip, privateSession: true) }
     private func begin(_ clip: Clip, restart: Bool = false, privateSession: Bool = false, back: Bool = false) {
-        if let active, !back, !incognito { played.append(active) }
-        closePlayer()
+        if privateSession != incognito { played.removeAll() }
+        if let active, !back, !incognito, !privateSession { played.append(active) }
+        finishPlayback(refresh: false)
         incognito = privateSession
         removedDuringPlayback = false
         let old = bookmarks[clip.id]
@@ -274,20 +245,22 @@ final class VerbaModel: ObservableObject {
             } else if self.prefs.loop {
                 session?.seek(0)
                 session?.resume()
-            } else if self.prefs.autoplay || !self.queue.isEmpty {
-                self.next()
+            } else {
+                self.advance(automatic: true)
             }
         }
         session.start(at: position)
     }
-    func next() {
-        let list = sections.flatMap(\.items).filter { !$0.id.contains(":") }
-        let pos = list.firstIndex { $0.id == active?.id }
-        let next = queue.first ?? pos.flatMap { $0 + 1 < list.count ? list[$0 + 1] : nil } ?? player?.related.first
+    func next() { advance(automatic: false) }
+
+    private func advance(automatic: Bool) {
+        let next = PlaybackOrder.next(after: active?.id, queue: queue, list: sections.flatMap(\.items),
+                                      related: player?.related ?? [], blocked: blockedChannels,
+                                      autoplay: !automatic || prefs.autoplay)
         if let next {
-            if queue.first?.id == next.id { removeQueued(next) }
+            if queue.contains(where: { $0.id == next.id }) { removeQueued(next) }
             begin(next, privateSession: incognito)
-        } else {
+        } else if !automatic || prefs.autoplay {
             player?.show("已到列表末尾")
         }
     }
@@ -306,11 +279,23 @@ final class VerbaModel: ObservableObject {
         saveHistory()
     }
     func closePlayer() {
+        finishPlayback(refresh: true)
+        played.removeAll()
+    }
+
+    private func finishPlayback(refresh: Bool) {
+        guard let player else { return }
         record()
-        player?.stop()
-        player = nil
+        if !incognito, !removedDuringPlayback, player.firstFrame, player.position >= 1,
+           !player.related.isEmpty, let active, history.contains(where: { $0.id == active.id }) {
+            viewing.remember(player.related, after: active.id)
+            Store.save("viewing." + owner, viewing)
+        }
+        player.stop()
+        self.player = nil
         active = nil
         incognito = false
+        if refresh { updateLocalRows() }
     }
 
     func reloadSubscriptionsIfVisible() async {
@@ -329,7 +314,7 @@ final class VerbaModel: ObservableObject {
         return result
     }
 
-    private func scheduleUpdate() {
+    func scheduleUpdate() {
         automaticCheck?.cancel()
         guard prefs.autoUpdate, Date().timeIntervalSince1970 - Store.read("last.check", 0.0) > 21600 else { return }
         automaticCheck = Task {

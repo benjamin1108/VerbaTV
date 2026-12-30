@@ -1,6 +1,24 @@
 import Foundation
 
 extension VerbaModel {
+    func creator(for clip: Clip) async -> Clip? {
+        guard clip.hasVideoID, clip.channelID.isEmpty else { return clip }
+        let owner = profile.owner
+        guard let root = try? await api.post("next", ["videoId": clip.id]),
+              !Task.isCancelled, owner == profile.owner,
+              let resolved = FeedParser.withCreator(clip, from: root) else { return nil }
+        var rows = sections
+        for index in rows.indices {
+            if let position = rows[index].items.firstIndex(where: { $0.id == clip.id && $0.channelID.isEmpty }) {
+                rows[index].items[position].channelID = resolved.channelID
+                rows[index].items[position].channel = resolved.channel
+            }
+        }
+        sections = rows
+        if active?.id == clip.id { active = resolved }
+        return resolved
+    }
+
     func readInteractions(_ clip: Clip) async {
         let account = profile.owner
         guard account != "guest" else { return }
@@ -48,6 +66,7 @@ extension VerbaModel {
         do {
             try await GoogleAuth.shared.subscribe(clip.channelID, enable, owner: account)
             guard account == profile.owner else { return }
+            browseEpoch = UUID()
             subscriptions[clip.channelID] = enable
             confirm(enable ? "已订阅频道" : "已取消订阅")
             await reloadSubscriptionsIfVisible()

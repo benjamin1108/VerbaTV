@@ -75,3 +75,14 @@ struct ClipCard: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+extension View {
+    @MainActor func observeTitle(_ clip: Clip, model: VerbaModel) -> some View {
+        onChange(of: model.isLoading, initial: true) { _, busy in
+            if !busy { model.visibleTitles.request(clip, model: model) }
+        }
+        .onChange(of: clip.id) { _, _ in
+            if !model.isLoading { model.visibleTitles.request(clip, model: model) }
+        }
+    }
+}

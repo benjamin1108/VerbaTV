@@ -1,5 +1,9 @@
 # Verba TV 跨平台功能审计
 
+## iPhone 与 iPad Build 8 增补
+
+首页、订阅视频、频道、切号和播放返回以 [移动端首页复验](ios-home-acceptance.md) 为准。频道数量、登录页、构建成功和安装结果均不能证明用户看到了可播放的推荐。其余项保留下文的结论和限制。
+
 ## 判定方法
 
 对照 Android `d351ee0` 的可达调用链及后续主线 `14289fe`（0.3.5）审查 tvOS 与 iOS。以下新增差异优先于旧基线。源路径精确到类和方法，行号取该提交。完整基线、阈值和界面尺寸见 [Android 移植说明](android-to-tvos.md)、[Android 方法索引](android-index.md) 和 [移动端移植说明](tvos-to-ios.md)。
@@ -20,8 +24,8 @@
 | A05 P1 | P/BrowsePresenter:203、242、368、556、596、973 | 部分。UI/Browse/Navigation 管理顺序、隐藏、启动、固定、屏蔽。频道动态、通知、分层频道网格、独立改名及订阅位置恢复不足。儿童栏目只代表内容入口 | 固定频道与列表，重排，设置为启动项后重启。隐藏启动项需回首页。取消固定再重试。点击没有权限的栏目要可退出或登录 |
 | A06 P1 | P/SearchPresenter:119、171、207、264、435 | 部分。系统键盘听写，最近 24 词、清空和逐条移除，本机存储按账号隔离。云搜索建议、频道内搜索、语音首条自动播放未移植 | 快速提交两个词后立即返回。后提交词应生效。频道和播放列表不能误当视频。关闭历史再检索，验证未新增词条 |
 | A07 P1 | P/SearchPresenter:332–429，[SearchFilterHelper](../../MediaServiceCore/youtubeapi/src/main/java/com/liskovsoft/youtubeapi/search/SearchFilterHelper.java) | 已实现五组服务端筛选。TVSearchFilters 和 MobileSearchFilters 共用 SearchFilters.params。首批由 YouTube.feed 发送，续页沿用 continuation。按字段组合，避免稀疏查表丢失过滤条件。频道和播放列表禁用视频时长与特征 | 选择本周、4 至 20 分钟、直播和 4K，应用并检查服务响应。切频道，时长和特征应清除。进入子页后返回保留筛选，重置后请求不含 params。检查取消不会修改上次结果 |
-| A08 P1 | P/BrowsePresenter:861、927、1234，P/SearchPresenter:207 | 部分。VerbaModel.more 以单一游标去重追加到最后一组。Android 支持逐组游标。YouTube.feed 切换备用请求上下文后禁用后续分页 | 多行首页与搜索分别滚动到末尾，按 ID 核对去重。空页、重复游标、网络故障、全部被屏蔽时要有可辨别的结束或重试行为 |
-| A09 P0 | P/BrowsePresenter:1130–1138，P/VideoMenuPresenter:164、181、202 | 部分。Core/Account/AccountFeed 通过登录账号读取订阅频道、媒体库、上传与播放列表，保留订阅频道分页，另由 SubscriptionVideos 取相关度靠前的至多六个频道，各取五条，按发布日期倒序去重。首页叠加本机继续观看和订阅频道。TVClipMenu、MobileClipActions 打开后通过 Interactions 读取状态。GoogleAuth.subscribe、rate 写后回读，确认后打勾并提示 3 秒。订阅频道与 Android 多层动态流仍有差异 | 获授权后读取订阅，交叉核对同账号的频道。测试订阅、取消、拒绝授权、失效刷新和重复点击。只看到登录成功或菜单出现均无法判定写入成功 |
+| A08 P1 | P/BrowsePresenter:861、927、1234，P/SearchPresenter:207 | Build 8 逐组分页。ShelfPager 独立跟踪每行的来源和已见游标，分别追加频道、上传视频及公开列表。各行可重试，重复页有自动请求上限 | 多行首页与搜索分别滚动到末尾，按 ID 核对去重。空页、重复游标、网络故障、全部被屏蔽时要有可辨别的结束或重试行为 |
+| A09 P0 | P/BrowsePresenter:1130–1138，P/VideoMenuPresenter:164、181、202 | 部分。Core/Account/AccountFeed 通过登录账号读取订阅频道、媒体库、上传与播放列表，频道与上传分别分页。SubscriptionVideos 分批读取频道的近期视频，单批六个频道，每频道最多五条。HomeFeed 按未看和发布者交错排序，保留独立的公开推荐、最近观看推荐和继续观看。TVClipMenu、MobileClipActions 打开后通过 Interactions 读取状态。GoogleAuth.subscribe、rate 写后回读，确认后打勾并提示 3 秒。订阅频道与 Android 多层动态流仍有差异 | 获授权后读取订阅，交叉核对同账号的频道。测试订阅、取消、拒绝授权、失效刷新和重复点击。只看到登录成功或菜单出现均无法判定写入成功 |
 | A10 P1 | P/VideoMenuPresenter:222、241、257，P/BaseMenuPresenter | 部分。播放、从头、无痕、频道、详情、分享、本机稍后看、屏蔽及队列可用。缺远端列表增删改、最近列表、不感兴趣、直播提醒、移除通知等 | 访客和登录态分别长按普通视频、频道、列表。确认操作匹配对象，取消订阅和删除本机历史有确认。另一个设备不应被描述为已同步本机操作 |
 
 ## 播放、历史、异常及交互
@@ -31,7 +35,7 @@
 | B01 P0 | K/VideoLoaderController:223、267、285 | 部分。YouTube.player、Movie、LocalStream、Playback.start、PlaybackSurface 处理直接源和可用的分离音视频轨。播放媒体请求与浏览账号授权分开，无法保证需授权、需验证或地区限制视频 | 同一设备测试短片、长片、直播、点播、不可播放内容，记录首帧、声音、60 秒后播放点与跳转。逐项核验音画同步和实际选轨。不能把请求返回、进度条或外部跳转作为首帧 |
 | B02 P0 | K/SabrRefresherController:177–269 和 ErrorFixerController | 部分。Playback.tick 超时监测，临时或过期故障有限重试。没有覆盖 Android 所有源刷新和重连路径。普通播放错误页保留用户主动选择的入口。章节跳转不切换播放器 | 断网后恢复、暂停后恢复、长时间观看及临时源过期。验证错误清楚、位置保留、没有双音轨或无限重试。官方网页与外部打开分别记录结果，不计作原生播放 |
 | B03 P1 | K/VideoStateController:186、200、219、276 | 部分。VerbaModel.record 按首次有效首帧、1 秒、10 秒、剩余不足 3 秒、360 秒短片及直播分支处理，本机历史最多 250。缺云端足迹写回、直播边缘和按频道倍速记忆 | 359/360 秒视频分别测试短片记忆。播放距末尾 2.9/3.1 秒退出重开。无痕播放不应新建记录或恢复已有位置。删除播放中视频的历史后再退出验证不会复生 |
-| B04 P1 | K/VideoLoaderController:143–206，P/VideoMenuPresenter | 部分。next、previous、循环、队列最多 200。无队列时从浏览结果或相关推荐取下一条。多种播放顺序、跨会话上一条与远端队列同步不足 | A、B、C 入队，开启和关闭自动播放，分别正常及无痕播放。确保不会重复首项、遗漏最后一项或在切换身份后沿用旧队列 |
+| B04 P1 | K/VideoLoaderController:143–206，P/VideoMenuPresenter | 部分。next、previous、循环、队列最多 200。手动下一条或启用自动播放时，队列为空则从浏览结果或相关推荐取下一条。已关闭自动播放时，仅显式队列可继续。多种播放顺序、跨会话上一条与远端队列同步不足 | A、B、C 入队，开启和关闭自动播放，分别正常及无痕播放。确保不会重复首项、遗漏最后一项或在切换身份后沿用旧队列 |
 | B05 P1 | K/PlayerUIController:119、150、195、266、322、406 | 部分。TVPlayer 处理焦点及遥控器，MobilePlayer 处理单击、双击、拖动、横向工具栏。画质、倍速、CC、音轨、章节、循环、填充、静音和系统允许的画中画可达。缺完整快进加速、缩略图时间轴、旋转、调光、逐按钮自定义和统计 | 暂停时切画质、音轨、字幕并旋转，确认不丢进度、不重复音频。移动端只点滑块不拖动时不能跳到零。电视打开菜单、层级返回、回首页后检查焦点 |
 | B05a P0 | R/layout/lb_playback_transport_controls_row.xml 和 K/PlayerUIController | TVPlayer 顺序为标题频道、主要播放操作、时间轴和工具。快进快退数字跟随设定，字幕、画质、速度和次级工具保留文字。TVTransportLabel 对系统图标检查可用性，主播放键缺图回退文字。播放时字幕与工具区避让。TVMenuCapture 按窗口处理系统 Menu，TVSelectButton 在长按松开后弹出面板；退出恢复原列表焦点 | 无历史首启，搜索短片首播后直接 Menu，重新播放暂停，逐层返回，原卡片长按 1.2 秒后返回。检查进度跳转、画质、字幕、长按字幕开工作台，返回焦点和前台状态。长标题、同时有队列和画中画的最宽布局及遥控器物理操作须上机复测 |
 | B05b P0 | K/PlayerUIController、K/VideoStateController 和 Android 章节菜单 | 部分。TVPlayer 和 MobileChapterMenu → Playback.seekChapter → SegmentStore.prepareChapter。按音视频各自的索引定位，拒绝后保留原进度。服务端不返回目标媒体时无法完成原生跳转 | 选章后核对画面、时钟、暂停状态和返回位置。将 6:00 成功跳转和 6:00 被拒后恢复原播放分成独立用例。后者通过不能替代前者 |

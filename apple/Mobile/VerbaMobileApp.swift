@@ -16,7 +16,7 @@ struct VerbaMobileApp: App {
 }
 
 enum MobilePanel: Identifiable {
-    case studio, settings, filters, accounts, login, sidebar, queue, menu(Clip), comments(Clip), details(Clip), share(Clip)
+    case studio, settings, filters, accounts, login, sidebar, queue, related, menu(Clip), comments(Clip), details(Clip), share(Clip)
     var id: String {
         switch self {
         case .studio: return "studio"
@@ -26,6 +26,7 @@ enum MobilePanel: Identifiable {
         case .login: return "login"
         case .sidebar: return "sidebar"
         case .queue: return "queue"
+        case .related: return "related"
         case .menu(let clip): return "menu-" + clip.id
         case .comments(let clip): return "comments-" + clip.id
         case .details(let clip): return "details-" + clip.id
@@ -85,6 +86,7 @@ struct MobileSheet: View {
     @EnvironmentObject private var browse: BrowseState
     @EnvironmentObject private var model: VerbaModel
     @Environment(\.dismiss) private var dismiss
+    @State private var issue: String?
     let item: MobilePanel
     @Binding var deferred: (() -> Void)?
     var body: some View {
@@ -99,7 +101,9 @@ struct MobileSheet: View {
                     case .settings: MobileSettings()
                     case .accounts: MobileAccounts()
                     case .sidebar: MobileSidebar()
-                    case .queue: MobileQueue()
+                    case .queue: MobileQueue(deferred: $deferred)
+                    case .related:
+                        if let player = model.player { MobileRecommendations(player: player, deferred: $deferred) }
                     case .menu(let clip): MobileClipActions(clip: clip, deferred: $deferred)
                     case .comments(let clip): MobileClipInfo(clip: clip, comments: true)
                     case .details(let clip): MobileClipInfo(clip: clip, comments: false)
@@ -112,6 +116,10 @@ struct MobileSheet: View {
                     ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
                 }
             }
+            .onChange(of: model.error) { _, error in issue = error }
+            .alert("Verba TV", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
+                Button("好") { issue = nil; model.error = nil }
+            } message: { Text(issue ?? "") }
             .scrollContentBackground(.hidden)
             .background(Color.ink)
         }

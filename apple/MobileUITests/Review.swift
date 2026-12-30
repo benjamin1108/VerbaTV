@@ -111,9 +111,25 @@ final class Review: XCTestCase {
         let close = app.buttons["关闭"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 4))
         close.tap()
-        app.buttons["取消"].firstMatch.tap()
+        let cancel = app.buttons["取消"].firstMatch
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         XCUIDevice.shared.orientation = .portrait
-        app.buttons["搜索"].firstMatch.tap()
+        // An orientation notification can arrive while XCTest still has the landscape hit point.
+        let search = app.buttons["搜索"].firstMatch
+        var priorFrame = CGRect.null
+        let stableHeader = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = self.app.frame
+            guard bounds.height > bounds.width, search.exists, search.isHittable else {
+                priorFrame = .null
+                return false
+            }
+            let frame = search.frame
+            defer { priorFrame = frame }
+            return !frame.isEmpty && frame == priorFrame && frame.midY < bounds.minY + bounds.height / 4
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stableHeader], timeout: 6), .completed)
+        search.tap()
         let filters = app.buttons["筛选"].firstMatch
         XCTAssertTrue(filters.waitForExistence(timeout: 6))
         filters.tap()
@@ -191,3 +207,250 @@ final class Review: XCTestCase {
         XCTFail("Google did not present the Verba TV account entry page")
     }
 }
+
+#if targetEnvironment(simulator)
+/// The fixture only replaces discovery and collection data. The normal UI,
+/// remote video, recommendations, and AVPlayer run throughout these tests.
+final class HomeReview: XCTestCase {
+    private let app = XCUIApplication(bundleIdentifier: "dev.luma.verba.mobile")
+    private var hero: XCUIElement { app.buttons["home.featured"].firstMatch }
+    private var allUploads: XCUIElement { app.buttons["expand.recent-uploads"].firstMatch }
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    private func launch(_ options: String...) {
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + options
+        app.launch()
+        XCTAssertTrue(app.buttons["栏目"].firstMatch.waitForExistence(timeout: 25))
+    }
+
+    private func snapshot(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    private func pauseNative() {
+        XCTAssertTrue(app.sliders["播放位置"].waitForExistence(timeout: 24))
+        let pause = app.buttons["暂停"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        // Wait for actual playback before checking the app's >=1 s history rule.
+        let mark = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0:0[1-7]")).firstMatch
+        XCTAssertTrue(mark.waitForExistence(timeout: 5))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
+
+    func testFreshPublicHome() {
+        launch()
+        XCTAssertTrue(hero.waitForExistence(timeout: 40))
+        let predicate = NSPredicate(format: "identifier BEGINSWITH 'expand.' AND identifier != 'expand.recent-local'")
+        let row = app.buttons.matching(predicate).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 35))
+        XCTAssertTrue(hero.isHittable)
+        snapshot("home-portrait")
+        row.tap()
+        let video = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'clip.'")).firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
+        XCTAssertTrue(video.isHittable)
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(video.waitForExistence(timeout: 8))
+        snapshot("all-landscape")
+        app.buttons["返回"].firstMatch.tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 10))
+        snapshot("home-landscape")
+    }
+
+    func testSignedInHomeAndPlayer() {
+        launch("--verba-review-home")
+        XCTAssertTrue(hero.waitForExistence(timeout: 10))
+        XCTAssertTrue(hero.label.contains("Me at the zoo"))
+        XCTAssertTrue(allUploads.exists)
+        XCTAssertTrue(app.buttons["expand.subscriptions"].firstMatch.exists)
+        XCTAssertTrue(hero.isHittable)
+        snapshot("subscribed-home")
+        hero.tap()
+        pauseNative()
+        let related = app.buttons["相关推荐"].firstMatch
+        XCTAssertTrue(related.isHittable)
+        related.tap()
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'related.'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        snapshot("related")
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭播放器"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["关闭播放器"].firstMatch.tap()
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["expand.viewing-suggestions"].firstMatch.waitForExistence(timeout: 8))
+        snapshot("after-viewing")
+        app.buttons["栏目"].firstMatch.tap()
+        let subscriptions = app.buttons["订阅"].firstMatch
+        XCTAssertTrue(subscriptions.waitForExistence(timeout: 8))
+        subscriptions.tap()
+        let upload = app.buttons["clip.jNQXAC9IVRw"].firstMatch
+        XCTAssertTrue(upload.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["expand.subscriptions"].firstMatch.exists)
+        XCTAssertTrue(upload.isHittable)
+        snapshot("subscription-uploads")
+        upload.tap()
+        pauseNative()
+        app.buttons["关闭播放器"].firstMatch.tap()
+        XCTAssertTrue(upload.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["expand.subscriptions"].firstMatch.exists)
+    }
+
+    func testCreatorAndChannelReturn() {
+        launch("--verba-review-home", "--verba-review-no-creator")
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 12))
+        let actions = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        let channel = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 24))
+        XCTAssertTrue(app.buttons["在本机屏蔽频道"].firstMatch.exists)
+        channel.tap()
+        let back = app.buttons["返回"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["clip.jNQXAC9IVRw"].firstMatch.waitForExistence(timeout: 24))
+        back.tap()
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 10))
+    }
+
+    private func openThirdPage() -> XCUIElement {
+        launch("--verba-review-home", "--verba-review-pages", "--verba-review-no-creator")
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 15))
+        allUploads.tap()
+        let last = app.buttons["clip.jNQXAC9IVRw"].firstMatch
+        let grid = app.scrollViews["home.expanded"].firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        XCTAssertFalse(last.isHittable)
+        for _ in 0..<24 {
+            if last.exists && last.isHittable { break }
+            let more = app.buttons["more.recent-uploads"].firstMatch
+            if more.exists && more.isHittable { more.tap() } else { grid.swipeUp(velocity: .fast) }
+        }
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertTrue(last.isHittable)
+        return last
+    }
+
+    func testThirdPageChannelAndReturn() {
+        let last = openThirdPage()
+        let grid = app.scrollViews["home.expanded"].firstMatch
+        let before = last.frame.midY
+        let frame = last.frame
+        let actions = app.buttons.matching(NSPredicate(format: "label == %@", "更多操作")).allElementsBoundByIndex
+        let target = actions.first { button in
+            let point = CGPoint(x: button.frame.midX, y: button.frame.midY)
+            return frame.contains(point) && button.isHittable
+        }
+        guard let target else { return XCTFail("Missing action button on the third page") }
+        target.tap()
+        let channel = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 24))
+        channel.tap()
+        XCTAssertTrue(grid.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(last.waitForExistence(timeout: 24))
+        app.buttons["返回"].firstMatch.tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        XCTAssertTrue(last.waitForExistence(timeout: 8))
+        XCTAssertTrue(last.isHittable)
+        XCTAssertTrue(app.buttons["clip.testing0212"].firstMatch.exists)
+        XCTAssertEqual(last.frame.midY, before, accuracy: app.frame.height * 0.12)
+    }
+
+    func testThirdPageAndReturn() {
+        let last = openThirdPage()
+        let before = last.frame.midY
+        last.tap()
+        pauseNative()
+        app.buttons["关闭播放器"].firstMatch.tap()
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertTrue(last.isHittable)
+        XCTAssertTrue(app.buttons["clip.testing0212"].firstMatch.exists)
+        XCTAssertEqual(last.frame.midY, before, accuracy: app.frame.height * 0.12)
+        app.buttons["返回"].firstMatch.tap()
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 8))
+    }
+
+    func testSidebarAndPreviewSetting() {
+        launch("--verba-review-home")
+        XCTAssertTrue(hero.waitForExistence(timeout: 12))
+        app.buttons["栏目"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["栏目"].firstMatch.waitForExistence(timeout: 8))
+        let settings = app.collectionViews.buttons["设置"].firstMatch
+        for _ in 0..<5 {
+            if settings.exists && settings.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(settings.isHittable)
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["设置"].firstMatch.waitForExistence(timeout: 6))
+        let spotlight = app.switches["首页首排预览"].firstMatch
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<4 {
+            if spotlight.exists && spotlight.isHittable && spotlight.frame.maxY < form.frame.maxY - 12 { break }
+            form.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(spotlight.isHittable)
+        XCTAssertFalse(app.collectionViews.buttons["设置"].firstMatch.exists)
+        XCTAssertEqual(spotlight.value as? String, "1")
+        // SwiftUI exposes the whole label row as a switch. Tap the control.
+        spotlight.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -27, dy: 0)).tap()
+        XCTAssertEqual(spotlight.value as? String, "0")
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(app.navigationBars["栏目"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(hero.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["clip.jNQXAC9IVRw"].firstMatch.isHittable)
+    }
+
+    func testChannelOnlyShowsRetry() {
+        launch("--verba-review-home", "--verba-review-outage")
+        let retry = app.buttons["重试"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(hero.exists)
+        XCTAssertTrue(app.buttons["expand.subscriptions"].firstMatch.exists)
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 12))
+        XCTAssertTrue(allUploads.exists)
+    }
+
+    func testRefreshFailureRetainsVideo() {
+        launch("--verba-review-home", "--verba-review-refresh-failure")
+        XCTAssertTrue(hero.waitForExistence(timeout: 12))
+        let start = hero.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        start.press(forDuration: 0.12, thenDragTo: end)
+        XCTAssertTrue(app.staticTexts["刷新失败，已保留当前推荐。"].waitForExistence(timeout: 10))
+        XCTAssertTrue(hero.isHittable)
+        XCTAssertTrue(allUploads.exists)
+    }
+
+    func testSwitchAccountDuringFetch() {
+        launch("--verba-review-home", "--verba-review-late-account")
+        app.buttons["账号"].firstMatch.tap()
+        let guest = app.buttons["访客"].firstMatch
+        XCTAssertTrue(guest.waitForExistence(timeout: 10))
+        guest.tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 40))
+        // The delayed loader ignores cancellation for eight seconds.
+        let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == 1"), object: allUploads)
+        stale.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [stale], timeout: 9), .completed)
+        XCTAssertFalse(allUploads.exists)
+        XCTAssertFalse(app.buttons["expand.subscriptions"].firstMatch.exists)
+    }
+}
+#endif

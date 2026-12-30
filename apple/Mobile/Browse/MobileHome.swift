@@ -8,7 +8,7 @@ struct MobileHome: View {
     @State private var loading = true
     @State private var showDots = false
     @State private var lastHome: Date?
-    @State private var spotlight: Clip?
+    @State private var loadedRevision: Int?
     @State private var error: String?
     @FocusState private var typing: Bool
 
@@ -30,7 +30,7 @@ struct MobileHome: View {
                     header(w)
                     if !welcome {
                         if route.key == "search" { searchBar }
-                        if loading {
+                        if loading && groups.isEmpty {
                             ZStack {
                                 if showDots { WaitingDots(unit: 1.25, small: false) }
                             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -45,6 +45,7 @@ struct MobileHome: View {
         }
         .foregroundStyle(Color.snow)
         .task(id: browse.revision) { await load() }
+        .onChange(of: model.accountRevision) { _, _ in browse.refresh() }
         .onChange(of: phase) { _, value in
             if value == .active, panel == nil, model.active == nil, route == .home, let lastHome,
                Date().timeIntervalSince(lastHome) > 10_800 { browse.refresh() }
@@ -58,6 +59,8 @@ struct MobileHome: View {
     }
 
     private func load() async {
+        let revision = browse.revision
+        guard loadedRevision != revision else { return }
         loading = true
         showDots = false
         let timer = Task { @MainActor in
@@ -66,36 +69,44 @@ struct MobileHome: View {
         }
         defer { timer.cancel() }
         await browse.load(model)
-        guard !Task.isCancelled else { return }
-        spotlight = browse.shelves(model).first?.items.first
+        guard !Task.isCancelled, revision == browse.revision else { return }
+        loadedRevision = revision
         if route == .home { lastHome = Date() }
         loading = false
+        if browse.shelves(model).isEmpty {
+            MobileHomeReceipt.capture(model, browse: browse, phase: phase, mounted: false)
+        }
         typing = route == .search
     }
 
     private func header(_ width: CGFloat) -> some View {
         HStack(spacing: width > 680 ? 10 : 2) {
-            if browse.canGoBack {
-                RoundAction("chevron.left", "返回") { browse.back() }
-            }
-            RoundAction("line.3.horizontal", "栏目") { panel = .sidebar }
-            if width > 680 {
-                Text(route.title).font(.headline).lineLimit(1).padding(.horizontal, 6)
-            } else if route == .home {
-                VerbaBrand(unit: width > 370 ? 0.80 : 0.67).padding(.leading, 4)
+            if let expanded = browse.expanded, let row = browse.shelves(model).first(where: { $0.id == expanded }) {
+                RoundAction("chevron.left", "返回") { browse.expanded = nil }
+                Text(row.title).font(.headline).lineLimit(1)
             } else {
-                Text(route.title).font(.headline).lineLimit(1).padding(.leading, 5)
+                if browse.canGoBack {
+                    RoundAction("chevron.left", "返回") { browse.back() }
+                }
+                RoundAction("line.3.horizontal", "栏目") { panel = .sidebar }
+                if width > 680 {
+                    Text(route.title).font(.headline).lineLimit(1).padding(.horizontal, 6)
+                } else if route == .home {
+                    VerbaBrand(unit: width > 370 ? 0.80 : 0.67).padding(.leading, 4)
+                } else {
+                    Text(route.title).font(.headline).lineLimit(1).padding(.leading, 5)
+                }
             }
             Spacer(minLength: 0)
             if route.key != "search" {
                 RoundAction("magnifyingglass", "搜索") { browse.show(.search) }
             }
-            if width > 350 || route.key == "search" {
+            if width > 350 || route.key == "search" || route == .home {
                 RoundAction("person.crop.circle", "账号") {
                     panel = guest && model.accounts.isEmpty ? .login : .accounts
                 }
             }
-            if browse.options.captionsButton { RoundAction("sparkles", "AI 双语字幕", highlighted: true) { panel = .studio } }
+            if browse.options.captionsButton && (width > 350 || route.key == "search") { RoundAction("sparkles", "AI 双语字幕", highlighted: true) { panel = .studio } }
             RoundAction("gearshape", "设置") { panel = .settings }
             if width > 680 {
                 Spacer(minLength: 0)
@@ -183,7 +194,7 @@ struct MobileHome: View {
 
     private var empty: some View {
         VStack(spacing: 22) {
-            Text(model.error ?? "此栏目暂无内容").font(.headline).multilineTextAlignment(.center)
+            Text(model.error ?? model.feedNotice ?? "此栏目暂无内容").font(.headline).multilineTextAlignment(.center)
             Button("刷新") { browse.refresh() }.buttonStyle(.bordered)
             if !route.isOffline && model.canLoadMore {
                 Button("加载更多") { Task { await model.more() } }.buttonStyle(.bordered)
@@ -192,73 +203,10 @@ struct MobileHome: View {
     }
 
     private func content(_ groups: [Shelf], available w: CGFloat, height h: CGFloat) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                if route == .home && browse.options.spotlight, let spotlight {
-                    MobileSpotlight(clip: spotlight, width: w)
-                        .frame(height: min(max(w * 0.37, 174), max(204, h * 0.37)))
-                }
-                ForEach(groups) { group in
-                    let shelf = route == .home && groups.count > 1
-                    let tall = route.key == "shorts"
-                    let margin: CGFloat = w > 680 ? 32 : 16
-                    VStack(alignment: .leading, spacing: 10) {
-                        if !group.title.isEmpty && group.title != route.title {
-                            Text(group.title.simplified(model.prefs.language)).font(.headline).padding(.horizontal, margin)
-                        }
-                        if shelf {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                LazyHStack(spacing: 16) {
-                                    ForEach(group.items) { clip in
-                                        tile(clip, width: min(w * 0.72, 290), tall: false, group: group)
-                                    }
-                                }.padding(.horizontal, margin)
-                            }
-                        } else {
-                            let count = max(1, Int((w - 2 * margin + 14) / (tall ? 161 : 285)))
-                            let width = (w - 2 * margin - 14 * CGFloat(count-1)) / CGFloat(count)
-                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: 14), count: count), spacing: 18) {
-                                ForEach(group.items) { clip in tile(clip, width: width, tall: tall, group: group) }
-                            }.padding(.horizontal, margin)
-                        }
-                    }
-                }
-                if model.isLoading { ProgressView().frame(maxWidth: .infinity) }
-            }.padding(.bottom, 32)
-        }
-        .scrollDismissesKeyboard(.immediately)
-        .refreshable {
-            await browse.load(model)
-            if !Task.isCancelled { spotlight = browse.shelves(model).first?.items.first }
-        }
-        .id(route.id)
-    }
-
-    private func tile(_ clip: Clip, width: CGFloat, tall: Bool, group: Shelf) -> some View {
-        Button { browse.open(clip, model: model) } label: {
-            ClipCard(clip: clip, language: model.prefs.language, progress: model.watched(clip),
-                     width: width, tall: tall, multiline: browse.options.multiline, unit: 1)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
-            Button { panel = .menu(clip) } label: {
-                Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold))
-                    .frame(width: 32, height: 32).background(Color.ink.opacity(0.85), in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel("更多操作")
-        }
-        .contextMenu {
-            if route == .home && browse.options.spotlight {
-                Button("在首页预览", systemImage: "photo") { spotlight = clip }
+        MobileShelves(groups: groups, width: w, height: h, panel: $panel, expanded: $browse.expanded)
+            .id(route.id)
+            .onChange(of: model.isLoading, initial: true) { _, busy in
+                if !busy { MobileHomeReceipt.capture(model, browse: browse, phase: phase, mounted: true) }
             }
-            Button("更多操作", systemImage: "ellipsis.circle") { panel = .menu(clip) }
-            if let url = clip.shareURL { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
-        }
-        .onAppear {
-            if model.canLoadMore, !route.isOffline, group.items.last?.id == clip.id,
-               browse.shelves(model).last?.id == group.id {
-                Task { await model.more() }
-            }
-        }
     }
 }

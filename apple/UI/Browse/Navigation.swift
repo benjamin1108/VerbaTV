@@ -96,6 +96,13 @@ struct BrowseOptions: Codable {
 final class BrowseState: ObservableObject {
     @Published var options: BrowseOptions {
         didSet {
+            if options.blocked != oldValue.blocked, let model = boundModel, model.profile.owner == owner {
+                model.blockedChannels = Set(options.blocked.keys)
+                model.updateLocalRows()
+                if options.blocked.count < oldValue.blocked.count && (route == .home || route.key == "subscriptions") {
+                    refresh()
+                }
+            }
             guard let data = try? JSONEncoder().encode(options) else { return }
             UserDefaults.standard.set(data, forKey: key)
         }
@@ -105,26 +112,49 @@ final class BrowseState: ObservableObject {
     @Published private(set) var filters = SearchFilters()
     @Published var query = ""
     private let key: String
-    private var path: [(BrowseRoute, SearchFilters)] = []
+    private let owner: String
+    private weak var boundModel: VerbaModel?
+    private var pull: Task<Void, Never>?
+    private struct Parent {
+        let route: BrowseRoute
+        let filters: SearchFilters
+        var snapshot: BrowseSnapshot?
+        let expanded: String?
+        let card: String?
+    }
+    @Published var expanded: String?
+    private(set) var returnCard: String?
+    private var returning: Parent?
+    private var path: [Parent] = []
     var hasParent: Bool { !path.isEmpty }
     var canGoBack: Bool { hasParent || route != .home }
 
     init(owner: String) {
         let key = "verba.browse.v1." + owner
         self.key = key
+        self.owner = owner
         let saved = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(BrowseOptions.self, from: $0) }
         let current = saved ?? BrowseOptions()
         options = current
         route = current.visible.first { $0.id == current.boot } ?? .home
     }
 
-    func show(_ next: BrowseRoute, push: Bool = false) {
-        if route != next && push { path.append((route, filters)) }
+    func show(_ next: BrowseRoute, push: Bool = false, from card: String? = nil) {
+        if route != next && push {
+            var snapshot: BrowseSnapshot?
+            #if os(iOS)
+            if let model = boundModel, model.profile.owner == owner, model.page == route.key,
+               model.query == route.query { snapshot = BrowseSnapshot(model) }
+            #endif
+            path.append(Parent(route: route, filters: filters, snapshot: snapshot, expanded: expanded, card: card))
+            if path.count > 3 { path[path.count - 4].snapshot = nil }
+        }
+        expanded = nil
         if !push { path.removeAll() }
         if route.key != "search" || next.key != "search" { filters = SearchFilters() }
         route = next
         query = next.query
-        revision &+= 1
+        refresh()
     }
 
     func search(_ value: String) {
@@ -140,10 +170,12 @@ final class BrowseState: ObservableObject {
 
     func back() {
         let restored = path.popLast()
-        route = restored?.0 ?? .home
+        route = restored?.route ?? .home
         query = route.query
-        filters = restored?.1 ?? SearchFilters()
-        revision &+= 1
+        filters = restored?.filters ?? SearchFilters()
+        expanded = nil
+        refresh()
+        returning = restored
     }
 
     func apply(_ draft: SearchFilters) {
@@ -152,10 +184,45 @@ final class BrowseState: ObservableObject {
         if route.key == "search" && !route.query.isEmpty { refresh() }
     }
 
-    func refresh() { revision &+= 1 }
+    func refresh() {
+        pull?.cancel()
+        pull = nil
+        returning = nil
+        returnCard = nil
+        revision &+= 1
+    }
+
+    /// SwiftUI can cancel a refresh action on its first observable state
+    /// change. Own the request for this route, coalesce repeat pulls and
+    /// cancel only when another navigation / refresh supersedes it.
+    func refreshFromPull(_ model: VerbaModel) async {
+        if let pull { await pull.value; return }
+        let current = revision
+        let operation = Task { @MainActor [weak self, weak model] in
+            guard let self, let model, current == revision else { return }
+            await load(model)
+        }
+        pull = operation
+        await operation.value
+        if current == revision { pull = nil }
+    }
 
     func load(_ model: VerbaModel) async {
-        guard !route.isOffline, route != .search, !(route.requiresAccount && model.profile.owner == "guest") else { return }
+        guard model.profile.owner == owner, !Task.isCancelled else { return }
+        boundModel = model
+        model.blockedChannels = Set(options.blocked.keys)
+        guard !route.isOffline, route != .search, !(route.requiresAccount && owner == "guest") else {
+            model.clearPage()
+            return
+        }
+        if let parent = returning {
+            returning = nil
+            if parent.route == route, parent.snapshot?.restore(to: model) == true {
+                expanded = parent.expanded
+                returnCard = parent.card
+                return
+            }
+        }
         await model.load(route.key, query: route.query, searchParams: route.key == "search" ? filters.params : nil)
     }
 
@@ -163,17 +230,19 @@ final class BrowseState: ObservableObject {
         if route.key == "queue" {
             return model.queue.isEmpty ? [] : [Shelf(id: "queue", title: route.title, items: model.queue)]
         }
-        guard !route.isOffline, route != .search else { return [] }
+        guard !route.isOffline, route != .search, model.profile.owner == owner, model.page == route.key,
+              model.query == route.query else { return [] }
         return model.sections.compactMap { group in
             let items = group.items.filter {
                 options.blocked[$0.channelID] == nil || route.key == "channel"
             }
-            return items.isEmpty ? nil : Shelf(id: group.id, title: group.title.isEmpty ? route.title : group.title, items: items)
+            guard !items.isEmpty || group.next != nil else { return nil }
+            return Shelf(id: group.id, title: group.title.isEmpty ? route.title : group.title, items: items, next: group.next)
         }
     }
 
     func open(_ clip: Clip, model: VerbaModel) {
-        if let route = clip.linkedRoute { show(route, push: true) }
+        if let route = clip.linkedRoute { show(route, push: true, from: clip.id) }
         else if clip.isVideoCard { model.play(clip) }
     }
 }

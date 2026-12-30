@@ -2,7 +2,11 @@
 
 基准为 [Android 14289fe](https://github.com/benjamin1108/VerbaTV/tree/14289fe1e57496a504d7a747b19fba20e2c22f3b)。方法、尚未移植的能力和复测条件分别见 [Android 到 tvOS](android-to-tvos.md)、[tvOS 到 iOS](tvos-to-ios.md) 和 [功能审计](functional-audit.md)。本文只记录实际执行的部分。
 
-## 本轮真机验收版
+## 移动版 Build 8
+
+首页、订阅视频、分页、频道和触屏播放器的最新结果见 [iPhone 与 iPad 专项复验](ios-home-acceptance.md)。以下记录保留原始结论。
+
+## 上一轮真机验收版
 
 三台设备均核对了应用标识、开发签名、设备描述文件和安装后的系统版本记录。Apple TV 与 iPad 原位更新，iPhone 首次安装后再更新。未卸载、清空数据或强制前台启动。系统回读只能证实安装。
 

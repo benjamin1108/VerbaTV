@@ -6,6 +6,7 @@ import Foundation
     let av = AVPlayer()
     let clip: Clip
     @Published var official = false
+    private var officialEnded = false
     @Published var playing = false
     @Published var loading = true
     @Published var firstFrame = false
@@ -18,6 +19,8 @@ import Foundation
     @Published var notice: String?
     @Published var error: String?
     @Published var related = [Clip]()
+    @Published private(set) var loadingRelated = false
+    @Published private(set) var relatedIssue: String?
     @Published var qualities = [Int]()
     @Published var description = ""
     @Published var chapters = [Chapter]()
@@ -32,8 +35,12 @@ import Foundation
     private var captionClock: CaptionClock?
     @Published private(set) var selectedTrack: String?
     @Published private(set) var selectedAudio: String?
+    var activeAudio: String? {
+        selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
+    }
     private var prepare: Task<Void, Never>?
     private var recommendations: Task<Void, Never>?
+    private var sponsorLookup: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
@@ -102,13 +109,34 @@ import Foundation
                 failure(error)
             }
         }
+        loadRelated()
+        segments = []
+        if yt.prefs.sponsorSkip {
+            sponsorLookup = Task { [weak self, clip] in
+                let markers = await SponsorSegment.fetch(clip.id)
+                guard !Task.isCancelled, self?.generation == session else { return }
+                self?.segments = markers
+            }
+        }
+    }
+
+    func loadRelated() {
+        recommendations?.cancel()
+        loadingRelated = true
+        relatedIssue = nil
+        let session = generation
+        let yt = service
         recommendations = Task { [weak self, clip] in
-            async let related = try? yt.related(clip.id)
-            let markers: [SponsorSegment] = yt.prefs.sponsorSkip ? await SponsorSegment.fetch(clip.id) : []
-            let next = await related
-            guard !Task.isCancelled else { return }
-            self?.segments = markers
-            self?.related = next ?? []
+            do {
+                let result = try await yt.related(clip.id)
+                guard let self, !Task.isCancelled, generation == session else { return }
+                related = result
+                loadingRelated = false
+            } catch {
+                guard let self, !Task.isCancelled, generation == session else { return }
+                relatedIssue = "暂时无法加载相关推荐。"
+                loadingRelated = false
+            }
         }
     }
 
@@ -219,6 +247,7 @@ import Foundation
         position = max(position, initialSeek ? startPosition : 0)
         firstFrame = false
         official = true
+        officialEnded = false
         error = nil
         loadCaptions()
     }
@@ -227,13 +256,13 @@ import Foundation
         guard official, elapsed.isFinite, elapsed >= 0, elapsed < 100_000_000, length.isFinite else { return }
         position = elapsed
         duration = max(0, length)
-        if state == 1 { firstFrame = true }
+        if state == 1 { firstFrame = true; officialEnded = false }
         playing = state == 1
         loading = state == 3
         if firstFrame { onProgress?() }
         renderCaptions()
-        if state == 0 && firstFrame {
-            firstFrame = false
+        if state == 0 && firstFrame && !officialEnded {
+            officialEnded = true
             onEnd?()
         }
     }
@@ -399,6 +428,7 @@ import Foundation
         prepare?.cancel()
         subtitleTask?.cancel()
         recommendations?.cancel()
+        sponsorLookup?.cancel()
         noticeTask?.cancel()
         if let endToken {
             NotificationCenter.default.removeObserver(endToken)

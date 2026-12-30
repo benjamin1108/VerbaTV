@@ -25,6 +25,7 @@ struct Shelf: Identifiable {
     let id: String
     var title: String
     var items: [Clip]
+    var next: FeedCursor?
 }
 
 struct Chapter: Identifiable, Hashable {

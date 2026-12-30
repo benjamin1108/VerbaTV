@@ -23,12 +23,18 @@ struct TVShelf: View {
                         }
                         .verbaButton(.clear).focused(focus, equals: clip.id)
                         .accessibilityIdentifier("clip." + clip.id)
+                        .observeTitle(clip, model: model)
                         .onAppear {
-                            if model.canLoadMore, !browse.route.isOffline, shelf.items.last?.id == clip.id,
-                               browse.shelves(model).last?.id == shelf.id {
-                                Task { await model.more() }
+                            if model.canLoadMore(shelf.id), !browse.route.isOffline, shelf.items.last?.id == clip.id {
+                                Task { await model.more(in: shelf.id) }
                             }
                         }
+                    }
+                    if shelf.next != nil && !browse.route.isOffline {
+                        Button { Task { await model.more(in: shelf.id) } } label: {
+                            Text(model.loadingRows.contains(shelf.id) ? "正在加载…" : "加载更多")
+                                .frame(width: 240, height: 78)
+                        }.verbaButton(.secondary).disabled(!model.canLoadMore(shelf.id))
                     }
                 }.padding(.horizontal, 110).padding(.vertical, 6)
             }

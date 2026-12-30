@@ -57,6 +57,7 @@ struct TVHome: View {
                 DispatchQueue.main.async { focus = first.id }
             }
         }
+        .onChange(of: model.accountRevision) { _, _ in browse.refresh() }
         .onChange(of: phase) { _, value in
             if value == .active, model.active == nil, nav.panel == nil, route == .home,
                let lastHome, Date().timeIntervalSince(lastHome) > 10_800 { browse.refresh() }
@@ -133,6 +134,13 @@ struct TVHome: View {
             } else { Color.clear.frame(height: 155) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
+                    if let message = model.feedNotice {
+                        HStack(spacing: 18) {
+                            Text(message).font(.system(size: 27)).foregroundStyle(Color.secondaryText)
+                            Button { browse.refresh() } label: { Text("重试").frame(width: 162, height: 72) }
+                                .verbaButton(.secondary)
+                        }.padding(.horizontal, 110)
+                    }
                     ForEach(groups) { shelf in
                         TVShelf(shelf: shelf, tall: route.key == "shorts", focus: $focus)
                             .onChange(of: focus) { _, id in
@@ -162,7 +170,7 @@ struct TVHome: View {
 
     private var empty: some View {
         VStack(spacing: 36) {
-            Text(model.error ?? "此栏目暂无内容").font(.system(size: 34))
+            Text(model.error ?? model.feedNotice ?? "此栏目暂无内容").font(.system(size: 34))
             Button { browse.refresh() } label: { Text("刷新").frame(width: 260, height: 86) }.verbaButton(.primary)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }

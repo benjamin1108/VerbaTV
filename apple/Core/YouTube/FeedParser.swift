@@ -3,6 +3,9 @@ import Foundation
 struct Feed {
     var shelves: [Shelf] = []
     var token: String?
+    var notice: String?
+    var continuation: FeedCursor?
+    var shelfTokens = [String: String]()
     var items: [Clip] { shelves.flatMap(\.items) }
 }
 
@@ -14,13 +17,21 @@ enum FeedParser {
         return node.values.flatMap { objects($0, named: key) }
     }
 
-    static func parse(_ root: JSON, title: String) -> Feed {
+    static func parse(_ root: JSON, title: String, filter: VideoFilter = .all) -> Feed {
         var output = Feed()
         var loose = [Clip]()
         var seen = Set<String>()
-        func flush(_ name: String) {
-            guard !loose.isEmpty else { return }
-            output.shelves.append(Shelf(id: "\(output.shelves.count)-\(loose[0].id)", title: name, items: loose))
+        var nested = [String?]()
+        func continuation(_ value: String?) {
+            guard let value, !value.isEmpty else { return }
+            if let last = nested.indices.last { nested[last] = value }
+            else { output.token = value }
+        }
+        func flush(_ name: String, token: String? = nil) {
+            guard !loose.isEmpty || token != nil else { return }
+            let id = "\(output.shelves.count)-\(loose.first?.id ?? "more")"
+            output.shelves.append(Shelf(id: id, title: name, items: loose))
+            if let token { output.shelfTokens[id] = token }
             loose = []
         }
         func visit(_ value: Any) {
@@ -29,11 +40,14 @@ enum FeedParser {
                 return
             }
             guard let node = value as? JSON else { return }
-            if let shelf = node["shelfRenderer"] as? JSON {
+            if let shelf = node["shelfRenderer"] as? JSON ?? node["richShelfRenderer"] as? JSON {
                 flush(title)
-                visit(shelf.object("content"))
+                nested.append(nil)
+                if let content = shelf["content"] { visit(content) }
+                else { visit(shelf.rows("contents")) }
                 let label = shelf.object("title").plain
-                flush(label.isEmpty ? title : label)
+                if let more = shelf["continuations"] { visit(more) }
+                flush(label.isEmpty ? title : label, token: nested.removeLast())
                 return
             }
             for name in [
@@ -41,17 +55,19 @@ enum FeedParser {
                 "playlistPanelVideoRenderer", "reelItemRenderer", "channelRenderer", "playlistRenderer",
                 "lockupViewModel", "shortsLockupViewModel", "tileRenderer",
             ] {
-                if let record = node[name] as? JSON, let clip = clip(record, name), seen.insert(clip.id).inserted {
-                    loose.append(clip)
-                    return
-                }
+                guard let record = node[name] as? JSON, let clip = clip(record, name) else { continue }
+                if filter == .shorts && !["shortsLockupViewModel", "reelItemRenderer"].contains(name) { return }
+                if filter == .live && !clip.isLive { return }
+                if filter != .all && !clip.hasVideoID { return }
+                if seen.insert(clip.id).inserted { loose.append(clip) }
+                return
             }
             if let next = node["continuationItemRenderer"] as? JSON {
-                output.token = objects(next, named: "continuationCommand").first?.str("token")
+                continuation(objects(next, named: "continuationCommand").first?.str("token"))
                 return
             }
             if let next = node["nextContinuationData"] as? JSON {
-                output.token = next.str("continuation")
+                continuation(next.str("continuation"))
                 return
             }
             let ignored: Set<String> = [
@@ -64,6 +80,20 @@ enum FeedParser {
         flush(title)
         if output.token?.isEmpty == true { output.token = nil }
         return output
+    }
+
+    // Many Shorts cards contain no channel. Use only the owner of the
+    // requested video, never one of the suggested videos on the same page.
+    static func withCreator(_ clip: Clip, from root: JSON) -> Clip? {
+        guard clip.hasVideoID, clip.channelID.isEmpty,
+              root.path("currentVideoEndpoint", "watchEndpoint").str("videoId") == clip.id,
+              let owner = objects(root, named: "videoOwnerRenderer").first else { return nil }
+        let id = owner.path("navigationEndpoint", "browseEndpoint").str("browseId")
+        guard id.matchesPattern("^UC[a-zA-Z0-9_-]{22}$") else { return nil }
+        var resolved = clip
+        resolved.channelID = id
+        resolved.channel = owner.object("title").plain
+        return resolved
     }
 
     static func clip(_ item: JSON, _ type: String) -> Clip? {
@@ -93,17 +123,15 @@ enum FeedParser {
         guard !title.isEmpty else { return nil }
         var channel = byline.plain
         if channel.isEmpty { channel = lines.first ?? item.object("ownerText").plain }
-        let cid =
-            objects(byline, named: "browseEndpoint").first?.str("browseId")
-            ?? objects(meta, named: "browseEndpoint").first?.str("browseId")
-            ?? objects(item.object("ownerText"), named: "browseEndpoint").first?.str("browseId") ?? ""
+        let cid = [byline, meta, item.object("ownerText"), item.object("channelThumbnailSupportedRenderers")]
+            .lazy.flatMap { objects($0, named: "browseEndpoint") }
+            .map { $0.str("browseId") }.first { $0.hasPrefix("UC") } ?? ""
         let badge = objects(item.object("contentImage"), named: "thumbnailBadgeViewModel").first
+        let overlay = objects(item.rows("thumbnailOverlays"), named: "thumbnailOverlayTimeStatusRenderer").first
         let length =
             [
                 item.object("lengthText").plain, badge?.str("text") ?? "",
-                objects(item.object("thumbnailOverlays"), named: "thumbnailOverlayTimeStatusRenderer").first?.object(
-                    "text"
-                ).plain ?? "",
+                overlay?.object("text").plain ?? "",
             ]
             .first { !$0.isEmpty } ?? ""
         let detail = [
@@ -111,7 +139,7 @@ enum FeedParser {
             item.path("overlayMetadata", "secondaryText").plain,
         ].filter { !$0.isEmpty }.joined(separator: " · ")
         let live =
-            length.contains("直播") || length == "LIVE" || badge?.str("badgeStyle").contains("LIVE") == true
+            overlay?.str("style") == "LIVE" || length.contains("直播") || length == "LIVE" || badge?.str("badgeStyle").contains("LIVE") == true
             || objects(item.rows("badges"), named: "metadataBadgeRenderer").contains {
                 $0.str("style").contains("LIVE")
             }

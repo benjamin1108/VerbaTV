@@ -26,7 +26,7 @@ struct MobileGuest: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: compact ? 10 : 16) {
                         Text("想看点什么？").font(.system(size: wide ? 52 : compact ? 31 : 36, weight: .bold))
-                        Text("直接搜索公开视频，或登录查看推荐与订阅。")
+                        Text(browse.route.requiresAccount ? "登录后可以查看你的订阅和媒体库。" : "可以直接搜索公开视频，或登录查看你的订阅。")
                             .font(.system(size: wide ? 21 : 16)).foregroundStyle(Color(rgb: 0xC3D2DE))
                             .fixedSize(horizontal: false, vertical: true)
                         actions(wide: wide, compact: compact)
@@ -81,12 +81,15 @@ struct MobileSpotlight: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             LinearGradient(colors: [.ink, .clear, .ink.opacity(0.56)], startPoint: .bottom, endPoint: .top)
             VStack(alignment: .leading, spacing: 10) {
-                Text(clip.cardType).font(.caption).foregroundStyle(Color.seaGlass)
+                HStack(spacing: 7) {
+                    Image(systemName: "play.fill").font(.caption)
+                    Text(clip.isLive ? "观看直播" : "立即播放").font(.subheadline.weight(.semibold))
+                }.foregroundStyle(Color.seaGlass)
                 Text(clip.title.simplified(model.prefs.language))
                     .font(.system(size: width > 680 ? 29 : 19, weight: .bold)).lineLimit(2)
                 Text(clip.subtitle.simplified(model.prefs.language))
                     .font(.subheadline).foregroundStyle(Color.secondaryText).lineLimit(1)
             }.padding(.leading, width > 680 ? 32 : 16).frame(width: width * 0.58, alignment: .leading)
-        }.allowsHitTesting(false)
+        }.contentShape(Rectangle())
     }
 }

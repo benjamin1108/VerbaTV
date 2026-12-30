@@ -37,65 +37,30 @@ struct YouTube {
         return root
     }
 
-    func feed(_ page: String, query: String, token: String? = nil, searchParams: String? = nil) async throws -> Feed {
-        if owner != "guest", ["subscriptions", "library", "playlists", "uploads", "playlist"].contains(page) {
-            var feed = try await GoogleAuth.shared.collection(page, owner: owner, query: query, cursor: token)
-            if page == "subscriptions", token == nil,
-               let recent = try? await GoogleAuth.shared.recentVideos(channels: feed.items, owner: owner), !recent.isEmpty {
-                feed.shelves.insert(Shelf(id: "recent-uploads", title: "常看频道的近期视频", items: recent), at: 0)
+    func feed(_ page: String, query: String, token: String? = nil, searchParams: String? = nil,
+              context: HomeFeed? = nil, preview: (@Sendable (Feed) async -> Void)? = nil) async throws -> Feed {
+        let home = context ?? HomeFeed(sources: .live(self))
+        let result: Feed
+        if page == "home" {
+            #if os(tvOS)
+            // The remote's guest screen deliberately focuses Search when YouTube
+            // returns no Home feed. Keep this entry point and its focus order.
+            if owner == "guest" {
+                result = try await publicRows(id: "FEwhat_to_watch", name: "推荐", tv: true)
+            } else {
+                result = try await home.load(preview: preview)
             }
-            return prefs.deArrow ? await DeArrow.apply(feed) : feed
-        }
-        let ids = [
-            "home": "FEwhat_to_watch", "trending": "FEtrending", "live": "FElive", "gaming": "FEgaming",
-            "news": "FEnews", "music": "FEmusic", "sports": "FEsports", "subscriptions": "FEsubscriptions",
-            "history": "FEhistory", "library": "FElibrary", "watchLater": "VLWL", "shorts": "FEshorts",
-            "kids": "FEkids", "uploads": "FEmy_videos", "playlists": "FEplaylist_aggregation",
-        ]
-        let names = [
-            "home": "推荐", "trending": "热门", "news": "新闻", "music": "音乐", "sports": "体育",
-            "shorts": "Shorts", "gaming": "游戏", "live": "直播", "kids": "儿童", "channel": "频道视频",
-            "playlist": "播放列表", "library": "媒体库", "subscriptions": "订阅", "history": "历史", "watchLater": "稍后观看",
-        ]
-        let name = names[page] ?? query
-        let route = page == "search" ? "search" : "browse"
-        var params: JSON
-        if let token {
-            params = ["continuation": token]
-        } else if page == "search" {
-            params = ["query": query]
-            if let searchParams, !searchParams.isEmpty { params["params"] = searchParams }
-        } else if page == "channel" {
-            params = ["browseId": query, "params": "EgZ2aWRlb3PyBgQKAjoA"]
-        } else if page == "playlist" {
-            params = ["browseId": query.hasPrefix("VL") ? query : "VL" + query]
-        } else if let id = ids[page] {
-            params = ["browseId": id]
+            #else
+            result = try await home.load(preview: preview)
+            #endif
+        } else if page == "subscriptions" && home.sources.signedIn {
+            result = try await home.subscriptions(home: false)
+        } else if owner != "guest" && ["library", "playlists", "uploads", "playlist"].contains(page) {
+            result = try await GoogleAuth.shared.collection(page, owner: owner, query: query, cursor: token)
+                .paged(FeedCursor.collection)
         } else {
-            throw VerbaError("此栏目暂无内容。")
+            result = try await searchAndBrowse(page, query: query, params: searchParams, token: token)
         }
-        let tv = page != "search" && page != "channel" && page != "playlist"
-        if page == "home", owner != "guest", token == nil {
-            let guest = YouTube(prefs: prefs)
-            async let suggested = try? guest.feed("home", query: "")
-            do {
-                let channels = try await GoogleAuth.shared.collection("subscriptions", owner: owner, query: "", cursor: nil)
-                var result = await suggested ?? Feed()
-                result.shelves.insert(contentsOf: channels.shelves, at: 0)
-                return result
-            } catch {
-                if let fallback = await suggested, !fallback.items.isEmpty { return fallback }
-                throw error
-            }
-        }
-        let root = try await post(route, params, tv: tv)
-        var result = FeedParser.parse(root, title: name)
-        if result.items.isEmpty, token == nil, tv, page != "home" || owner != "guest" {
-            result = FeedParser.parse(try await post(route, params), title: name)
-            result.token = nil
-        }
-        if let token, token == result.token { result.token = nil }
-        if prefs.deArrow { result = await DeArrow.apply(result) }
         return result
     }
 
@@ -105,7 +70,9 @@ struct YouTube {
     }
     func related(_ id: String) async throws -> [Clip] {
         let root = try await post("next", ["videoId": id])
-        return FeedParser.parse(root, title: "相关推荐").items.filter { $0.id != id && !$0.id.contains(":") }
+        let items = FeedParser.parse(root, title: "相关推荐", filter: .video).items
+            .filter { $0.id != id }
+        return items
     }
     func comments(_ id: String, continuation: String? = nil) async throws -> (lines: [String], next: String?) {
         let token: String

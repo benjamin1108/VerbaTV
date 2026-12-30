@@ -6,8 +6,16 @@ struct MobileClipActions: View {
     @Environment(\.dismiss) private var dismiss
     @State private var unsubscribe = false
     @State private var forget = false
-    let clip: Clip
+    let source: Clip
+    @State private var resolved: Clip?
+    @State private var retry = 0
+    @State private var missingCreator = false
+    private var clip: Clip { resolved ?? source }
     @Binding var deferred: (() -> Void)?
+    init(clip: Clip, deferred: Binding<(() -> Void)?>) {
+        source = clip
+        _deferred = deferred
+    }
     private var subscribed: Bool? { model.subscriptions[clip.channelID] }
     private var rating: String? { model.ratings[clip.id] }
     private var later: Bool { model.later.contains { $0.id == clip.id } }
@@ -19,13 +27,26 @@ struct MobileClipActions: View {
                 Text(clip.title.simplified(model.prefs.language)).font(.headline)
                 if !clip.subtitle.isEmpty { Text(clip.subtitle).font(.subheadline).foregroundStyle(Color.secondaryText) }
             }
-            if clip.isVideoCard { videoActions }
+            if clip.isVideoCard && model.active?.id != clip.id {
+                Section {
+                    Button("播放", systemImage: "play.fill") { launch { model.play(clip) } }
+                    Button("从头播放", systemImage: "backward.end") { launch { model.playFromStart(clip) } }
+                    Button("无痕播放", systemImage: "eye.slash") { launch { model.playPrivate(clip) } }
+                }
+            }
+            if clip.hasVideoID && clip.channelID.isEmpty {
+                if missingCreator {
+                    Button("重新读取频道", systemImage: "arrow.clockwise") { retry += 1 }
+                } else {
+                    ProgressView("正在读取频道…")
+                }
+            }
             if let channel = clip.channelRoute {
                 Section("频道") {
                     Button("打开频道", systemImage: "person.crop.circle") {
                         dismiss()
                         if model.active != nil { model.closePlayer() }
-                        browse.show(channel, push: true)
+                        browse.show(channel, push: true, from: clip.id)
                     }
                     if model.profile.owner != "guest" {
                         if subscribed == true {
@@ -50,6 +71,7 @@ struct MobileClipActions: View {
                     }
                 }
             }
+            if clip.isVideoCard { videoActions }
             Section {
                 if let route = clip.linkedRoute ?? clip.channelRoute {
                     let pinned = browse.options.order.contains { $0.id == route.id }
@@ -63,7 +85,14 @@ struct MobileClipActions: View {
             }
         }
         .navigationTitle("更多操作")
-        .task(id: clip.id) {
+        .task(id: retry) {
+            if source.hasVideoID && source.channelID.isEmpty {
+                missingCreator = false
+                let value = await model.creator(for: source)
+                guard !Task.isCancelled else { return }
+                resolved = value
+                missingCreator = value == nil
+            }
             if model.profile.owner != "guest" { await model.readInteractions(clip) }
         }
         .confirmationDialog("确定取消订阅？", isPresented: $unsubscribe, titleVisibility: .visible) {
@@ -76,11 +105,6 @@ struct MobileClipActions: View {
 
     @ViewBuilder private var videoActions: some View {
         Section {
-            if model.active?.id != clip.id {
-                Button("播放", systemImage: "play.fill") { launch { model.play(clip) } }
-                Button("从头播放", systemImage: "backward.end") { launch { model.playFromStart(clip) } }
-                Button("无痕播放", systemImage: "eye.slash") { launch { model.playPrivate(clip) } }
-            }
             Button(later ? "从本机稍后观看移除" : "添加到本机稍后观看", systemImage: "clock") {
                 model.toggleLater(clip)
                 dismiss()
@@ -181,12 +205,22 @@ struct MobileShare: View {
 
 struct MobileQueue: View {
     @EnvironmentObject private var model: VerbaModel
+    @Binding var deferred: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         List {
             if model.queue.isEmpty { Text("暂无待播放的视频") }
             ForEach(model.queue) { clip in
-                Button { dismiss(); model.removeQueued(clip); model.play(clip) } label: {
+                Button {
+                    let owner = model.profile.owner
+                    let player = model.player
+                    deferred = {
+                        guard model.profile.owner == owner, player === model.player else { return }
+                        model.removeQueued(clip)
+                        model.play(clip)
+                    }
+                    dismiss()
+                } label: {
                     Label(clip.title, systemImage: "play.fill")
                 }
                 .swipeActions {

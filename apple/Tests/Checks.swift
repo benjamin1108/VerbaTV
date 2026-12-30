@@ -206,6 +206,9 @@ struct Checks {
         filters()
         modelGuide()
         try authorization()
+        try await home()
+        feedShapes()
+        await browseSession()
         try pairing()
         try reading()
     }
