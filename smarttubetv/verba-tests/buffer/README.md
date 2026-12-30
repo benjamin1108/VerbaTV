@@ -52,3 +52,25 @@ python3 "$BUFFER_TESTS/report.py" session.log --gate
 adb shell setprop log.tag.VerbaFlow INFO
 adb shell am force-stop dev.luma.verba.smarttv
 ```
+
+## Interpreting the gate
+
+The duration is uninterrupted media progress, not accumulated wall time. In READY with
+play requested, a stretch of at least 2 s with less than 100 ms of progress is a failure
+even if it consists of many small sampling intervals. A paused clock, seek or non-READY
+interval starts a new observation window. An unexpected IDLE/reprepare is also a failure.
+Run `python3 -B buffer/test_report.py` from `verba-tests` to exercise these cases, including
+an 8 s freeze followed by 1,810 s of normal playback.
+
+Queue samples are timestamp estimates, not decoded frames. Sampling is roughly once a
+second, independently for each queue and the playback clock. The report pairs each clock
+with the latest audio and video queue samples at most 1,250 ms old. A sample immediately
+after startup or a seek can still show an empty queue. The trace includes those values.
+Check seek targets against the command log because the initial restore and URI timestamp
+can also emit seek events. Count only deliberate seeks after the uninterrupted interval.
+
+The additional `reopens` and `recoveries_8_to_14` rows describe this low-memory profile.
+They omit the first 5 seconds after READY or a seek. A reopen is a held-to-loading transition,
+paired with the first following request. A recovery is a drop in the player's reported buffer
+below 8 seconds followed by a return to at least 14 seconds with no seek, pause or state change.
+Neither diagnostic removes any samples from the gate or changes the refill thresholds.

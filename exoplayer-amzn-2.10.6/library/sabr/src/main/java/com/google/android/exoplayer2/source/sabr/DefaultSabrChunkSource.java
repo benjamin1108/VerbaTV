@@ -207,6 +207,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
      * a failed load is that chunk's
      */
     private int chunkSessionId;
+    private final PendingSessionRefresh pendingSession = new PendingSessionRefresh();
     /**
      * Of a video's track that ends short of the period's duration (see maybeEndTrack): where its media ends, C.TIME_UNSET while not
      * known, and the format it's of. A seek forgets it (see getNextChunk).
@@ -902,6 +903,21 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // loaded again with a new session, swapped in while the player plays what it buffered (see SabrManifest#requestSessionRefresh).
         // Before, the player was failed and the app reloaded the video: the playback stopped for about 3 s (SmartTube #6478). One
         // that can't be dropped (the player read from it) is failed as before.
+        // A terminal media request can fail well before the renderer runs out. Ask the
+        // existing session manager while the queue still plays. It coalesces A/V, applies
+        // its cooldown, and accepts only a server-issued compatible session. Explicit
+        // denials, non-restartable chunks, live and backoff keep the original policy.
+        if (cause instanceof PoTokenError && sabrStream != null
+                && pendingSession.request(((PoTokenError) cause).status, cancelable && chunk instanceof MediaChunk,
+                        manifest.isLive(), sabrStream.getBackoffTimeMs(),
+                        () -> manifest.requestSessionRefresh(chunkSessionId, null))) {
+            if (com.google.android.exoplayer2.PlaybackTrace.ENABLED) {
+                com.google.android.exoplayer2.PlaybackTrace.event("pendingRefresh=" + trackType);
+            }
+            resetSampleDeduplicator();
+            return true;
+        }
+
         if (cause instanceof SabrReloadPlayerError && cancelable && sabrStream != null
                 && manifest.requestSessionRefresh(chunkSessionId, ((SabrReloadPlayerError) cause).reloadPlaybackToken)) {
             Log.w(TAG, "Loading the chunk again with a new SABR session");

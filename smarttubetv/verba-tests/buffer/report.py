@@ -1,6 +1,6 @@
 """Summarize one continuous VerbaFlow capture, without echoing other log lines."""
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import re
 
 
@@ -23,6 +23,46 @@ def distribution(data):
                     for p in (0, .05, .50, .95, 1))
 
 
+def refill_summary(log):
+    """Descriptive only. Measure observed holds, not changes to the frozen gate."""
+    ready = loading = dispatch = low_start = lowest = None
+    cursors, gaps, waits, recoveries, minima = [], [], [], [], []
+    for e in log:
+        now = e["ms"]
+        if ("seek" in e or "state" in e or e.get("play") == "false"):
+            ready = loading = dispatch = low_start = lowest = None
+        if e.get("state") == 3 or (e.get("clock") == 3 and e.get("play") == "true"):
+            if ready is None:
+                ready = now
+        # Keep startup/seek figures in the main report. A low at a seek or pause
+        # cannot count as an automatic recovery on resuming playback.
+        if ready is None or now - ready < 5000:
+            continue
+        if "refill" in e:
+            current = e["refill"] == "true"
+            if loading is False and current:
+                cursors.append(e["cursor"])
+                gaps.append(e["high"] - e["cursor"])
+                dispatch = now
+            if not current:
+                dispatch = None
+            loading = current
+        if "begin" in e and dispatch is not None:
+            waits.append(now - dispatch)
+            dispatch = None
+        if e.get("clock") != 3 or e.get("play") != "true":
+            continue
+        if low_start is None and e["buf"] < 8000:
+            low_start, lowest = now, e["buf"]
+        if low_start is not None:
+            lowest = min(lowest, e["buf"])
+            if e["buf"] >= 14000:
+                recoveries.append(now - low_start)
+                minima.append(lowest)
+                low_start = lowest = None
+    return cursors, gaps, waits, recoveries, minima
+
+
 def report(filename, gate):
     log = list(records(filename))
     if not log:
@@ -32,6 +72,9 @@ def report(filename, gate):
     previous_position = None
     seeks, stalls, jumps, samples = [], [], [], []
     queues, requests = {}, {}
+    recent = deque()
+    stopped = False
+    reloads = []
     chunks = {1: [], 2: []}
     errors, formats, controls, states = Counter(), Counter(), Counter(), Counter()
     run = longest = peak = holds = below = 0
@@ -59,12 +102,18 @@ def report(filename, gate):
         if "error" in e:
             errors[e["kind"], e["http"], e["retry"]] += 1
         if "seek" in e:
+            recent.clear()
+            stopped = False
             seek = now
             queues.clear()
             previous = previous_position = None
             run = 0
         if "state" in e:
             states[e["state"]] += 1
+            if e["state"] == 1 and ready is not None and seek is None:
+                reloads.append(now - origin)
+                if stall is None:
+                    stall = now
             if e["state"] == 2 and ready is not None and seek is None and stall is None:
                 stall = now
             if e["state"] == 3:
@@ -79,20 +128,38 @@ def report(filename, gate):
             else:
                 previous = previous_position = None
                 run = 0
-        if e.get("clock") != 3:
+        if "state" in e and e["state"] != 3:
+            recent.clear()
+            stopped = False
+        if "clock" not in e:
             continue
-        if e["play"] != "true":
+        if e["clock"] != 3 or e.get("play") != "true":
+            recent.clear()
+            stopped = False
             previous = previous_position = None
             run = 0
             continue
+        # Keep the oldest sample still within 100 ms of progress. Eight consecutive
+        # one-second ticks at the same PTS are a stop even if the logger never skipped.
+        while recent and e["pos"] - recent[0][1] >= 100:
+            recent.popleft()
+        stalled = bool(recent and now - recent[0][0] >= 2000)
         if previous is not None:
             wall, delta = now - previous, e["pos"] - previous_position
-            if delta < 0 or delta > wall * 1.1 + 750 or (wall >= 2000 and delta < 100):
+            if delta < 0 or delta > wall * 1.1 + 750:
                 jumps.append((now - origin, wall, delta))
+                recent.clear()
+                stalled = False
+                run = 0
+            elif stalled:
+                if not stopped:
+                    jumps.append((now - origin, now - recent[0][0], e["pos"] - recent[0][1]))
                 run = 0
             else:
                 run += delta
                 longest = max(run, longest)
+        recent.append((now, e["pos"]))
+        stopped = stalled
         previous, previous_position = now, e["pos"]
         if any(k not in queues or now - queues[k]["ms"] > 1250 for k in (1, 2)):
             continue
@@ -102,7 +169,7 @@ def report(filename, gate):
     print("wall_ms", log[-1]["ms"] - origin, "longest_play_ms", longest,
           "ready_ms", ready - origin if ready else None, "seek_ms", seeks)
     print("states", dict(states), "stalls_ms", stalls, "pending", stall, seek,
-          "clock_jumps", jumps[:10], "errors", dict(errors))
+          "clock_jumps", jumps[:10], "jump_count", len(jumps), "reloads", reloads, "errors", dict(errors))
     print("min/p05/p50/p95/max", "samples", len(samples), "below_3s", below)
     for i, label in enumerate(("reported", "audio", "video", "minimum")):
         print(label, distribution([sample[i] for sample in samples]))
@@ -112,10 +179,15 @@ def report(filename, gate):
         print("track", track, "responses", len(rows))
         for i, label in enumerate(("elapsed_ms", "ttfb_ms", "bytes", "Mbps", "gain_ms", "drift_ms")):
             print(label, distribution([r[i] for r in rows if r[i] is not None]))
+    cursors, gaps, waits, recoveries, minima = refill_summary(log)
+    print("reopens", len(cursors), "cursor_ms", distribution(cursors),
+          "below_high_ms", distribution(gaps), "dispatches", len(waits), "wait_ms", distribution(waits))
+    print("recoveries_8_to_14", len(recoveries), "recovery_ms", distribution(recoveries),
+          "lowest_reported_ms", distribution(minima))
     if gate:
         if (longest < 1800000 or len(samples) < 1500 or not all(chunks.values())
                 or len(seeks) < 2 or stalls or stall is not None or seek is not None
-                or jumps or ready is None):
+                or jumps or reloads or ready is None):
             raise SystemExit("Incomplete or failed playback gate. Inspect trace and crash logs.")
         print("Long playback and seek trace passed. Check first frame, crash logs and recovery separately.")
 
