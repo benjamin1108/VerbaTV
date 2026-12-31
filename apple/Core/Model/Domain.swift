@@ -136,6 +136,12 @@ struct Profile: Codable, Equatable {
     var mode = CaptionMode.bilingual
     var language = "简体中文"
     var style = CaptionStyle()
+    // Older profiles lack this key. Preserve their provider slots without enabling extra calls.
+    private var globalReview: Bool?
+    var reviewEnabled: Bool {
+        get { globalReview ?? false }
+        set { globalReview = newValue ? true : nil }
+    }
     private var slots = [Provider: Slot]()
     var key: String {
         get { slots[provider]?.key ?? "" }

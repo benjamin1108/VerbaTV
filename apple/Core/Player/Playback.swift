@@ -837,7 +837,7 @@ import UIKit
                     if ai && !showCaptionDebug { show("此视频没有可用的英文字幕") }
                     return
                 }
-                let lines = ai ? await Task.detached { Speech.prepare(raw, asr: track.asr) }.value : raw
+                let lines = ai ? await Task.detached { CaptionRhythm.prepare(raw, asr: track.asr) }.value : raw
                 try Task.checkCancellation()
                 let clock = CaptionClock(lines)
                 if ai {
@@ -845,7 +845,7 @@ import UIKit
                     try Task.checkCancellation()
                 }
                 captionClock = clock
-                if ai { await clock.begin(clip.id, kind: track.identity, p: profile) }
+                if ai { await clock.begin(clip.id, kind: track.identity, p: profile, title: clip.title) }
             } catch {
                 guard !Task.isCancelled else { return }
                 captionDebug = CaptionDebugInfo("字幕", "加载失败", warning: true)
@@ -860,7 +860,7 @@ import UIKit
     }
     func renderCaptions() {
         guard let clock = captionClock else { return }
-        let frame = clock.read(Int(position * 1000))
+        let frame = clock.read(Int(position * 1000), speed: preferences.speed)
         if source != frame.0 { source = frame.0 }
         if translation != frame.1 { translation = frame.1 }
         updateCaptionDebug()

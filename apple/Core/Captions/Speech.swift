@@ -26,10 +26,10 @@ enum Speech {
         text.replacingPattern(spaces, " ").trimmed.replacingPattern(#" +([,.:;?!%])"#, "$1")
             .replacingPattern(#"(?i) (['’](?:s|m|d|t|re|ve|ll)\b|n['’]t\b)"#, "$1")
     }
-    private static func speaker(_ s: String) -> Bool {
+    static func speaker(_ s: String) -> Bool {
         s.matchesPattern(#"^(?:>>|[-–—]\s|[A-Z][\w.'-]*(?: [A-Z][\w.'-]*){0,2}:\s)"#)
     }
-    private static func endsSentence(_ s: String) -> Bool {
+    static func endsSentence(_ s: String) -> Bool {
         let word = s.lastIndex(of: " ").map { String(s[s.index(after: $0)...]) } ?? s
         return word.matchesPattern(#"[.?!…][\x22’”')\]]*$"#) && !word.matchesPattern(title)
     }
@@ -120,7 +120,7 @@ enum Speech {
         return readable
     }
 
-    private static func novelSuffix(_ prior: String, _ current: String) -> String? {
+    static func novelSuffix(_ prior: String, _ current: String) -> String? {
         guard prior.utf16.count >= 7, current.utf16.count >= 9,
               !prior.matchesPattern(#"[.?!…][\x22’”')\]]*$"#) else { return nil }
         let old = prior.lowercased().split(separator: " ")
@@ -132,7 +132,7 @@ enum Speech {
         return nil
     }
 
-    private static func deduplicate(_ words: inout [Cue]) {
+    static func deduplicate(_ words: inout [Cue]) {
         var i = 5
         while i + 5 < words.count {
             defer { i += 1 }

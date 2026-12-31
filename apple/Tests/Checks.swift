@@ -66,15 +66,15 @@ struct Checks {
 
     static func batch() throws {
         let cues = [Cue(0, 500, "First"), Cue(550, 900, "second."), Cue(2000, 3500, "Enough?")]
-        let review = TranslationBatch(cues: cues, first: 0, count: 3, review: true)
+        let review = TranslationBatch(cues: cues, first: 0, count: 3, review: true, drafts: cues.map { Phrase(text: $0.text) })
         let fast = TranslationBatch(cues: cues, first: 0, count: 3, review: false)
-        require(review.limits == [1, 1, 2], "merge limits")
-        func reply(_ rows: [JSON]) throws -> JSON {
+        require(review.targets.map(review.maxLast) == [1, 1, 2], "merge limits")
+        func reply(_ rows: [[Any]]) throws -> JSON {
             let text = try (["cues": rows] as JSON).data().string
             return ["choices": [["message": ["content": text]]]]
         }
-        let joined: JSON = ["ids": [0, 1], "text": "整句"]
-        let tail: JSON = ["id": 2, "text": "够了吗？"]
+        let joined: [Any] = [0, 1, "整句"]
+        let tail: [Any] = [2, 2, "够了吗？"]
         let complete = try review.decode(reply([joined, tail]))
         require(complete.map { $0?.width } == [2, 0, 1], "joined timeline")
         require((try? fast.decode(reply([joined, tail]))) == nil, "no preview join")
@@ -84,19 +84,19 @@ struct Checks {
         require(time.frame(900, lines: complete, joined: true) == ("", ""), "exclusive end")
         require(Timeline([Cue(0, 5000, "long"), Cue(100, 300, "other")]).lookup(310).visible == 0, "overlap clock")
         do {
-            _ = try review.decode(reply([joined, ["id": 1, "text": "竞争项"], tail]))
+            _ = try review.decode(reply([joined, [1, 1, "竞争项"], tail]))
             fatalError("overlapping rows accepted")
         } catch let invalid as InvalidReply {
             require(invalid.partial == [nil, nil, Phrase(text: "够了吗？")], "partial retention")
         }
-        require((try? review.decode(reply([["id": true, "text": "not ID"], tail]))) == nil, "strict number")
+        require((try? review.decode(reply([[true, 0, "not ID"], tail]))) == nil, "strict number")
         let gem: JSON = [
             "candidates": [
                 [
                     "content": [
                         "parts": [
                             ["text": "discard", "thought": true] as JSON,
-                            ["text": #"{"cues":[{"id":0,"text":"甲"},{"id":1,"text":"乙"},{"id":2,"text":"丙"}]}"#],
+                            ["text": #"{"cues":[[0,"甲"],[1,"乙"],[2,"丙"]]}"#],
                         ]
                     ]
                 ]
@@ -133,44 +133,63 @@ struct Checks {
         let video = UUID().uuidString
         let cues = [Cue(20, 500, "One"), Cue(510, 1000, "two")]
         let disk = CaptionDisk.shared
-        let (log, _) = await disk.open(video, "en", p, cues, review: true)
+        let drafts: [Phrase?] = [Phrase(text: "初稿"), Phrase(text: "第二句")]
+        let (fastLog, _) = await disk.open(video, "en", p, cues, review: false)
+        defer { try? FileManager.default.removeItem(at: fastLog.url) }
+        let (log, _) = await disk.open(video, "en", p, cues, review: true, drafts: drafts)
         defer { try? FileManager.default.removeItem(at: log.url) }
         let lines = [Phrase(text: "一起", width: 2), Phrase(text: "一起", width: 0)]
-        await disk.append(log, first: 0, phrases: lines)
-        require(await disk.open(video, "en", p, cues, review: true).1 == lines, "cache replay")
+        await disk.append(log, first: 0, phrases: lines, drafts: drafts)
+        require(await disk.open(video, "en", p, cues, review: true, drafts: drafts).1 == lines, "cache replay")
         require(
-            await disk.open(video, "en", p, [cues[0], Cue(510, 1000, "changed")], review: true).1 == [nil, nil],
+            await disk.open(video, "en", p, [cues[0], Cue(510, 1000, "changed")], review: true, drafts: drafts).1 == [nil, nil],
             "changed source")
         require(await disk.open(video, "en", p, cues, review: false).1 == [nil, nil], "proof isolation")
         let queue = TranslationQueue.shared
         // 暂停网络调度，分别模拟命中缓存和同一句播放中收到精翻。
         queue.cooldown = .distantFuture
+        require(await disk.open(video, "en", p, cues, review: true, drafts: [drafts[0], Phrase(text:"改动")]).1 == [nil,nil],
+                "changed draft invalidates entire group")
+        require(await disk.open(video, "en", p, [cues[0], Cue(510,1001,"two")], review: true, drafts: drafts).1 == [nil,nil],
+                "changed end invalidates entire group")
+        await disk.append(fastLog, first: 0, phrases: drafts)
+        let original = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p))
+        require(!original.reviewEnabled && original.model == "fixture", "legacy profile opt-in")
+        let off = CaptionClock(cues)
+        await off.begin(video, kind: "en", p: original)
+        require(queue.jobs.isEmpty && off.read(100).1 != "一起" && off.debugInfo().progress == "已翻译 2/2 条　仅初翻",
+                "off bypasses review and cached proof")
+        off.leave()
+        p.reviewEnabled = true
+        require(try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p)).reviewEnabled, "opt-in persists")
         let clock = CaptionClock(cues)
         await clock.begin(video, kind: "en", p: p)
         for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
-        require(clock.read(100).1 == "一起" && clock.debugInfo() == CaptionDebugInfo("精翻 · 本地缓存", "完成", 100),
+        require(clock.read(100).1 == "一起" && clock.debugInfo() == CaptionDebugInfo("当前显示精校字幕 · 来自缓存", "全片精校完成", progress: "已翻译 2/2 条　已精校 2 条"),
                 "cached proof and progress")
         clock.leave()
-        let (draftLog, _) = await disk.open(video, "preview", p, cues, review: false)
+        var separate = cues
+        separate[0].text += "."  // Sentence break, no speaker change. The 10 ms gap can be bridged.
+        let (draftLog, _) = await disk.open(video, "preview", p, separate, review: false)
         defer { try? FileManager.default.removeItem(at: draftLog.url) }
         await disk.append(draftLog, first: 0, phrases: [Phrase(text: "初稿"), Phrase(text: "第二句")])
-        let live = CaptionClock(cues)
+        let live = CaptionClock(separate)
         await live.begin(video, kind: "preview", p: p)
         for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
-        require(live.read(100).1 == "初稿" && live.debugInfo().current == "初翻 · 本地缓存", "cached preview")
+        require(live.read(100).1 == "初稿" && live.debugInfo().current == "当前显示初翻字幕 · 来自缓存", "cached preview")
         let active = queue.jobs[0]
         let journal = active.journal
         active.journal = nil
         active.accept(0, [Phrase(text: "一"), Phrase(text: "二")])
         active.journal = journal
-        require(live.read(505).1 == "初稿" && live.debugInfo() == CaptionDebugInfo("初翻 · 本地缓存", "完成", 100),
+        require(live.read(505).1 == "初稿" && live.debugInfo() == CaptionDebugInfo("当前显示初翻字幕 · 来自缓存", "全片精校完成", progress: "已翻译 2/2 条　已精校 2 条"),
                 "progress must not relabel held preview")
-        require(live.read(510).1 == "二" && live.debugInfo().current == "精翻 · 在线", "new proof at boundary")
+        require(live.read(510).1 == "二" && live.debugInfo().current == "当前显示精校字幕", "new proof at boundary")
         live.leave()
         queue.reset()
-        require(TranslationJob.estimate(elapsed: 8, received: 8, remaining: 80, waiting: 0) == "约剩 1:20", "ETA")
-        require(TranslationJob.estimate(elapsed: 1, received: 2, remaining: 80, waiting: 0) == "估算中", "early ETA")
-        require(TranslationJob.estimate(elapsed: 8, received: 8, remaining: 80, waiting: 16) == "等待返回", "slow reply")
+        require(!clock.debugInfo().detail.contains("约剩"), "no whole-video ETA")
+        try await captionPipeline()
+        try await captionTransport()
         for i in 0...5 {
             let job = TranslationJob("\(i)", "manual", p, cues, review: true)
             queue.focus(job)
@@ -203,11 +222,11 @@ struct Checks {
         fast.journal = log
         fast.failed(HTTPFailure(status: 429, retry: 60), batch)
         require(queue.cooldown.timeIntervalSinceNow > 58, "429 cooldown")
-        let retry = fast.debugInfo(current: "原文")
-        require(retry.warning && retry.percent == 50 && retry.detail.hasPrefix("429 "), "throttle status")
+        let retry = fast.status
+        require(retry.warning && fast.done == 1 && retry.text.contains("请求过于频繁") && retry.text.contains("秒后重试"), "throttle status")
         fast.failed(HTTPFailure(status: 403), batch)
         require(fast.rejected && fast.stopped, "permanent error")
-        require(fast.debugInfo(current: "原文") == CaptionDebugInfo("原文", "403 已停", 50, warning: true), "rejected status")
+        require(fast.status.warning && fast.status.text.contains("授权失败") && fast.done == 1, "rejected status")
         queue.reset()
         print("PASS profile isolation, provider pagination, journal, queue retention, throttling and rejection")
     }

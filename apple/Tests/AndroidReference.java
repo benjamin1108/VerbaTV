@@ -14,6 +14,7 @@ public class AndroidReference {
     }
 
     public static void main(String[] args) {
+        boolean timing = args.length > 0 && args[0].equals("timing");
         String[] snippets = {
             "Dr. Chu", "left the office.", "Good morning!", "at", "[Music]", "I wonder",
             "no one was ready", "to go", "and so", "what if", "the train", "Is that true?",
@@ -37,13 +38,19 @@ public class AndroidReference {
                 at = end + gaps[random.nextInt(gaps.length)];
             }
             row.append("\t=>");
-            EnglishCaptions.Result grouped = CaptionText.prepare(new EnglishCaptions.Result(lines, kind, ""));
+            EnglishCaptions.Result raw = new EnglishCaptions.Result(lines, kind, "");
+            EnglishCaptions.Result grouped = timing ? CaptionRhythm.prepare(raw) : CaptionText.prepare(raw);
             for (int i = 0; i < grouped.cues.size(); i++) {
                 CaptionCue cue = grouped.cues.get(i);
                 row.append('\t').append(cue.startMs).append(',').append(cue.endMs).append(',')
                    .append(encode(cue.text)).append(',').append(encode(CaptionText.display(cue.text))).append(',')
-                   .append(CaptionText.canJoin(grouped.cues, i, i + 1) ? 1 : 0)
-                   .append(CaptionText.canJoin(grouped.cues, i, i + 2) ? 1 : 0);
+                   .append((timing ? CaptionReview.canMerge(grouped.cues, i, i+1) : CaptionText.canJoin(grouped.cues, i, i+1)) ? 1 : 0)
+                   .append((timing ? CaptionReview.canMerge(grouped.cues, i, i+2) : CaptionText.canJoin(grouped.cues, i, i+2)) ? 1 : 0);
+                if (timing) {
+                    row.append(',').append(cue.sourceFrom).append(',').append(cue.sourceTo)
+                       .append(',').append(cue.estimated ? 1 : 0).append(cue.breakBefore ? 1 : 0)
+                       .append(',').append(cue.speechEndMs).append(',').append(cue.right == null ? -1 : cue.right.startMs);
+                }
             }
             System.out.println(row);
         }

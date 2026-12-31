@@ -175,7 +175,7 @@ final class VerbaModel: ObservableObject {
         try Vault.save(p, id: "profile." + owner)
         let changed =
             profile.provider != p.provider || profile.model != p.model || profile.key != p.key
-            || profile.language != p.language || profile.mode != p.mode
+            || profile.language != p.language || profile.mode != p.mode || profile.reviewEnabled != p.reviewEnabled
         profile = p
         if changed {
             TranslationQueue.shared.reset()

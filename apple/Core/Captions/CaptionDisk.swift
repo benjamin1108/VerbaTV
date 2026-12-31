@@ -4,15 +4,19 @@ struct Journal {
     let url: URL
     let keys: [String]
     let cues: [Cue]
+    let review: Bool
     init(_ video: String, _ track: String, _ profile: Profile, _ cues: [Cue], review: Bool) {
         let values = [
-            profile.owner, video, track + (review ? "/proof-v2" : ""), profile.provider.base, profile.model,
+            profile.owner, video, track + (review ? "/global-v3" : "/draft-v3"), profile.provider.base, profile.model,
             profile.language,
         ]
         let id = values.map { "\($0.utf8.count):\($0)" }.joined().digest
         url = Store.cache("ai-captions").appendingPathComponent(id + ".cues")
         self.cues = cues
-        keys = cues.map { $0.text.digest }
+        self.review = review
+        keys = cues.enumerated().map { i, c in
+            "\(i):\(c.start):\(c.finish):\(c.end):\(c.boundary):\(c.estimated):\(c.cut?.at ?? -1):\(c.text)".digest
+        }
     }
 }
 
@@ -60,8 +64,10 @@ actor CaptionDisk {
         let keys: [String]
         let start: Int
         let text: String
+        let drafts: [String]
+        let local: Bool
     }
-    func open(_ video: String, _ kind: String, _ p: Profile, _ cues: [Cue], review: Bool) -> (Journal, [Phrase?]) {
+    func open(_ video: String, _ kind: String, _ p: Profile, _ cues: [Cue], review: Bool, drafts: [Phrase?] = []) -> (Journal, [Phrase?]) {
         let journal = Journal(video, kind, p, cues, review: review)
         let folder = journal.url.deletingLastPathComponent()
         var total = 0
@@ -73,40 +79,42 @@ actor CaptionDisk {
         guard size(journal.url) <= fileLimit, let data = try? Data(contentsOf: journal.url) else {
             return (journal, result)
         }
-        let indices = Dictionary(grouping: journal.keys.indices, by: { journal.keys[$0] })
+        let indices = Dictionary(uniqueKeysWithValues: journal.keys.enumerated().map { ($1,$0) })
         let decoder = JSONDecoder()
         for line in data.split(separator: 10) {
             guard let row = try? decoder.decode(Record.self, from: Data(line)), let key = row.keys.first,
                 row.start >= 0, !row.text.trimmed.isEmpty, row.text.utf16.count <= 12000,
-                let options = indices[key]
+                let i = indices[key]
             else { continue }
-            var lo = 0
-            var hi = options.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if cues[options[mid]].start < row.start { lo = mid + 1 } else { hi = mid }
-            }
-            let nearest = options[max(0, lo - 1)..<min(lo + 1, options.count)].min {
-                abs(cues[$0].start - row.start) < abs(cues[$1].start - row.start)
-            }
-            guard let i = nearest, abs(cues[i].start - row.start) <= 1200 else { continue }
             let n = row.keys.count
-            guard n == 1 || Speech.joinable(cues, i, i + n - 1),
-                Array(journal.keys[i..<(i + n)]) == row.keys,
-                (i..<(i + n)).allSatisfy({ (result[$0]?.width ?? 1) == 1 })
-            else { continue }
-            for offset in 0..<n { result[i + offset] = Phrase(text: row.text, width: offset == 0 ? n : 0) }
+            guard n <= cues.count-i, cues[i].start == row.start,
+                  n == 1 || (review && CaptionRhythm.canMerge(cues, i, i+n-1)) else { continue }
+            let range = i..<(i+n)
+            guard Array(journal.keys[range]) == row.keys,
+                  !review || (drafts.count >= i+n && row.drafts.count == n
+                      && row.drafts == drafts[range].compactMap({ $0?.text.digest })) else { continue }
+            // A newer complete group supersedes every old group it touches, never just a tail.
+            for id in range where result[id] != nil {
+                var old = id
+                while old > 0 && result[old]?.width == 0 { old -= 1 }
+                for j in old..<(old + (result[old]?.width ?? 1)) { result[j] = nil }
+            }
+            for offset in 0..<n { result[i+offset] = Phrase(text: row.text, width: offset == 0 ? n : 0, local: row.local) }
         }
         return (journal, result)
     }
-    func append(_ journal: Journal, first: Int, phrases: [Phrase?]) {
+    func append(_ journal: Journal, first: Int, phrases: [Phrase?], drafts: [Phrase?] = []) {
         var bytes = Data()
         for (offset, entry) in phrases.enumerated() {
             guard let entry, entry.width > 0 else { continue }
             let index = first + offset
+            guard index >= 0, entry.width <= journal.keys.count-index else { continue }
+            let range = index..<(index+entry.width)
+            if journal.review && (range.upperBound > drafts.count || drafts[range].contains(nil)) { continue }
             let row = Record(
                 keys: Array(journal.keys[index..<(index + entry.width)]), start: journal.cues[index].start,
-                text: entry.text)
+                text: entry.text, drafts: journal.review ? drafts[range].compactMap { $0?.text.digest } : [],
+                local: entry.local)
             guard let data = try? JSONEncoder().encode(row) else { continue }
             bytes.append(data)
             bytes.append(10)

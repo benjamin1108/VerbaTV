@@ -185,14 +185,11 @@ struct CaptionDebugOverlay: View {
             Text(info.current)
                 .font(.system(size: 12*unit, weight: .medium))
                 .foregroundStyle(.white.opacity(0.88))
-            HStack(spacing: 5*unit) {
-                if let percent = info.percent {
-                    Text("精翻")
-                    Text("\(percent)%").foregroundStyle(Color(rgb: 0xB1EEE5))
-                    Text("·").opacity(0.65)
-                }
-                Text(info.detail).foregroundStyle(info.warning ? Color(rgb: 0xFFDB8F) : .white.opacity(0.8))
+            if let progress = info.progress {
+                Text(progress).font(.system(size: 11*unit, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Color(rgb: 0xB1EEE5))
             }
+            Text(info.detail).foregroundStyle(info.warning ? Color(rgb: 0xFFDB8F) : .white.opacity(0.8))
             .font(.system(size: 11*unit, weight: .medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.8))
         }

@@ -16,11 +16,11 @@ enum CaptionPalette {
 }
 
 enum StudioField: String, CaseIterable, Identifiable {
-    case provider = "服务商", key = "API 密钥", model = "翻译模型", mode = "显示方式", language = "译文语言"
+    case provider = "服务商", key = "API 密钥", model = "翻译模型", mode = "显示方式", language = "译文语言", review = "全局精校"
     case targetColor = "译文颜色", sourceColor = "原文颜色", targetSize = "译文字号", sourceSize = "原文字号"
     case placement = "字幕位置", avoidControls = "避让播放控件", transparency = "背景透明度"
     var id: String { rawValue }
-    static let service: [StudioField] = [.provider, .key, .model, .mode, .language]
+    static let service: [StudioField] = [.provider, .key, .model, .mode, .language, .review]
     static let style: [StudioField] = [.targetColor, .sourceColor, .targetSize, .sourceSize, .placement, .avoidControls, .transparency]
     var isColor: Bool { self == .targetColor || self == .sourceColor }
 
@@ -32,7 +32,7 @@ enum StudioField: String, CaseIterable, Identifiable {
         case .targetColor, .sourceColor: return CaptionPalette.labels
         case .targetSize, .sourceSize: return CaptionPalette.sizes
         case .placement: return CaptionPalette.placements
-        case .avoidControls: return ["关", "开"]
+        case .avoidControls, .review: return ["关", "开"]
         case .transparency: return (0...10).map { "\($0 * 10)%" }
         case .model, .key: return []
         }
@@ -49,6 +49,7 @@ enum StudioField: String, CaseIterable, Identifiable {
         case .targetSize: candidate = profile.style.targetSize
         case .sourceSize: candidate = profile.style.sourceSize
         case .placement: candidate = profile.style.placement
+        case .review: candidate = profile.reviewEnabled ? 1 : 0
         case .avoidControls: candidate = profile.style.avoidControls ? 1 : 0
         case .transparency: candidate = profile.style.transparency / 10
         case .model, .key: return 0
@@ -75,6 +76,7 @@ enum StudioField: String, CaseIterable, Identifiable {
         case .targetSize: profile.style.targetSize = i
         case .sourceSize: profile.style.sourceSize = i
         case .placement: profile.style.placement = i
+        case .review: profile.reviewEnabled = i == 1
         case .avoidControls: profile.style.avoidControls = i == 1
         case .transparency: profile.style.transparency = 10 * i
         case .model, .key: break
@@ -85,7 +87,7 @@ enum StudioField: String, CaseIterable, Identifiable {
         let count = choices.count
         guard count > 0 else { return }
         let step = index(profile) + offset
-        let clamp = [.targetSize, .sourceSize, .placement, .avoidControls, .transparency].contains(self)
+        let clamp = [.review, .targetSize, .sourceSize, .placement, .avoidControls, .transparency].contains(self)
         choose(clamp ? min(count - 1, max(0, step)) : (step + count) % count, in: &profile)
     }
 
@@ -105,6 +107,7 @@ enum StudioField: String, CaseIterable, Identifiable {
         case .targetColor, .sourceColor: return "选择颜色后，预览会立即更新。明亮画面下建议保留一些深色背景。"
         case .targetSize, .sourceSize: return "译文和原文的字号可单独调节。默认译文更大，方便阅读。"
         case .placement: return "选择字幕在画面中的位置。"
+        case .review: return "默认只显示初翻。开启后，模型会参考全片英文分批精校，额外消耗用量。精校期间照常显示初翻。"
         case .avoidControls: return "开启时字幕自动让开播放控件。关闭后，暂停或打开控制栏时字幕保持原位。"
         case .transparency: return "数值越大，字幕背景越透明。调到 100% 时只保留文字和阴影。"
         }

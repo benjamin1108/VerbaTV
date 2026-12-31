@@ -103,11 +103,11 @@ struct MobileStudio: View {
             .onChange(of: editor.stylePage) { _, value in selected = value ? .targetColor : .provider }
             VStack(spacing: 0) {
                 ForEach(editor.stylePage ? StudioField.style : StudioField.service) { field in
-                    if field == .avoidControls {
-                        Toggle(field.rawValue, isOn: $editor.draft.style.avoidControls)
+                    if field == .avoidControls || field == .review {
+                        Toggle(field.rawValue, isOn: field == .review ? $editor.draft.reviewEnabled : $editor.draft.style.avoidControls)
                             .tint(Color.seaGlass).foregroundStyle(Color.snow)
                             .frame(minHeight: 50).padding(.horizontal, 12)
-                            .onChange(of: editor.draft.style.avoidControls) { _, _ in selected = field }
+                            .onChange(of: field.index(editor.draft)) { _, _ in selected = field }
                     } else {
                         Button { selected = field; editor.edit(field) } label: {
                             HStack(spacing: 8) {
@@ -123,7 +123,7 @@ struct MobileStudio: View {
                             .frame(minHeight: 50).padding(.horizontal, 12).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
-                    if field != (editor.stylePage ? .transparency : .language) { Divider().padding(.horizontal, 12) }
+                    if field != (editor.stylePage ? .transparency : .review) { Divider().padding(.horizontal, 12) }
                 }
             }.background(Color.videoTile.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
             if editor.stylePage {

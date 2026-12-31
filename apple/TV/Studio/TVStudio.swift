@@ -114,11 +114,11 @@ struct TVStudio: View {
     }
 
     private func row(_ field: StudioField, u: CGFloat) -> some View {
-        let toggle = field == .avoidControls
+        let toggle = field == .avoidControls || field == .review
         let step = !field.choices.isEmpty && !toggle
         let focused = focus == .row(field)
         return Button {
-            if toggle { editor.draft.style.avoidControls.toggle() }
+            if toggle { field.choose(1 - field.index(profile), in: &editor.draft) }
             else { editor.edit(field) }
         } label: {
             HStack(spacing: 6*u) {
@@ -132,11 +132,11 @@ struct TVStudio: View {
                     .foregroundStyle(focused ? Color.seaGlass : Color.secondaryText)
                     .truncationMode(.middle)
                 if toggle {
-                    Toggle(field.rawValue, isOn: .constant(profile.style.avoidControls))
+                    Toggle(field.rawValue, isOn: .constant(field.index(profile) == 1))
                         .labelsHidden().allowsHitTesting(false).focusable(false).accessibilityHidden(true)
                 } else { arrow("chevron.right", focused: focused, u: u) }
             }
-            .padding(.horizontal, 15*u).frame(width: 358*u, height: (editor.stylePage ? 39 : 54)*u)
+            .padding(.horizontal, 15*u).frame(width: 358*u, height: (editor.stylePage ? 39 : 45)*u)
         }
         .verbaButton(.row, unit: u)
         .focused($focus, equals: .row(field))
@@ -179,7 +179,7 @@ struct TVStudio: View {
             Text(info.0).font(.system(size: 18*u, weight: .medium)).lineLimit(1).frame(height: 29*u)
             Text(info.1).font(.system(size: 14*u)).lineSpacing(3*u).foregroundStyle(Color.secondaryText)
                 .frame(height: 60*u, alignment: .topLeading).lineLimit(3)
-            Text((focus == .row(.avoidControls) ? "确定  切换开关" :
+            Text((focus == .row(.avoidControls) || focus == .row(.review) ? "确定  切换开关" :
                 info.2 ? "←  →  调整      确定  展开选项" : "↑  ↓  移动      确定  打开") + "      返回  退出      播放键  全屏预览")
                 .foregroundStyle(Color.quiet).font(.system(size: 13*u)).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(width: 492*u, alignment: .leading)

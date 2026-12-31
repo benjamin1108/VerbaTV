@@ -79,13 +79,12 @@ extension Checks {
         require(!Speech.joinable([Cue(0, 1000, "Ready?"), Cue(1000, 2000, "Yes")], 0, 1), "sentence end")
         let profile = Profile()
         var batch = TranslationBatch(cues: split, first: 0, count: 3, review: true)
-        func allowed() throws -> [[Int]]? {
-            let text = try batch.payload(profile).rows("messages").last?.str("content") ?? ""
-            return Data(text.utf8).json["allowedMerges"] as? [[Int]]
-        }
-        require(try allowed() == [[0, 1]], "allowed merge list")
+        require(batch.maxLast(0) == 0, "200 ms silence exceeds 160 ms bridge")
+        let close = [split[0], Cue(1160, 2300, "B"), split[2]]
+        batch = TranslationBatch(cues: close, first: 0, count: 3, review: true)
+        require(batch.targets.map(batch.maxLast) == [1, 1, 2], "allowed merge list")
         batch.allowMerges = false
-        require(try allowed() == nil, "no unsafe merges")
+        require(batch.maxLast(0) == 0, "no unsafe merges")
         let job = TranslationJob("example", "manual", profile, split, review: true)
         job.failed(InvalidReply("unsafe_merge_0_2"), batch)
         require(job.separateBatches == 4, "four conservative batches")

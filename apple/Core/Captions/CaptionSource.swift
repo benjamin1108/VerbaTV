@@ -1,6 +1,18 @@
 import Foundation
 
 struct Cue: Codable, Equatable {
+    struct Cut: Codable, Equatable {
+        let at: Int
+        let left: String
+        let right: String
+    }
+    var origin = -1
+    var through = -1
+    var estimated = false
+    var boundary = false
+    var cut: Cut?
+    var spokenEnd: Int?
+    var finish: Int { spokenEnd ?? end }
     let start: Int
     var end: Int
     var text: String

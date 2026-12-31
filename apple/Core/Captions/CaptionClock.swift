@@ -3,13 +3,13 @@ import Foundation
 struct CaptionDebugInfo: Equatable {
     let current: String
     let detail: String
-    let percent: Int?
+    let progress: String?
     let warning: Bool
 
-    init(_ current: String, _ detail: String, _ percent: Int? = nil, warning: Bool = false) {
+    init(_ current: String, _ detail: String, progress: String? = nil, warning: Bool = false) {
         self.current = current
         self.detail = detail
-        self.percent = percent
+        self.progress = progress
         self.warning = warning
     }
 }
@@ -58,28 +58,33 @@ struct Timeline {
     let timeline: Timeline
     private var preview: TranslationJob?
     private var proof: TranslationJob?
-    private var prior = -1, previousVisible = -1
-    private var replay = false, announced = false
-    private var initialized = false
+    private var prior = -1
+    private var announced = false
     private var mode: CaptionMode = .off
     private var lastFrame: (String, String) = ("", "")
     private var visibleFrame: (String, String) = ("", "")
     private var window: CaptionWindow
-    init(_ cues: [Cue]) {
+    private let session: URLSession
+    init(_ cues: [Cue], session: URLSession = Transport.session) {
+        self.session = session
         timeline = Timeline(cues)
         window = CaptionWindow(timeline)
     }
-    func begin(_ id: String, kind: String, p: Profile) async {
+    func begin(_ id: String, kind: String, p: Profile, title: String = "") async {
         guard p.configured, !timeline.cues.isEmpty else { return }
         mode = p.mode
-        let fast = TranslationJob(id, kind, p, timeline.cues, review: false)
-        let final = TranslationJob(id, kind, p, timeline.cues, review: true)
+        let fast = TranslationJob(id, kind, p, timeline.cues, review: false, title: title)
+        fast.session = session
         preview = fast
-        proof = TranslationQueue.shared.focus(final)
         await fast.restore()
         guard preview === fast, !Task.isCancelled else { return }
-        replay = fast.lines.contains { $0 != nil }
-        initialized = true
+        if p.reviewEnabled {
+            let final = TranslationJob(id, kind, p, timeline.cues, review: true, title: title)
+            final.session = session
+            final.draft = fast
+            proof = TranslationQueue.shared.focus(final)
+            proof?.draft = fast
+        }
     }
     func leave() {
         preview?.cancel()
@@ -87,24 +92,25 @@ struct Timeline {
         preview = nil
         proof = nil
     }
+
     func debugInfo() -> CaptionDebugInfo {
         guard !timeline.cues.isEmpty else { return CaptionDebugInfo("暂无字幕", "无可用台词") }
-        guard let proof, let preview else {
+        guard let fast = preview else {
             return CaptionDebugInfo(visibleFrame.0.isEmpty ? "字幕间隙" : "原文", "原生字幕")
         }
-        let current: String
+        var current: String
         if let index = window.displayedIndex, !visibleFrame.1.isEmpty {
-            let job = window.reviewing ? proof : preview
-            let origin = job.cachedIndices.contains(index) ? "本地缓存" : "在线"
-            current = (window.reviewing ? "精翻" : "初翻") + " · " + origin
-        } else {
-            current = visibleFrame.0.isEmpty ? "字幕间隙" : "原文"
-        }
-        let status = proof.debugInfo(current: current)
-        if preview.stopped, !visibleFrame.0.isEmpty, visibleFrame.1.isEmpty, !status.warning, !proof.complete {
-            return CaptionDebugInfo(current, preview.rejected ? "初翻授权失败" : "初翻已停", status.percent, warning: true)
-        }
-        return status
+            let job = window.reviewing ? proof : fast
+            let kind = window.reviewing ? (window.local ? "局部精校" : "精校") : "初翻"
+            current = "当前显示\(kind)字幕" + (job?.cachedIndices.contains(index) == true ? " · 来自缓存" : "")
+        } else { current = visibleFrame.0.isEmpty ? "字幕间隙" : "当前显示原文" }
+        if fast.kind.hasSuffix("/asr") { current += " · 英文自动识别" }
+        if fast.kind.hasSuffix("/manual") { current += " · 人工英文字幕" }
+        let progress = "已翻译 \(fast.done)/\(fast.cues.count) 条" + (proof.map { "　已精校 \($0.done) 条" } ?? "　仅初翻")
+        let job = fast.stopped || fast.done == 0 || fast.status.warning ? fast : (proof ?? fast)
+        let status = job.status
+        let detail = job === proof && !job.canWork && !fast.complete && !status.warning ? fast.status.text : status.text
+        return CaptionDebugInfo(current, detail, progress: progress, warning: status.warning)
     }
     func notice() -> String? {
         if let proof, proof.complete {
@@ -118,38 +124,29 @@ struct Timeline {
         }
         return nil
     }
-    func read(_ ms: Int) -> (String, String) {
-        if let fast = preview, let proof, initialized, !proof.complete {
-            let (visible, following) = timeline.lookup(ms)
-            let count = timeline.cues.count
-            let pos = visible ?? (following < count ? following : 0)
+    func read(_ ms: Int, speed: Double = 1) -> (String, String) {
+        let (visible, following) = timeline.lookup(ms)
+        if let fast = preview {
+            let seek = prior >= 0 && (ms < prior-150 || ms > prior+1500)
+            let pos = visible ?? (following < timeline.cues.count ? following : 0)
             fast.position = pos
-            proof.position = pos
-            let seek = prior >= 0 && abs(ms - prior) > 5000
-            if seek || (visible != nil && visible! < previousVisible && ms < prior) { replay = true }
-            if let visible {
-                previousVisible = visible
-                if fast.pending.contains(visible) { replay = false }
-            }
-            if seek, fast.pending.contains(pos), fast.flight?.contains(pos) == false { fast.cancelFlight() }
-            let covered = window.reviewing && window.buffered > 16000 && proof.lines[pos] != nil && abs(ms - prior) < 1500
-            if !replay, !covered, proof.journal != nil || -proof.entered.timeIntervalSinceNow > 0.3 {
-                fast.enqueue(urgent: seek || fast.pending.count == count)
-            }
+            fast.speed = speed
+            proof?.position = pos
+            proof?.speed = speed
+            if fast.journal == nil { return ("","") }
+            let largeStart = prior < 0 && fast.urgentStart
+            fast.enqueue(urgent: (seek || largeStart) && fast.pending.contains(pos))
             prior = ms
+            if let proof, proof.journal == nil, -proof.entered.timeIntervalSinceNow < 0.15,
+               !window.started { return ("","") }
         }
-        let complete = proof?.complete == true
-        let active = timeline.lookup(ms).visible
-        if let proof, proof.journal == nil, !proof.cancelled, -proof.entered.timeIntervalSinceNow < 0.15,
-           let active, timeline.cues[active].end - ms > 400, !window.started { return ("", "") }
-        let words = active.flatMap { preview?.lines[$0]?.text } ?? ""
-        let frame = window.at(ms, preview: words, proof: proof?.lines, complete: complete)
+        let words = visible.flatMap { preview?.lines[$0]?.text } ?? ""
+        let frame = window.at(ms, preview: words, proof: proof?.lines, complete: proof?.complete == true,
+                              drafts: preview?.lines, speed: speed)
         if frame != lastFrame {
             lastFrame = frame
-            visibleFrame =
-                mode == .off
-                ? (frame.0, "")
-                : (mode == .translation && !frame.1.isEmpty ? "" : Speech.display(frame.0), Speech.display(frame.1))
+            visibleFrame = mode == .off ? (frame.0, "") :
+                (mode == .translation && !frame.1.isEmpty ? "" : Speech.display(frame.0), Speech.display(frame.1))
         }
         return visibleFrame
     }
