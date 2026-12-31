@@ -53,6 +53,21 @@ struct SegmentIndex {
 
 actor SegmentStore {
     let spec: StreamRequest
+    nonisolated let meter = RelayMeter()
+    private var parallelism = 1
+    private var lookahead = Set<String>()
+    private var parallelAllowed = true
+    private var prefetchEnabled = true
+    private var playerReading = false
+    private var playerLead = 0.0
+
+    func configureConcurrency(_ requested: Int) {
+        let window = RelayWindow(bitrate: spec.video.rate, requested: requested)
+        parallelism = window.limit
+        prefetchEnabled = window.segmented
+        playerReading = true
+        meter.update { $0.limit = window.limit }
+    }
     typealias Fetch = @Sendable (URLRequest) async throws -> Data
     private let fetch: Fetch
     private var remote: String
@@ -81,6 +96,7 @@ actor SegmentStore {
     func reposition(_ epoch: UInt64, to position: Double) {
         guard generation < epoch, position.isFinite else { return }
         generation = epoch
+        playerLead = 0
         handoffOwner = nil
         handoffUntil = 0
         cancelRefill()
@@ -119,8 +135,9 @@ actor SegmentStore {
         guard !stopped, generation <= epoch, position.isFinite, position >= 0, loaded.isFinite else { return nil }
         reposition(epoch, to: position)
         rate = max(0.25, min(4, speed))
-        let seconds = updateBuffer(position: position, loaded: loaded,
-            active: active && ProcessInfo.processInfo.systemUptime >= handoffUntil)
+        playerReading = active && ProcessInfo.processInfo.systemUptime >= handoffUntil
+        playerLead = max(0,loaded)
+        let seconds = updateBuffer(position: position, loaded: loaded, active: playerReading)
         lastReserve = seconds
         let budget = active && automatic && canAdapt && verification.confirmed && indexed == nil
             ? throughput.budget(speed: rate, demand: spec.video.rate + spec.audio.rate, reserve: seconds) : nil
@@ -329,25 +346,10 @@ actor SegmentStore {
             var signal: Int?
             func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
             do {
-                let separator = destination.contains("?") ? "&" : "?"
-                guard let endpoint = IndexedMedia.mediaURL(destination + separator + "rn=\(requestNumber)")
-                else { throw StreamFault.invalidHost }
-                requestNumber += 1
-                var req = URLRequest(url: endpoint, timeoutInterval: 22)
-                req.httpShouldHandleCookies = false
-                req.httpMethod = "POST"
-                req.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
-                req.setValue(YouTube.agent, forHTTPHeaderField: "User-Agent")
-                let ranges = [spec.video, spec.audio].compactMap { track in
-                    indexes[track.itag]?.cachedRange(for: track, around: seconds) { seq in
-                        cache["\(track.itag)-\(seq)"] != nil
-                    }
-                }
                 let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config)
-                req.httpBody = current.encode(position: time, cookie: cookie, context: playbackState.encoded,
-                                              buffered: ranges, rate: rate, bandwidth: network.bandwidth)
+                let req = try makeRequest(destination, instant: seconds, time: time, current: current, context: playbackState.encoded)
                 diagnostics?.record(.segment, position: seconds)
-                let data = try await fetch(req)
+                let data = try await measuredRead(req)
                 bytes = data.count
                 try Task.checkCancellation()
                 guard !stopped else { throw CancellationError() }
@@ -525,7 +527,14 @@ actor SegmentStore {
     func deliver(_ path: String) async throws -> Data {
         demand += 1
         defer { demand -= 1 }
-        return try await read(path)
+        let result = try await read(path)
+        // MPV's demuxer can keep the proxy busy for an entire clip. Let the last
+        // consumer arm lookahead at the handoff rather than waiting for an idle poll.
+        if demand == 1, path.hasSuffix(".m4s"), playerReading, parallelism > 1, parallelAllowed,
+           refill == nil, !Task.isCancelled, ProcessInfo.processInfo.systemUptime >= handoffUntil {
+            _ = updateBuffer(position: consumed, loaded: playerLead, active: true, handingOff: true)
+        }
+        return result
     }
 
     private func waitForBatch(_ batch: Batch) async throws {
@@ -573,6 +582,12 @@ actor SegmentStore {
         if n == 0 { return idx.header }
         let id = "\(tag)-\(n)"
         if let data = cache[id] { return data }
+        if !prefetch, lookahead.contains(id), let refill {
+            await refill.value
+            try Task.checkCancellation()
+            guard !stopped else { throw CancellationError() }
+            if let data = cache[id] { return data }
+        }
         if !prefetch, let refillKey, refillKey != id, inflight?.keys.contains(id) != true { cancelRefill() }
         if indexed != nil {
             return try await readIndexed(tag, n, key: id, speculative: !chapter.isEmpty)
@@ -701,7 +716,11 @@ private extension SegmentStore {
         func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
         diagnostics?.record(.segment, position: seconds)
         do {
+            let audio = tag == spec.audio.itag
+            meter.begin(audio: audio)
+            defer { meter.end(audio: audio) }
             let data = try await track.segment(sequence)
+            meter.update { if audio { $0.audioBytes += Int64(data.count) } else { $0.videoBytes += Int64(data.count) } }
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
             let speculative = downloads[tag]?.forPlayer != true
@@ -738,6 +757,7 @@ extension SegmentStore {
 
     func cancelRefill() {
         refillID = UUID()
+        lookahead.removeAll()
         if let refillKey, let job = inflight, job.keys.contains(refillKey), job.readers.count <= 1, demand == 0 {
             job.task.cancel()
             inflight = nil
@@ -747,10 +767,10 @@ extension SegmentStore {
         refillKey = nil
     }
 
-    /// At most one extra transfer. In particular, neither an unconfirmed
+    /// One bounded refill window at a time. Neither an unconfirmed
     /// session nor a service pause is an invitation to fetch further ahead.
     @discardableResult
-    func updateBuffer(position: Double, loaded: Double, active: Bool) -> Double {
+    func updateBuffer(position: Double, loaded: Double, active: Bool, handingOff: Bool = false) -> Double {
         guard !stopped, position.isFinite, position >= 0, loaded.isFinite else { return 0 }
         if refill != nil, !active || position < consumed - 0.5 || position > consumed + 3 { cancelRefill() }
         consumed = position
@@ -767,9 +787,9 @@ extension SegmentStore {
         let seconds = max(0, shorter.end - position)
         let target = ReserveTarget(network: network, speed: rate, bitsPerSecond: spec.video.rate + spec.audio.rate,
                                    memory: memory)
-        guard policy.fill(seconds: seconds, target: target), active, now >= refillPausedUntil,
+        guard prefetchEnabled, policy.fill(seconds: seconds, target: target), active, now >= refillPausedUntil,
               indexed != nil || verification.confirmed, !verification.blocked,
-              sessionFailure == nil, !waitingForServer, reservations.isEmpty, demand == 0,
+              sessionFailure == nil, !waitingForServer, reservations.isEmpty, demand == (handingOff ? 1 : 0),
               refill == nil, inflight == nil, downloads.isEmpty,
               let key = shorter.missing, failures[key] == nil, throttled == nil else { return seconds }
         let id = UUID()
@@ -784,14 +804,155 @@ extension SegmentStore {
         defer {
             if refillID == id {
                 refill = nil
+                lookahead.removeAll()
                 refillKey = nil
             }
         }
         guard !Task.isCancelled, demand == 0, reservations.isEmpty else { return }
         do {
+            if parallelAllowed && parallelism > 1, try await fillWindow(key, id: id) { return }
             _ = try await read(key + ".m4s", chapter: [key], prefetch: true)
         } catch {
             if !Task.isCancelled { refillPausedUntil = ProcessInfo.processInfo.systemUptime + 2 }
         }
+    }
+}
+
+extension SegmentStore {
+    private func makeRequest(_ destination: String, instant: Double, time: Int,
+                             current: StreamRequest, context: Data) throws -> URLRequest {
+        let separator = destination.contains("?") ? "&" : "?"
+        guard let endpoint = IndexedMedia.mediaURL(destination + separator + "rn=\(requestNumber)")
+        else { throw StreamFault.invalidHost }
+        requestNumber += 1
+        var req = URLRequest(url: endpoint, timeoutInterval: 22)
+        req.httpShouldHandleCookies = false
+        req.httpMethod = "POST"
+        req.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
+        req.setValue(YouTube.agent, forHTTPHeaderField: "User-Agent")
+        let ranges = [spec.video, spec.audio].compactMap { track in
+            indexes[track.itag]?.cachedRange(for: track, around: instant) { seq in
+                cache["\(track.itag)-\(seq)"] != nil
+            }
+        }
+        req.httpBody = current.encode(position: time, cookie: cookie, context: context,
+                                      buffered: ranges, rate: rate, bandwidth: network.bandwidth)
+        return req
+    }
+
+    private func measuredRead(_ request: URLRequest) async throws -> Data {
+        meter.begin(audio: false)
+        defer { meter.end(audio: false) }
+        let data = try await fetch(request)
+        meter.update { $0.videoBytes += Int64(data.count) }
+        return data
+    }
+
+    /// Only fill holes *after* confirmed playback. Stateful responses are never
+    /// applied out of order. A policy change stops the window and serializes later reads.
+    private func fillWindow(_ key: String, id: UUID) async throws -> Bool {
+        let fields = key.split(separator: "-")
+        guard fields.count == 2, let tag = Int(fields[0]), let first = Int(fields[1]),
+              let index = indexes[tag], first > 0, first <= index.starts.count,
+              indexed != nil || (verification.confirmed && !verification.pending && !verification.blocked),
+              !waitingForServer, !deliveryDenied, throttled == nil else { return false }
+        let audio = tag == spec.audio.itag
+        if audio && indexed != nil { return false }
+        let perSegment = Double(max(1,spec.video.rate + spec.audio.rate)) / 8
+        var remaining = Double(max(0, memory.prefetch - cache.size))
+        var targets = [(Int, String)]()
+        for n in first...min(index.starts.count, first+parallelism-1) {
+            let target = "\(tag)-\(n)"
+            if failures[target] != nil { break }
+            if cache[target] != nil { continue }
+            remaining -= perSegment * index.durations[n-1]
+            if remaining < 0 { break }
+            targets.append((n,target))
+        }
+        guard targets.count > 1 else { return false }
+        lookahead = Set(targets.map { $0.1 })
+        let started = ProcessInfo.processInfo.systemUptime
+        if let prepared = prepared[tag] {
+            try await withThrowingTaskGroup(of: (Int,Data).self) { group in
+                for (n, _) in targets {
+                    group.addTask { [meter] in
+                        try Task.checkCancellation()
+                        meter.begin(audio: false)
+                        defer { meter.end(audio: false) }
+                        let bytes = try await prepared.segment(n)
+                        meter.update { $0.videoBytes += Int64(bytes.count) }
+                        return (n,bytes)
+                    }
+                }
+                while let (n,data) = try await group.next() {
+                    guard !Task.isCancelled, !stopped, refillID == id else { throw CancellationError() }
+                    insert(data, tag: tag, sequence: n, speculative: true)
+                }
+            }
+            return true
+        }
+        guard indexed == nil else { return false }
+        let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config)
+        let context = playbackState.encoded
+        var work = [(URLRequest,Set<String>)]()
+        for (n, target) in targets {
+            let instant = index.starts[n-1] + min(0.05, index.durations[n-1]/2)
+            let keys = [spec.video.itag,spec.audio.itag].compactMap { t in
+                indexes[t]?.sequence(at: instant).map { "\(t)-\($0)" }
+            }
+            let request = try makeRequest(remote, instant: instant, time: Int((instant*1000).rounded(.up)),
+                                          current: current, context: context)
+            work.append((request,Set(keys + [target])))
+        }
+        let keys = work.reduce(into: Set<String>()) { $0.formUnion($1.1) }
+        lookahead = keys
+        do {
+            try await withThrowingTaskGroup(of: (Int, StreamResponse, Int).self) { group in
+                for (offset,item) in work.enumerated() {
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let bytes = try await self.measuredRead(item.0)
+                        try Task.checkCancellation()
+                        return (offset, try StreamResponse(bytes, retainingPendingPolicy: true), bytes.count)
+                    }
+                }
+                var next = 0
+                var ordered = [Int:(StreamResponse,Int)]()
+                while let (offset, response, count) = try await group.next() {
+                    guard !Task.isCancelled, !stopped, refillID == id else { throw CancellationError() }
+                    ordered[offset] = (response,count)
+                    while let (part,size) = ordered.removeValue(forKey: next) {
+                        let requested = work[next].1
+                        next += 1
+                        verification.observe(status: part.protectionStatus, maximumRetries: part.maximumRetries)
+                        let changed = part.redirect != nil || !part.mutations.isEmpty || part.backoffMS > 0
+                            || (part.cookie != nil && part.cookie != cookie) || !verification.confirmed
+                        updatePolicy(part)
+                        if changed {
+                            group.cancelAll()
+                            serializeWindow()
+                            return
+                        }
+                        try accept(part, requested: requested, speculative: true)
+                        let elapsed = max(0.001,ProcessInfo.processInfo.systemUptime-started)
+                        network.observe(bytes: size, milliseconds: Int(elapsed*1000))
+                        throughput.record(bytes: size, elapsed: elapsed)
+                    }
+                }
+            }
+        } catch {
+            if !Task.isCancelled && refillID == id {
+                serializeWindow()
+                remember(error, segments: keys, speculative: true)
+            }
+            throw error
+        }
+        if cache[key] == nil { serializeWindow() }
+        return true
+    }
+
+    private func serializeWindow() {
+        parallelAllowed = false
+        meter.update { $0.limit = 1; $0.fallbacks += 1 }
     }
 }

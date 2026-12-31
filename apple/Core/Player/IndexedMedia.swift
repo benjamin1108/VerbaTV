@@ -229,6 +229,7 @@ final class RangeSession: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     static let shared = RangeSession()
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 12
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil

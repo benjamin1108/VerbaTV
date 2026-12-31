@@ -185,3 +185,68 @@ extension Checks {
         print("PASS paused refill, late cancellation, seek epochs and limited transport retry")
     }
 }
+
+private actor ParallelFragments {
+    private(set) var active = 0
+    private(set) var peak = 0
+    private(set) var calls = 0
+    private let policy: Int
+    init(policy: Int) { self.policy = policy }
+    func receive(_ request: URLRequest) async throws -> Data {
+        calls += 1
+        if calls == 1 {
+            return try await Data([58,2,8,1]) + ChapterServer().next()
+        }
+        let state = try Fields(request.httpBody!).data[1]!
+        let time = try Fields(state).number[28]!
+        let n = time / 5000 + 1
+        guard n == 2 || n == 3 else { throw StreamFault.missing }
+        active += 1
+        peak = max(active,peak)
+        defer { active -= 1 }
+        // Return the later segment first to exercise the in-order commit boundary.
+        try await Task.sleep(for: .milliseconds(n == 2 ? 70 : 20))
+        func fragment(_ tag: Int) -> Data {
+            let meta = field(1,tag) + field(3,tag) + field(9,n)
+            let header = Data([20,UInt8(meta.count)]) + meta
+            return header + Data([21,2,UInt8(tag),UInt8(tag*10+n),22,1,UInt8(tag)])
+        }
+        return Data([58,2,8,UInt8(policy)]) + fragment(1) + fragment(2)
+    }
+}
+
+extension Checks {
+    static func parallelFragments() async throws {
+        let video = MediaTrack(["itag":1,"height":720,"bitrate":3_000_000,"mimeType":"video/mp4; codecs=\"avc1.example\""])!
+        let audio = MediaTrack(["itag":2,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\""])!
+        for policy in [1,2,3] {
+            let origin = ParallelFragments(policy: policy)
+            let store = SegmentStore(spec: StreamRequest(video:video, audio:audio, config:Data([1])),
+                                     url:"https://fixture.googlevideo.com/sabr") { try await origin.receive($0) }
+            await store.configureConcurrency(2)
+            try await store.prepare()
+            _ = await store.update(epoch:0,position:1,loaded:0,speed:1,active:true)
+            for _ in 0..<120 {
+                try await Task.sleep(for:.milliseconds(10))
+                if await origin.calls == 3 && store.meter.read().active == 0 {
+                    if policy == 1, await store.contiguous(from:1) == 14 { break }
+                    if store.meter.read().fallbacks == 1 { break }
+                }
+            }
+            require(await origin.peak == 2 && store.meter.read().peak == 2, "two confirmed fragment lanes")
+            if policy == 1 {
+                require(await store.contiguous(from:1) == 14, "out of order refills must cover both tracks")
+                require(try await store.deliver("1-2.m4s") == Data([12]), "cached first video segment")
+                require(try await store.deliver("2-3.m4s") == Data([23]), "cached last audio segment")
+            } else {
+                require(await store.contiguous(from:1) == 4, "unconfirmed data stays out of cache")
+                require(store.meter.read().limit == 1, "serialize after policy change")
+                _ = await store.update(epoch:0,position:2,loaded:0,speed:1,active:true)
+                try await Task.sleep(for:.milliseconds(100))
+            }
+            require(await origin.calls == 3, "no redundant or refused requests")
+            await store.stop()
+        }
+        print("PASS confirmed SABR concurrent fetch, ordered A/V cache, pending and refusal guards")
+    }
+}

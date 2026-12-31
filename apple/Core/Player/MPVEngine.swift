@@ -11,6 +11,7 @@ struct DirectMediaPair: Equatable {
     var bitrate = 0
     var codec = ""
     var fps = 0
+    var audioLanguage: String?
 }
 
 #if canImport(Libmpv) && (os(iOS) || os(tvOS))
@@ -65,6 +66,8 @@ final class MPVSession: @unchecked Sendable {
     private var seeking = false
     private var latestSeek: UInt64 = 0
 
+    private var audioRate: Int64 = 0
+    private var outputMuted = false
     var onWake: (@Sendable () -> Void)?
 
     @MainActor init(pair: DirectMediaPair, aspect: CGFloat) throws {
@@ -158,6 +161,8 @@ final class MPVSession: @unchecked Sendable {
         mpv_observe_property(ctx, 0, "decoder-frame-drop-count", MPV_FORMAT_INT64)
         mpv_observe_property(ctx, 0, "seeking", MPV_FORMAT_FLAG)
         mpv_observe_property(ctx, 0, "eof-reached", MPV_FORMAT_FLAG)
+        mpv_observe_property(ctx, 0, "audio-params/samplerate", MPV_FORMAT_INT64)
+        mpv_observe_property(ctx, 0, "mute", MPV_FORMAT_FLAG)
         mpv_observe_property(ctx, 0, "dwidth", MPV_FORMAT_INT64)
         mpv_observe_property(ctx, 0, "dheight", MPV_FORMAT_INT64)
 
@@ -178,6 +183,7 @@ final class MPVSession: @unchecked Sendable {
         setFlag("mute", muted)
         setDouble("speed", speed)
         setString("start", startAt > 0.25 ? String(format: "%.3f", startAt) : "none")
+        if let language = pair.audioLanguage, !language.isEmpty { setStringList("alang", [language]) }
         if let audio = pair.audio {
             setStringList("audio-files", [audio.absoluteString])
         } else {
@@ -221,7 +227,7 @@ final class MPVSession: @unchecked Sendable {
         position: Double, duration: Double, buffered: Double,
         paused: Bool, buffering: Bool, firstFrame: Bool,
         size: CGSize, eof: Bool, failed: Bool, seeking: Bool,
-        decoder: String, outputDrops: Int64, decodeDrops: Int64, bitrate: Double
+        decoder: String, outputDrops: Int64, decodeDrops: Int64, bitrate: Double, audioRate: Int64, muted: Bool
     ) {
         lock.lock()
         defer { lock.unlock() }
@@ -229,7 +235,7 @@ final class MPVSession: @unchecked Sendable {
             timePos, duration, cacheDuration,
             paused, pausedForCache, firstFrameReady,
             videoSize, reachedEOF, loadFailed, seeking,
-            decoder, outputDrops, decodeDrops, measuredBitrate
+            decoder, outputDrops, decodeDrops, measuredBitrate, audioRate, outputMuted
         )
     }
 
@@ -411,6 +417,10 @@ final class MPVSession: @unchecked Sendable {
             pausedForCache = data.assumingMemoryBound(to: Int32.self).pointee != 0
         case ("eof-reached", MPV_FORMAT_FLAG):
             reachedEOF = data.assumingMemoryBound(to: Int32.self).pointee != 0
+        case ("audio-params/samplerate", MPV_FORMAT_INT64):
+            audioRate = data.assumingMemoryBound(to: Int64.self).pointee
+        case ("mute", MPV_FORMAT_FLAG):
+            outputMuted = data.assumingMemoryBound(to: Int32.self).pointee != 0
         case ("dwidth", MPV_FORMAT_INT64):
             let w = data.assumingMemoryBound(to: Int64.self).pointee
             if w > 0 { videoSize.width = CGFloat(w) }

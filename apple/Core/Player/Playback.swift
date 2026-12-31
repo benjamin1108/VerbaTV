@@ -9,7 +9,7 @@ import UIKit
     @Published var av = AVPlayer()
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     @Published var mpv: MPVSession?
-    var relay: DirectStreamRelay?
+    var relay: (any MPVRelay)?
     #if DEBUG && targetEnvironment(simulator)
     private(set) var lastRelaySample = RelaySample()
     var reviewSample: RelaySample { relay?.sample ?? RelaySample() }
@@ -38,29 +38,6 @@ import UIKit
     @Published private(set) var declinedChapter: Double?
     @Published private(set) var officialJump: ChapterNavigation.Request?
     private(set) var officialStart: Double?
-    private var hdEnded = false
-    @Published private(set) var hdPlayer: MPVPlayback?
-    @Published private(set) var decodedSize = CGSize.zero
-    @Published private(set) var decodedFormat = ""
-    @Published private(set) var hdOffers = [Int]()
-    @Published private(set) var muted = false
-    var playerInfo: String {
-        if hdPlayer != nil { return decodedFormat.isEmpty ? "MPV · 正在加载" : decodedFormat }
-        let height = av.currentItem?.presentationSize.height ?? 0
-        return (1...16_384).contains(height) ? "AVPlayer · \(Int(height))p" : "AVPlayer"
-    }
-    func toggleMute() {
-        av.isMuted.toggle()
-        muted = av.isMuted
-        hdPlayer?.mute(av.isMuted)
-    }
-    private func closeHD() {
-        hdPlayer?.stop()
-        hdPlayer = nil
-        hdEnded = false
-        decodedSize = .zero
-        decodedFormat = ""
-    }
     #endif
     @Published var playing = false
     @Published var loading = true
@@ -98,15 +75,18 @@ import UIKit
     @Published private(set) var selectedTrack: String?
     @Published private(set) var selectedAudio: String?
     #if os(tvOS)
-    private(set) var tvAudioLanguage: String?
+    var tvAudioLanguage: String?
     private(set) var tvFailureDetail = ""
-    private var tvTracks: TVMediaTracks?
+    var tvTracks: TVMediaTracks?
     #endif
+    var currentLanguage: String?
     var activeAudio: String? {
-        #if os(iOS)
-        if let hdPlayer { return hdPlayer.selection.audio.name }
-        #endif
-        return selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
+        currentLanguage ?? selectedAudio ?? movie?.tracks.first(where: \.preferred)?.language ?? movie?.tracks.first?.language
+    }
+    var usesMPV: Bool { stats.engine == "MPV" }
+    var playerInfo: String {
+        let label = stats.engine.isEmpty ? "正在加载" : stats.engine
+        return [label, stats.quality, stats.format].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     private var prepare: Task<Void, Never>?
     private var recommendations: Task<Void, Never>?
@@ -136,7 +116,7 @@ import UIKit
     private var started = Date()
     var stall = Date()
     private var retries = 0
-    private var generation = UUID()
+    var generation = UUID()
     let diagnostics = PlaybackDiagnostics()
     var lastTransportState: AVPlayer.TimeControlStatus?
     private var structuredChapters = [Chapter]()
@@ -171,6 +151,7 @@ import UIKit
         tvFailureDetail = ""
         tvTracks = nil
         #endif
+        currentLanguage = nil
         stats = PlaybackStats()
         lastStatsTime = 0
         previousSample = RelaySample()
@@ -181,8 +162,6 @@ import UIKit
         declinedChapter = nil
         officialStart = nil
         officialJump = nil
-        hdOffers = []
-        muted = av.isMuted
         #endif
         startPosition = resume
         initialSeek = resume > 0
@@ -213,65 +192,17 @@ import UIKit
                 audio = Array(Set(media.tracks.map(\.language))).sorted()
                 tracks = media.captions.compactMap(CaptionSource.init).map(\.name)
                 loadCaptions()
-                #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-                if media.hasDirectAdaptive, let pair = media.directPair(height: preferences.quality, audio: selectedAudio) {
-                    qualities = Array(Set(media.directFormats.map(\.height).filter { $0 > 0 })).sorted(by: >)
-                    audio = Array(Set(media.directFormats.filter(\.isAudio).map(\.language))).sorted()
-                    let bridge = try DirectStreamRelay(
-                        video: pair.video, audio: pair.audio, userAgent: pair.userAgent,
-                        bitrate: pair.bitrate, concurrency: preferences.videoConcurrency)
-                    let localURLs = try await bridge.start(prepareTracks: true)
-                    try Task.checkCancellation()
-                    guard session == generation else {
-                        bridge.stop()
-                        return
-                    }
-                    relay = bridge
-                    stats = PlaybackStats(pair)
-                    #if os(tvOS)
-                    let audioTrack = pair.audio.flatMap { url in media.directFormats.first { $0.directURL == url } }
-                    tvAudioLanguage = audioTrack?.language
-                    tvTracks = TVMediaTracks(pair: pair, videoItag: media.directFormats.first { $0.directURL == pair.video }?.itag,
-                                             audioItag: audioTrack?.itag)
-                    #endif
-                    lastStatsTime = ProcessInfo.processInfo.systemUptime
-                    let relayedPair = DirectMediaPair(
-                        video: localURLs.video,
-                        audio: localURLs.audio,
-                        userAgent: pair.userAgent,
-                        height: pair.height,
-                        hdr: pair.hdr, width: pair.width, bitrate: pair.bitrate, codec: pair.codec, fps: pair.fps
-                    )
-                    try attachMPV(relayedPair)
-                    return
-                }
-                #endif
-                #if os(iOS)
-                hdOffers = media.highDefinition.heights
-                qualities = Array(Set(qualities + hdOffers)).sorted(by: >)
-                if let pair = media.highDefinition.select(limit: preferences.quality, language: selectedAudio,
-                                                          nativeHeights: media.heights) {
-                    audio = media.highDefinition.languages
-                    startHD(pair, at: resume)
-                    return
-                }
-                #endif
-                let url: URL
-                if let direct = media.direct(height: preferences.quality) {
-                    diagnostics.record(media.route == .hls ? .nativeHLS : .direct)
-                    url = direct
+                let source = try media.source(height: preferences.quality, audio: selectedAudio)
+                if case .live(let url) = source {
+                    diagnostics.record(.nativeHLS)
+                    attachLive(url)
                 } else {
-                    diagnostics.record(media.route == .indexed ? .indexed : .sabr)
-                    let server = try media.stream(height: preferences.quality, audio: selectedAudio,
-                                                  diagnostics: diagnostics, service: yt)
-                    stream = server
-                    await server.store.setPlaybackRate(preferences.speed)
-                    try Task.checkCancellation()
-                    url = try await server.start(resume: resume)
+                    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+                    try await startVOD(source, media: media, resume: resume, session: session, service: yt)
+                    #else
+                    throw VerbaError("当前构建缺少 MPV 播放内核。")
+                    #endif
                 }
-                try Task.checkCancellation()
-                guard session == generation else { return }
-                attach(url, live: media.live)
             } catch {
                 guard !Task.isCancelled, session == generation else { return }
                 failure(error)
@@ -290,68 +221,6 @@ import UIKit
             }
         }
     }
-
-    #if os(iOS)
-    private func startHD(_ pair: HighDefinition.Pair, at resume: Double, fetch: IndexedMedia.Fetch? = nil) {
-        let session = generation
-        diagnostics.record(.hdPair, position: resume)
-        hdPlayer = MPVPlayback(pair: pair, start: resume, speed: preferences.speed,
-                               paused: !intended, muted: av.isMuted, fetch: fetch) { [weak self] event in
-            guard let self, generation == session, hdPlayer != nil, !official, error == nil else { return }
-            switch event {
-            case .failed(let cause):
-                failure(cause)
-            case .ended:
-                hdEnded = true
-                intended = false
-                playing = false
-                loading = false
-                onEnd?()
-            case let .frame(time, length, reserve, running, width, height, fps, transfer, sound):
-                guard sound, time.isFinite, time >= 0, time < 100_000_000 else { return }
-                if let pending = navigation.pending {
-                    guard abs(pending.target - time) < 1.25, navigation.finish(pending) else { return }
-                    diagnostics.record(.seekApplied, position: time)
-                    if pending.kind == .chapter || skipEnd.map({ time > $0 + 3 }) == true { skipEnd = nil }
-                }
-                if initialSeek {
-                    guard abs(startPosition - time) < 1.25 else { return }
-                    initialSeek = false
-                }
-                if !firstFrame || Int(decodedSize.height) != height || Int(decodedSize.width) != width {
-                    decodedSize = CGSize(width: width, height: height)
-                    let rate = fps > 0 ? String(fps) : ""
-                    let hdr = ["pq", "hlg"].contains(transfer.lowercased()) ? " · HDR 源" : ""
-                    decodedFormat = "MPV · \(pair.video.codec) · \(height)p\(rate)\(hdr)"
-                }
-                if !firstFrame { firstFrame = true }
-                if length.isFinite && length > 0 && length < 100_000_000 { duration = length }
-                position = time
-                buffered = max(0, reserve)
-                playing = running && intended
-                loading = intended && !running
-                renderCaptions()
-                onProgress?()
-                if preferences.sponsorSkip, playing, let mark = segments.first(where: {
-                    time >= $0.start && time < $0.end
-                }), mark.end != skipEnd {
-                    skipEnd = mark.end
-                    seek(mark.end)
-                }
-            }
-        }
-    }
-
-    private func seekHD(_ target: Double, kind: ChapterNavigation.Kind) {
-        guard let hdPlayer, firstFrame, error == nil, !initialSeek, target.isFinite else { return }
-        let bounded = kind == .manual && duration > 0 ? min(target, max(0, duration - 0.1)) : target
-        if hdEnded { start(at: bounded); return }
-        guard let request = navigation.begin(bounded, from: position, duration: duration, kind: kind) else { return }
-        diagnostics.record(.seek, position: request.target, buffered: buffered)
-        loading = intended
-        hdPlayer.seek(request.target)
-    }
-    #endif
 
     private func updateChapters() {
         guard let movie else { return }
@@ -385,7 +254,7 @@ import UIKit
     }
 
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-    private func attachMPV(_ pair: DirectMediaPair) throws {
+    func attachMPV(_ pair: DirectMediaPair) throws {
         let aspect = pair.width > 0 && pair.height > 0 ? CGFloat(pair.width) / CGFloat(pair.height) : 16.0 / 9.0
         let engine = try MPVSession(pair: pair, aspect: aspect)
         mpv = engine
@@ -421,28 +290,14 @@ import UIKit
     }
     #endif
 
-    private func attach(_ url: URL, live: Bool) {
+    private func attachLive(_ url: URL) {
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = live ? 15 : 12
+        item.preferredForwardBufferDuration = 15
         if preferences.quality > 0 {
             item.preferredMaximumResolution = CGSize(width: preferences.quality * 16 / 9, height: preferences.quality)
         }
         diagnostics.record(.attached)
         av.replaceCurrentItem(with: item)
-        if let movie, !movie.live,
-            let preferredTrack = movie.tracks.first(where: { selectedAudio != nil ? $0.language == selectedAudio : $0.preferred }),
-            let rawCode = preferredTrack.audioID.split(separator: ".").first.map(String.init), !rawCode.isEmpty
-        {
-            Task { @MainActor [weak self] in
-                guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
-                      self?.av.currentItem === item else { return }
-                let matches = AVMediaSelectionGroup.mediaSelectionOptions(
-                    from: group.options, with: Locale(identifier: rawCode))
-                if let match = matches.first {
-                    item.select(match, in: group)
-                }
-            }
-        }
         observe(item)
     }
 
@@ -479,9 +334,6 @@ import UIKit
             return
         }
         diagnostics.record(.failure, position: position, buffered: buffered, error: cause)
-        #if os(iOS)
-        closeHD()
-        #endif
         av.pause()
         #if os(tvOS) && canImport(Libmpv)
         if let failure = relay?.sample.failedRequest, let tracks = tvTracks {
@@ -513,27 +365,19 @@ import UIKit
     }
 
     #if os(iOS)
-    // Switching to the embedded player always requires an explicit tap.
-    func chooseOfficialPlayer() {
-        guard !official, firstFrame, error == nil, hdOffers.isEmpty,
-              !clip.isLive, navigation.pending == nil, !initialSeek else { return }
-        enterOfficialPlayer(at: position)
-    }
-
     func openOfficialPlayer() {
-        guard error != nil else { return }
+        guard error != nil, clip.isLive || movie?.live == true else { return }
         enterOfficialPlayer(at: max(position, initialSeek ? startPosition : 0))
     }
 
     func openDeclinedChapter(_ target: Double) {
-        guard !official, error == nil, target == declinedChapter, navigation.pending == nil,
+        guard movie?.live == true, !official, error == nil, target == declinedChapter, navigation.pending == nil,
               chapters.contains(where: { $0.time == target }) else { return }
         enterOfficialPlayer(at: target)
     }
 
     private func enterOfficialPlayer(at target: Double) {
         cancelChapter()
-        closeHD()
         ticker?.cancel()
         av.pause()
         av.replaceCurrentItem(with: nil)
@@ -610,10 +454,6 @@ import UIKit
             return
         }
         #endif
-        #if os(iOS)
-        if hdEnded { start(at: 0); return }
-        if let hdPlayer { hdPlayer.pause(false); return }
-        #endif
         av.playImmediately(atRate: Float(preferences.speed))
     }
     func toggle() {
@@ -623,32 +463,48 @@ import UIKit
             #if canImport(Libmpv) && (os(iOS) || os(tvOS))
             mpv?.setPaused(true)
             #endif
-            #if os(iOS)
-            hdPlayer?.pause(true)
-            #endif
             av.pause()
             playing = false
         } else {
             resume()
         }
     }
-    func skip(_ delta: Double) { seek(navigation.moving(by: delta, at: position)) }
+    private var skipTask: Task<Void,Never>?
+    private var skipTarget: Double?
+
+    func skip(_ delta: Double) {
+        #if os(tvOS) && canImport(Libmpv)
+        if let mpv, movie?.live == false, delta.isFinite, firstFrame {
+            // The remote emits a burst of taps. Accumulate their full distance,
+            // but do not open a new pair of origin reads for every intermediate point.
+            let start = skipTarget ?? navigation.moving(by: 0, at: position)
+            let target = max(0,min(duration > 0 ? duration : .greatestFiniteMagnitude, start+delta))
+            skipTarget = target
+            skipTask?.cancel()
+            skipTask = Task { [weak self, weak mpv] in
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled, let self, let mpv, self.mpv === mpv else { return }
+                skipTask = nil
+                skipTarget = nil
+                seek(target)
+            }
+            return
+        }
+        #endif
+        seek(navigation.moving(by: delta, at: position))
+    }
     func seek(_ seconds: Double) {
         guard seconds.isFinite, !initialSeek else { return }
         cancelChapter()
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
-        #if os(iOS)
-        if hdPlayer != nil { seekHD(target, kind: .manual); return }
-        #endif
         diagnostics.record(.seek, position: target, buffered: buffered)
         if let store = stream?.store { Task { await store.cancelRefill() } }
-        // A buffered destination can still take multiple ticks to seek.
-        // Use the same confirmed clock for native HLS, progressive and local
-        // items. Only uncached local segments require a transport preflight.
-        if target < duration, movie?.live != true, !official, av.currentItem?.status == .readyToPlay {
-            preflight(target, kind: .manual)
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let mpv, let stream, target < duration {
+            prepareJump(target, kind: .manual, stream: stream, engine: mpv)
             return
         }
+        #endif
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
         markSeek(target)
         position = target
@@ -676,6 +532,9 @@ import UIKit
     }
 
     private func cancelChapter() {
+        skipTask?.cancel()
+        skipTask = nil
+        skipTarget = nil
         chapterTask?.cancel()
         chapterTask = nil
         navigation.cancel()
@@ -691,11 +550,16 @@ import UIKit
                 return
             }
             cancelChapter()
+            if let stream {
+                prepareJump(chapter.time, kind: .chapter, stream: stream, engine: mpv)
+                return
+            }
             guard let request = navigation.begin(chapter.time, from: position, duration: duration) else {
                 show("章节时间超出视频长度")
                 return
             }
             _ = navigation.finish(request)
+            markSeek(request.target)
             position = request.target
             skipEnd = nil
             stall = Date()
@@ -707,11 +571,39 @@ import UIKit
             return
         }
         #endif
-        #if os(iOS)
-        if hdPlayer != nil { seekHD(chapter.time, kind: .chapter); return }
-        #endif
         preflight(chapter.time, kind: .chapter)
     }
+
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+    private func prepareJump(_ target: Double, kind: ChapterNavigation.Kind, stream: LocalStream, engine: MPVSession) {
+        guard let request = navigation.begin(target, from: position, duration: duration, kind: kind) else {
+            show("目标时间超出视频长度")
+            return
+        }
+        adaptation.cancel()
+        diagnostics.record(.preflight, position: target, buffered: buffered)
+        chapterTask = Task { [weak self] in
+            do {
+                try await stream.store.prepareChapter(at: request.target)
+                guard !Task.isCancelled, let self, mpv === engine, navigation.finish(request) else { return }
+                diagnostics.record(.preflightReady, position: target, buffered: buffered)
+                markSeek(target)
+                if kind == .chapter || skipEnd.map({ target > $0 + 3 }) == true { skipEnd = nil }
+                stall = Date()
+                buffered = 0
+                pendingJump = PendingJump(target: target)
+                engine.seek(to: target)
+                if intended { engine.setPaused(false) }
+                chapterTask = nil
+            } catch {
+                guard !Task.isCancelled, let self, mpv === engine, navigation.finish(request) else { return }
+                chapterTask = nil
+                diagnostics.record(.seekRestored, position: position, error: error)
+                show(kind == .chapter ? "这一章暂时无法播放，继续原位置" : "定位失败，继续原位置")
+            }
+        }
+    }
+    #endif
 
     private func preflight(_ seconds: Double, kind: ChapterNavigation.Kind) {
         guard let item = av.currentItem, item.status == .readyToPlay, error == nil, !initialSeek, !official else {
@@ -792,9 +684,6 @@ import UIKit
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         mpv?.setSpeed(preferences.speed)
         #endif
-        #if os(iOS)
-        if let hdPlayer { hdPlayer.speed(preferences.speed); return }
-        #endif
         if let store = stream?.store {
             Task { [rate = preferences.speed] in await store.setPlaybackRate(rate) }
         }
@@ -874,44 +763,43 @@ import UIKit
             if !Task.isCancelled { self?.notice = nil }
         }
     }
+    #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     func considerLowerQuality(_ snapshot: SegmentStore.Snapshot, for source: LocalStream) {
-        guard preferences.quality == 0, intended, firstFrame, navigation.pending == nil,
-              !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live else { return }
+        guard preferences.quality == 0, intended, firstFrame, navigation.pending == nil, pendingJump == nil,
+              !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live,
+              let engine = mpv, position + 5 < duration else { return }
         let epoch = seekEpoch
-        adaptation.prepare(movie: movie, source: source, budget: budget, speed: preferences.speed, clock: { [weak self] in
-            self?.av.currentTime().seconds ?? .nan
-        }) { [weak self] alternate, ready in
-            guard let self, stream === source, epoch == seekEpoch, intended, error == nil,
-                  navigation.pending == nil, preferences.quality == 0 else { return false }
-            let clock = av.currentTime().seconds
-            guard clock.isFinite, clock >= 0, clock + 5 < duration else { return false }
-            guard let item = ready.currentItem, item.status == .readyToPlay,
-                  HandoffTiming.aligned(from: clock, to: ready.currentTime().seconds) else { return false }
-            let previous = av
-            let muted = previous.isMuted
-            let volume = previous.volume
-            stall = Date()
-            ticker?.cancel()
-            if let endToken { NotificationCenter.default.removeObserver(endToken) }
-            previous.pause()
+        adaptation.prepare(movie: movie, source: source, budget: budget, speed: preferences.speed,
+                           concurrency: preferences.videoConcurrency, clock: { [weak engine] in
+            engine?.snapshot().position ?? .nan
+        }) { [weak self, weak engine] alternate, ready, pair in
+            guard let self, let engine, mpv === engine, stream === source, epoch == seekEpoch,
+                  intended, error == nil, pendingJump == nil, navigation.pending == nil, preferences.quality == 0,
+                  HandoffTiming.aligned(from: engine.snapshot().position, to: ready.snapshot().position) else { return false }
+            engine.setPaused(true)
             stream = alternate
-            ready.volume = volume
-            ready.isMuted = muted
-            item.preferredForwardBufferDuration = 12
-            av = ready
-            observe(item)
-            previous.replaceCurrentItem(with: nil)
+            relay = alternate
+            mpv = ready
+            stats = PlaybackStats(pair)
+            previousSample = RelaySample()
+            lastStatsTime = ProcessInfo.processInfo.systemUptime
+            #if os(tvOS)
+            tvTracks = TVMediaTracks(pair: pair, videoItag: alternate.store.spec.video.itag,
+                                     audioItag: alternate.store.spec.audio.itag)
+            #endif
+            ready.setMuted(isMuted)
+            ready.setPaused(false)
+            stall = Date()
+            engine.shutdown()
             source.stop()
             show("网络波动，已自动调低画质")
             return true
         }
     }
+    #endif
 
     private func disconnect() {
         generation = UUID()
-        #if os(iOS)
-        closeHD()
-        #endif
         adaptation.cancel(reset: true)
         cancelChapter()
         notice = nil

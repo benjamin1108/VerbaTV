@@ -35,6 +35,9 @@ struct Movie {
         let url: URL
         let height: Int
         let rate: Int
+        let codec: String
+        let width: Int
+        let fps: Int
         init?(_ row: JSON) {
             let mime = row.str("mimeType")
             guard mime.hasPrefix("video/mp4;"), mime.contains("avc1."), mime.contains("mp4a."),
@@ -42,7 +45,10 @@ struct Movie {
                   (0...16_384).contains(row.num("height")) else { return nil }
             url = direct
             height = row.num("height")
-            rate = row.num("bitrate")
+            rate = max(0, min(1_000_000_000, row.num("bitrate")))
+            codec = mime.components(separatedBy: "\"").dropFirst().first?.components(separatedBy: ",").first ?? ""
+            width = max(0,min(16384,row.num("width")))
+            fps = max(0,min(240,row.num("fps")))
         }
     }
 
@@ -92,6 +98,52 @@ struct Movie {
         tracks.contains(where: \.isAudio) && tracks.contains { !$0.isAudio }
     }
 
+    enum Source {
+        case live(URL)
+        case file(DirectMediaPair, [Int], [String], String?)
+        case playlist(URL)
+        case segmented
+    }
+
+    /// AVPlayer is reserved for live playback. Never send a video-only adaptive
+    /// URL to MPV when its companion audio is absent.
+    func source(height: Int, audio: String?) throws -> Source {
+        if live {
+            guard let hls else { throw StreamFault.live }
+            return .live(hls)
+        }
+        let directHeights = hasDirectAdaptive ? directFormats.filter { !$0.isAudio }.map(\.height) : []
+        let choices = Array(Set(directHeights + highDefinition.heights)).sorted(by: >)
+        let pair = hasDirectAdaptive ? directPair(height: height, audio: audio) : nil
+        let selected = choices.first { height <= 0 || $0 <= height } ?? choices.last
+        if let pair, let sound = pair.audio, selected == pair.height {
+            let audios = directFormats.filter(\.isAudio)
+            return .file(pair, choices, Array(Set(audios.map(\.language))).sorted(),
+                         audios.first(where: { $0.directURL == sound })?.language)
+        }
+        if let hd = highDefinition.select(limit: selected ?? height, language: audio, nativeHeights: []),
+           selected == hd.video.height {
+            let video = hd.video
+            let pair = DirectMediaPair(video: video.file.url, audio: hd.audio.file.url, userAgent: userAgent,
+                height: video.height, hdr: video.hdr, bitrate: video.bitrate, codec: video.codec == "VP9" ? "vp9" : "av01",
+                fps: video.fps)
+            return .file(pair, choices, highDefinition.languages, hd.audio.name)
+        }
+        switch route {
+        case .hls:
+            if let hls { return .playlist(hls) }
+        case .progressive:
+            if let url = direct(height: height), let row = muxed.first(where: { $0.url == url }) {
+                let item = DirectMediaPair(video: url, audio: nil, userAgent: userAgent, height: row.height,
+                    hdr: false, width: row.width, bitrate: row.rate, codec: row.codec, fps: row.fps)
+                return .file(item, heights, [], nil)
+            }
+        case .indexed, .sabr: return .segmented
+        case .unavailable: break
+        }
+        throw StreamFault.missing
+    }
+
     func direct(height: Int) -> URL? {
         if route == .hls { return hls }
         guard route == .progressive else { return nil }
@@ -123,7 +175,7 @@ struct Movie {
     }
 
     func stream(height: Int, audio: String?, diagnostics: PlaybackDiagnostics? = nil,
-                service: YouTube? = nil) throws -> LocalStream {
+                service: YouTube? = nil, fetch: SegmentStore.Fetch? = nil) throws -> LocalStream {
         guard !live else { throw StreamFault.live }
         let cap = height == 0 ? 1080 : height
         let selected = heights.first { $0 <= cap } ?? heights.last
@@ -138,7 +190,7 @@ struct Movie {
         guard route == .sabr, let remote, !spec.config.isEmpty else { throw StreamFault.missing }
         let refresh = service.flatMap { renewal(for: spec, service: $0) }
         return try LocalStream(SegmentStore(spec: spec, url: remote.absoluteString,
-                                            diagnostics: diagnostics, renewal: refresh))
+                                            diagnostics: diagnostics, renewal: refresh, fetch: fetch))
     }
     func directPair(height: Int, audio: String?,
                     accelerated: (MediaTrack) -> Bool = Movie.accelerated) -> DirectMediaPair? {

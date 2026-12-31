@@ -39,7 +39,7 @@ struct PlaybackStats: Equatable {
 
     init(_ pair: DirectMediaPair) {
         engine = "MPV"
-        quality = "\(pair.height)p" + (pair.hdr ? " HDR" : "")
+        quality = (pair.height > 0 ? "\(pair.height)p" : "自动") + (pair.hdr ? " HDR" : "")
         if pair.bitrate > 0 { quality += " · 标称 " + Self.rate(Double(pair.bitrate)) }
         format = DirectVideoCodec(pair.codec)?.rawValue ?? ""
         if pair.fps > 0 { format += " · \(pair.fps) fps" }

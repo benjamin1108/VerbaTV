@@ -32,13 +32,16 @@ final class DirectStreamRelay: @unchecked Sendable {
 
     #if os(tvOS)
     static let defaultAudioSpacing: TimeInterval = 8
+    static let defaultVideoPacing = true
     #else
     static let defaultAudioSpacing: TimeInterval = 0
+    static let defaultVideoPacing = false
     #endif
 
     init(video: URL, audio: URL?, userAgent: String, bitrate: Int = 0, concurrency: Int = 0,
-         audioSpacing: TimeInterval = DirectStreamRelay.defaultAudioSpacing) throws {
-        window = RelayWindow(bitrate: bitrate, requested: concurrency)
+         audioSpacing: TimeInterval = DirectStreamRelay.defaultAudioSpacing,
+         paceVideo: Bool = DirectStreamRelay.defaultVideoPacing) throws {
+        window = RelayWindow(bitrate: bitrate, requested: concurrency, paceVideo: paceVideo)
         audioWindow = RelayWindow(bitrate: 0, requested: concurrency, audio: true, audioSpacing: audioSpacing)
         var map: [String: Entry] = ["video": Entry(target: video, userAgent: userAgent)]
         if let audio {

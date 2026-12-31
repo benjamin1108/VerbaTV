@@ -8,6 +8,7 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var routes = [Int: RelayDownload]()
     private var clients = [ObjectIdentifier: RelayDownload]()
     private var stopped = false
+    private var waiting = [ObjectIdentifier]()
     private var prepared = [ObjectIdentifier: RelayDownload]()
 
     // Keep at most one validated first block per track until the local reader
@@ -39,13 +40,13 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
         }
         conn.stateUpdateHandler = { [weak client] state in
             switch state {
-            case .failed, .cancelled: client?.close()
+            case .failed, .cancelled: client?.readerClosed()
             default: break
             }
         }
         // Detect a seek even while the old origin is stalled, before its next send.
         conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak client] _, _, done, error in
-            if done || error != nil { client?.close() }
+            if done || error != nil { client?.readerClosed() }
         }
         client.connect(conn, request: request)
     }
@@ -55,7 +56,24 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
         for client in Array(clients.values) { client.close() }
     }
 
+    /// During a seek the old decoder socket may still be reading. A new
+    /// range must not silently exceed the shared limit, even with one lane.
+    fileprivate func overlapsAudio(_ reader: RelayDownload, _ offset: Int) -> Bool {
+        guard !reader.video, reader.window.audioSpacing > 0 else { return false }
+        return routes.values.contains { $0 !== reader && $0.window === reader.window && $0.containsOffset(offset) }
+    }
+
+    fileprivate func waitForLane(_ reader: RelayDownload, _ offset: Int) -> Bool {
+        guard reader.video ? reader.window.paceVideo : reader.window.audioSpacing > 0 else { return false }
+        let key = ObjectIdentifier(reader)
+        waiting.removeAll { $0 == key }
+        guard reader.video ? meter.read().active >= reader.window.limit : overlapsAudio(reader, offset) else { return false }
+        waiting.append(key)
+        return true
+    }
+
     fileprivate func remove(_ client: RelayDownload) {
+        waiting.removeAll { $0 == ObjectIdentifier(client) }
         clients[ObjectIdentifier(client)] = nil
         let key = ObjectIdentifier(client.window)
         if prepared[key] === client { prepared[key] = nil }
@@ -80,6 +98,11 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
     fileprivate func discard(_ id: Int) {
         guard let owner = routes.removeValue(forKey: id) else { return }
         meter.update { if owner.video { $0.active -= 1 } else { $0.audioActive -= 1 } }
+        if !stopped {
+            let ready = waiting.reversed().compactMap { clients[$0] }.filter { $0.window === owner.window }
+            waiting.removeAll { clients[$0] == nil || clients[$0]?.window === owner.window }
+            for reader in ready { reader.resumeWhenFree() }
+        }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -135,7 +158,10 @@ private final class RelayDownload: @unchecked Sendable {
     private var parallel = false
     private var resumedRange: Range<Int>?
     private var nextAudioRead = 0.0
+    private var orphanedAudio = false
     private var waitingForAudio = false
+    private var cadence = VideoCadence()
+    private var waitingForVideo = false
 
     var video: Bool { !window.audio }
     // Keep the loopback write queue short. Sending a whole prefetched block
@@ -148,6 +174,25 @@ private final class RelayDownload: @unchecked Sendable {
         self.window = window
         self.owner = owner
         requested = RelayRange(request.value(forHTTPHeaderField: "Range"))
+    }
+
+    func containsOffset(_ offset: Int) -> Bool {
+        blocks.contains { !$0.complete && $0.span?.contains(offset) == true }
+    }
+
+    // FFmpeg often replaces its reader several times during a jump. Complete
+    // only the already-started, bounded audio block, never start its successor.
+    func readerClosed() {
+        guard !closed, !orphanedAudio else { return }
+        if !video, window.audioSpacing > 0, parallel, blocks.count == 1,
+           let block = blocks.first, !block.complete, block.span != nil, !block.retried {
+            orphanedAudio = true
+            let old = conn
+            conn = nil
+            old?.cancel()
+            return
+        }
+        close()
     }
 
     func yieldLookahead() -> Bool {
@@ -181,7 +226,7 @@ private final class RelayDownload: @unchecked Sendable {
         guard next < end else { start(original); return }
         if let cached = window.nextCached(from: next, until: end), let total = window.total {
             if cached.lowerBound == next { sendHeader(total: total) }
-        } else if end - next <= window.blockSize {
+        } else if end - next <= window.blockSize && !owner.overlapsAudio(self, next) {
             // No speculative requests for small probes, suffix ranges or short tails.
             start(original)
             return
@@ -206,7 +251,8 @@ private final class RelayDownload: @unchecked Sendable {
     private func deferAudioRead() -> Bool {
         guard !video, window.audioSpacing > 0 else { return false }
         if waitingForAudio { return true }
-        let remaining = nextAudioRead - ProcessInfo.processInfo.systemUptime
+        let continuation = cursor > (requested?.start ?? 0) && next == window.audioEdge ? window.audioAfter : 0
+        let remaining = max(nextAudioRead, continuation) - ProcessInfo.processInfo.systemUptime
         guard remaining > 0, let queue = session.delegateQueue.underlyingQueue else { return false }
         waitingForAudio = true
         queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
@@ -217,8 +263,30 @@ private final class RelayDownload: @unchecked Sendable {
         return true
     }
 
+    // One pacing window per reader. The first seek read remains immediate and
+    // completed blocks never have to wait behind a timer for more network I/O.
+    private func deferVideoRead(bytes: Int) -> Bool {
+        guard window.paceVideo, let queue = session.delegateQueue.underlyingQueue else { return false }
+        if waitingForVideo { return true }
+        let wait = cadence.delay(now: ProcessInfo.processInfo.systemUptime, count: bytes,
+                                 bitrate: window.bitrate, lanes: window.limit)
+        guard wait > 0 else { return false }
+        waitingForVideo = true
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, !self.closed else { return }
+            self.waitingForVideo = false
+            self.schedule()
+        }
+        return true
+    }
+
+    fileprivate func resumeWhenFree() {
+        // Recompute the range after the old task has committed its cache block.
+        session.delegateQueue.underlyingQueue?.async { [weak self] in self?.schedule() }
+    }
+
     private func schedule() {
-        guard parallel, !closed, inFlight < highWater else { return }
+        guard parallel, !closed, !orphanedAudio, inFlight < highWater else { return }
         // Stream the requested bytes immediately. Wait until the initial probe is
         // actually consumed before opening speculative lanes on an index-only read.
         let warm = cursor - (requested?.start ?? 0) >= (video ? 64 : 16) * 1024
@@ -232,7 +300,12 @@ private final class RelayDownload: @unchecked Sendable {
                 if cached.lowerBound == next {
                     // Keep cached bytes behind earlier origin blocks and pace
                     // them through the same bounded local send queue.
-                    guard blocks.isEmpty, sentHeader else { return }
+                    guard blocks.isEmpty else { return }
+                    if !sentHeader, let total = window.total, conn != nil {
+                        end = min(end,total)
+                        sendHeader(total: total)
+                    }
+                    guard sentHeader else { return }
                     let length = min(cached.count, highWater - inFlight)
                     guard let bytes = window.cached(next..<(next + length)) else { close(); return }
                     next += length
@@ -244,12 +317,19 @@ private final class RelayDownload: @unchecked Sendable {
                 upper = cached.lowerBound
             }
             if !blocks.isEmpty && (video ? current.active : current.audioActive) >= window.limit { return }
-            if deferAudioRead() { return }
+            // The first response of a new wave may still be outstanding even
+            // when the reader delivered many bytes in the preceding wave.
+            // Open the next lane only behind a validated, advancing range.
+            if window.paceVideo, let previous = blocks.last, !previous.complete,
+               previous.bytes.count < 64 * 1024 { return }
+            if blocks.isEmpty && cursor == requested?.start { owner.prioritize(self) }
+            if owner.waitForLane(self, next) || deferAudioRead() || deferVideoRead(bytes: upper - next) { return }
             if !video && window.audioSpacing > 0 {
                 let fraction = Double(upper - next) / Double(window.blockSize)
                 nextAudioRead = ProcessInfo.processInfo.systemUptime + fraction * window.audioSpacing
+                window.audioEdge = upper
+                window.audioAfter = nextAudioRead
             }
-            if blocks.isEmpty && cursor == requested?.start { owner.prioritize(self) }
             var req = original
             req.setValue("bytes=\(next)-\(upper - 1)", forHTTPHeaderField: "Range")
             start(req, span: next..<upper)
@@ -311,7 +391,13 @@ private final class RelayDownload: @unchecked Sendable {
         }
         if let span = block.span {
             guard data.count <= span.count - block.bytes.count else { fallback(); return }
+            let opening = block.bytes.count < 64 * 1024
             block.bytes.append(data)
+            // Refill at the validated origin boundary, before a large single
+            // callback fills the local write queue. The very first probe still
+            // needs the player to consume 64 KiB (the warm check in schedule).
+            if window.paceVideo, opening, block.bytes.count >= 64 * 1024, blocks.last === block,
+               cursor > (requested?.start ?? 0), conn != nil { schedule() }
             if constrained == nil, window.limit > 1, span.lowerBound == requested?.start {
                 let now = ProcessInfo.processInfo.systemUptime
                 if let first = firstPayload, block.bytes.count >= 64 * 1024 {
@@ -349,6 +435,13 @@ private final class RelayDownload: @unchecked Sendable {
             if error != nil { close() } else { finish() }
             return
         }
+        if orphanedAudio {
+            if error == nil, block.bytes.count == span.count, window.total != nil {
+                window.store(block.bytes, at: span.lowerBound)
+            }
+            close()
+            return
+        }
         if error != nil || block.bytes.count != span.count {
             guard owner.meter.read().refused == nil else { finish(); return }
             // A reset before the first payload is common on reused connections.
@@ -376,6 +469,9 @@ private final class RelayDownload: @unchecked Sendable {
             return
         }
         block.complete = true
+        // Make validated data available to another socket before the local
+        // consumer has finished draining its network write queue.
+        if window.paceVideo || window.audioSpacing > 0 { window.store(block.bytes, at: span.lowerBound) }
         drain()
     }
 
@@ -440,7 +536,7 @@ private final class RelayDownload: @unchecked Sendable {
         sentHeader = true
         let header = lines + ["Accept-Ranges: bytes", "Cache-Control: no-store", "Connection: close", "", ""]
         conn.send(content: Data(header.joined(separator: "\r\n").utf8), completion: .contentProcessed { [weak self] error in
-            if error != nil { self?.close() }
+            if error != nil { self?.readerClosed() }
         })
     }
 
@@ -451,7 +547,7 @@ private final class RelayDownload: @unchecked Sendable {
         inFlight += count
         conn.send(content: bytes, completion: .contentProcessed { [weak self] error in
             guard let self, !self.closed else { return }
-            if error != nil { self.close(); return }
+            if error != nil { self.readerClosed(); return }
             self.inFlight -= count
             if self.inFlight < self.highWater / 2 {
                 if self.suspended {

@@ -391,6 +391,8 @@ struct Checks {
         dynamicWindow()
         try playbackRequests()
         try mediaSelection()
+        try await vodRoutes()
+        try await parallelFragments()
         try highDefinitionSelection()
         try await indexedMedia()
         try await playbackDiagnostics()

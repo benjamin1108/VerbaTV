@@ -1,23 +1,47 @@
 import Foundation
 import Network
 
-/// AVPlayer requires HTTP for HLS segments. Each session owns an ephemeral,
-/// loopback-only listener. Paths contain a random capability and no video or account data.
-final class LocalStream {
+protocol MPVRelay: AnyObject {
+    var sample: RelaySample { get }
+    func stop()
+}
+
+extension DirectStreamRelay: MPVRelay {}
+
+final class LocalStream: MPVRelay {
+    let store: SegmentStore
+    private let server: PlaylistServer
+    var sample: RelaySample { store.meter.read() }
+    init(_ store: SegmentStore) throws {
+        self.store = store
+        server = try PlaylistServer { try await store.deliver($0) }
+    }
+    func start(resume: Double = 0) async throws -> URL {
+        try await store.prepare(resume: resume)
+        try Task.checkCancellation()
+        return try await server.start()
+    }
+    func stop() {
+        server.stop()
+        Task { [store] in await store.stop() }
+    }
+}
+
+/// One ephemeral, loopback-only listener per selected VOD. Only mapped resource IDs are served.
+final class PlaylistServer {
     private let listener: NWListener
     private let key = UUID().uuidString
     private let queue = DispatchQueue(label: "dev.luma.verba.hls")
-    let store: SegmentStore
+    private let deliver: @Sendable (String) async throws -> Data
     private var starting: CheckedContinuation<URL, Error>?
-    init(_ store: SegmentStore) throws {
-        self.store = store
+    init(deliver: @escaping @Sendable (String) async throws -> Data) throws {
+        self.deliver = deliver
         let config = NWParameters.tcp
         config.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: config)
     }
     deinit { listener.cancel() }
-    func start(resume: Double = 0) async throws -> URL {
-        try await store.prepare(resume: resume)
+    func start() async throws -> URL {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             starting = continuation
@@ -53,10 +77,7 @@ final class LocalStream {
             listener.start(queue: queue)
         }
     }
-    func stop() {
-        listener.cancel()
-        Task { [store] in await store.stop() }
-    }
+    func stop() { listener.cancel() }
     private func receive(_ conn: NWConnection, _ prior: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
             guard let self, let data, error == nil, prior.count + data.count <= 16384 else {
@@ -79,8 +100,9 @@ final class LocalStream {
             let path = String(args[1].dropFirst(prefix.count))
             Task {
                 do {
-                    let bytes = try await self.store.deliver(path)
-                    let mime = path.hasSuffix("m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"
+                    let bytes = try await self.deliver(path)
+                    let mime = path.hasSuffix(".m3u8") ? "application/vnd.apple.mpegurl" :
+                        path.hasSuffix(".ts") ? "video/mp2t" : path.hasSuffix(".aac") ? "audio/aac" : "video/mp4"
                     var result = bytes
                     var status = "200 OK"
                     var extra = ""

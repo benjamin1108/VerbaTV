@@ -5,7 +5,7 @@ import Foundation
 final class PlaybackDiagnostics: @unchecked Sendable {
     enum Stage: String, Encodable, Sendable {
         case request, response, direct, indexed, sabr, segment, segmentResponse, redirect, pendingWait, renewal, backoff
-        case hdPair, hlsAbsent, hlsRejected, hlsAvailable, nativeHLS, sabrHTTP
+        case hdPair, hlsAbsent, hlsRejected, hlsAvailable, nativeHLS, vodHLS, sabrHTTP
         case checkUnknown, proofOK, proofNotRequired, proofPending, proofPendingMissing, proofInvalid, proofMissing
         case attached, firstFrame, playing, paused, waiting, stall, seek, refusedPayload
         case preflight, preflightReady, seekApplied, seekRestored, retry, failure, cancelled, stopped

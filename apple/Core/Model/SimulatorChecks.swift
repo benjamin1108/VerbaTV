@@ -8,6 +8,10 @@
         func simulateIfRequested() {
             let args = ProcessInfo.processInfo.arguments
             #if canImport(Libmpv)
+            if args.contains("--verba-vod-qa") {
+                Task { await reviewVOD() }
+                return
+            }
             if args.contains("--verba-check-buffer") {
                 Task { await reviewBuffer(args) }
                 return
@@ -67,11 +71,16 @@
                             report["audioOptions"] = group.options.count
                             report["audioSelected"] = item.currentMediaSelection.selectedMediaOption(in: group) != nil
                         }
-                    } else if player.hasActiveSession {
-                        report["enabledAudio"] = 1
-                        report["enabledVideo"] = 1
-                        report["audioSelected"] = true
                     }
+                    #if canImport(Libmpv)
+                    if let state = player.mpv?.snapshot() {
+                        report["engine"] = player.stats.engine
+                        report["peak"] = player.reviewSample.peak
+                        report["enabledAudio"] = state.audioRate > 0 ? 1 : 0
+                        report["enabledVideo"] = state.size.height > 0 ? 1 : 0
+                        report["audioSelected"] = state.audioRate > 0
+                    }
+                    #endif
                     report["visibleCaption"] = !player.source.isEmpty
                     player.toggle()
                     let previous = player.position

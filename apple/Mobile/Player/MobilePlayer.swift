@@ -76,7 +76,7 @@ struct MobilePlayer: View {
     private func native(width w: CGFloat, height h: CGFloat, safe: EdgeInsets) -> some View {
         let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(390, w * 0.36) : 0
         let width = w - sidebar
-        let source = playback.hdPlayer != nil ? playback.decodedSize : playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
+        let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
         let stageHeight = fullscreen ? h : min(width / min(2, aspect), max(0, h * 0.63))
         let margin: CGFloat = width >= 600 ? 24 : 16
@@ -269,15 +269,16 @@ struct MobilePlayer: View {
     private var settings: some View {
         Menu {
             Menu {
+                if playback.usesMPV { Text(playback.playerInfo) }
                 ForEach([0] + playback.qualities.filter { $0 > 0 }, id: \.self) { height in
                     Button {
                         guard height != model.prefs.quality else { return }
                         model.prefs.quality = height
                         playback.setQuality(height)
                         resetClock()
-                    } label: { trackLabel(SettingOptions.resolution(height), selected: height == model.prefs.quality) }
+                    } label: { trackLabel(SettingOptions.resolution(height) + (playback.usesMPV && height > 0 ? " · MPV" : ""), selected: height == model.prefs.quality) }
                 }
-            } label: { Label("画质  " + SettingOptions.resolution(model.prefs.quality), systemImage: "display") }
+            } label: { Label((playback.usesMPV ? "MPV 画质  " : "画质  ") + SettingOptions.resolution(model.prefs.quality), systemImage: "display") }
             Menu {
                 ForEach(SettingOptions.speeds, id: \.self) { value in
                     Button {
@@ -407,7 +408,9 @@ struct MobilePlayer: View {
                 Text("暂时无法播放").font(.title2.bold())
                 Text(message).foregroundStyle(Color.secondaryText).multilineTextAlignment(.center)
                 Button("重试", action: playback.retry).buttonStyle(.bordered)
-                Button("使用 YouTube 播放器", action: playback.openOfficialPlayer).buttonStyle(.bordered)
+                if clip.isLive || playback.movie?.live == true {
+                    Button("使用 YouTube 播放器", action: playback.openOfficialPlayer).buttonStyle(.bordered)
+                }
                 if let url { Link("在 YouTube 中打开", destination: url).buttonStyle(.bordered) }
                 Button("返回", action: model.closePlayer).buttonStyle(.bordered)
             }.padding(28).frame(maxWidth: .infinity)

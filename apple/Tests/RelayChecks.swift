@@ -109,6 +109,17 @@ extension Checks {
             require(window.blockSize * window.limit <= 8 * RelayWindow.mib, "bounded speculation")
         }
         let unit = RelayWindow.mib
+        var burst = VideoCadence()
+        let mib = RelayWindow.mib
+        require(burst.delay(now:0,count:4*mib,bitrate:2_411_104,lanes:1) == 0, "initial video request is immediate")
+        let pause = burst.delay(now:1.35,count:4*mib,bitrate:2_411_104,lanes:1)
+        require(pause > 2 && pause < 2.16, "fast single-lane continuation must not follow immediately")
+        require(burst.delay(now:4,count:4*mib,bitrate:2_411_104,lanes:1) == 0 &&
+                burst.delay(now:10,count:4*mib,bitrate:2_411_104,lanes:1) == 0, "slow downloads need no extra delay")
+        var double = VideoCadence()
+        require(double.delay(now:0,count:786432,bitrate:4_563_888,lanes:2) == 0 &&
+                double.delay(now:0.4,count:4*mib,bitrate:4_563_888,lanes:2) == 0 &&
+                double.delay(now:0.5,count:4*mib,bitrate:4_563_888,lanes:2) > 1.5, "two active requests before refill")
         let adaptive = RelayWindow(bitrate: 3_260_000, requested: 0)
         require(adaptive.chunkSize(at: 0, constrained: false) == unit / 2, "short first range")
         require(adaptive.chunkSize(at: unit / 2, constrained: false) == 4 * unit, "fast path restores bulk size")
@@ -310,6 +321,44 @@ extension Checks {
         require(earlier == origin.bytes && later == origin.bytes.suffix(from: 5 * unit),
                 "independent reads stay valid while lookahead yields its lane")
         require(concurrent.sample.peak == 2, "prioritize a new seeker over speculative work")
+        // Auto mode on low-bitrate 4K lectures permits one origin transfer.
+        // A second socket seeking into the pending block must share that cap.
+        let limited = try DirectStreamRelay(video: url.appendingPathComponent("overlap"), audio: nil,
+                                            userAgent: "Test", bitrate: 2_411_104, concurrency: 0, paceVideo: true)
+        let single = try await limited.start()
+        defer { limited.stop() }
+        async let early = read(single.video, range: "bytes=0-4259840")
+        for _ in 0..<100 where limited.sample.active == 0 { try await Task.sleep(for:.milliseconds(5)) }
+        require(limited.sample.active == 1, "first range still active")
+        let (new,_) = try await read(single.video, range: "bytes=1048576-5242880")
+        let (initialBytes,_) = try await early
+        require(new == origin.bytes.subdata(in: unit..<(5*unit+1)) && initialBytes == origin.bytes.prefix(4259841), "both overlapping ranges")
+        require(limited.sample.peak == 1 && limited.sample.cachedBytes >= 3*unit, "bounded seek reuses pending range")
+        print("PASS single-lane overlapping seek and cached prefix")
+        let shared = try DirectStreamRelay(video:url, audio:url.appendingPathComponent("overlap"),
+                                           userAgent:"Test", concurrency:2, audioSpacing:0.8)
+        let sharedURL = try await shared.start().audio!
+        defer { shared.stop() }
+        let abandoned = Task { try await read(sharedURL, range: "bytes=0-") }
+        for _ in 0..<150 where shared.sample.audioBytes == 0 { try await Task.sleep(for:.milliseconds(5)) }
+        require(shared.sample.audioActive == 1 && shared.sample.audioBytes > 0, "partial audio delivery")
+        abandoned.cancel()
+        _ = await abandoned.result
+        async let one = read(sharedURL, range:"bytes=0-1048575")
+        async let two = read(sharedURL, range:"bytes=0-1048575")
+        let reads = try await (one,two)
+        require(reads.0.0 == origin.bytes.prefix(unit) && reads.1.0 == reads.0.0, "replacement readers receive the full block")
+        require(shared.sample.audioRequests == 1 && shared.sample.audioBytes == unit,
+                "same audio block is not fetched again after reader cancellation")
+        print("PASS cancelled audio reader, two reattachments, one origin transfer")
+        let progress = try DirectStreamRelay(video:url.appendingPathComponent("overlap"), audio:nil,
+                                             userAgent:"Test",bitrate:40_000_000,concurrency:3,paceVideo:true)
+        let checked = try await progress.start()
+        defer { progress.stop() }
+        let (ordered,_) = try await read(checked.video, range:"bytes=0-")
+        require(ordered == origin.bytes && progress.sample.peak >= 2 && progress.sample.peak <= 3,
+                "valid advancing ranges must still overlap and arrive in order")
+        print("PASS paced requests retain concurrent delivery after validated response")
         print("PASS parallel audio/video startup, early and late attachment, partial cache hits and short first ranges")
         print("PASS bounded parallel relay, ordered audio/video, tail, seek cache, HEAD, truncation, offset fallback and refusal")
     }

@@ -245,7 +245,7 @@ struct TVPlayer: View {
                 let options = choices
                 let selected = options.firstIndex(of: model.prefs.quality)
                 let title = selected == nil ? "首选画质 · 此视频未列出 \(model.prefs.quality)p" : "首选画质"
-                let labels = options.map { $0 == 0 ? "默认" : SettingOptions.resolution($0) }
+                let labels = options.map { $0 == 0 ? "默认" : SettingOptions.resolution($0) + (playback.usesMPV ? " · MPV" : "") }
                 menu = ChoiceMenu(title: title, items: labels, selected: selected) { index in
                     guard options[index] != playback.preferences.quality else { return }
                     model.prefs.quality = options[index]
@@ -339,7 +339,7 @@ struct TVPlayer: View {
     }
     private func chooseAudio() {
         let list = playback.audio
-        let selection = TVTrackMenu.audioIndex(list, selected: playback.selectedAudio, active: playback.tvAudioLanguage ?? playback.activeAudio)
+        let selection = TVTrackMenu.audioIndex(list, selected: playback.currentLanguage ?? playback.selectedAudio, active: playback.tvAudioLanguage ?? playback.activeAudio)
         menu = ChoiceMenu(title: "音轨", items: list, selected: selection) { index in
             if index != selection { playback.selectAudio(list[index]) }
         }

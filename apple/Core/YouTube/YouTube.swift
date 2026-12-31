@@ -120,7 +120,7 @@ struct YouTube {
         if let visitor = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region) {
             if let root = try? await post("player", params, visionVisitor: visitor),
                 let movie = try? Movie(root, userAgent: Self.visionAgent),
-                movie.direct(height: 0) != nil || movie.hasDirectAdaptive
+                movie.direct(height: 0) != nil || movie.hasDirectAdaptive || !movie.highDefinition.heights.isEmpty
             {
                 return movie
             }
@@ -128,7 +128,7 @@ struct YouTube {
             if let fresh = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region),
                 let root = try? await post("player", params, visionVisitor: fresh),
                 let movie = try? Movie(root, userAgent: Self.visionAgent),
-                movie.direct(height: 0) != nil || movie.hasDirectAdaptive
+                movie.direct(height: 0) != nil || movie.hasDirectAdaptive || !movie.highDefinition.heights.isEmpty
             {
                 return movie
             }

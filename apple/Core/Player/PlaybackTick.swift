@@ -51,6 +51,9 @@ extension Playback {
             if now - lastStatsTime >= 1, let sample = relay?.sample {
                 var updated = stats
                 let recentDrops = snap.outputDrops > (stats.outputDrops ?? 0) || snap.decodeDrops > (stats.decodeDrops ?? 0)
+                if snap.size.height > 0 && updated.quality.hasPrefix("自动") {
+                    updated.quality = updated.quality.replacingOccurrences(of: "自动", with: "\(Int(snap.size.height))p")
+                }
                 updated.videoRate = snap.bitrate
                 updated.outputDrops = snap.outputDrops
                 updated.decodeDrops = snap.decodeDrops
@@ -62,6 +65,23 @@ extension Playback {
                 previousSample = sample
                 lastStatsTime = now
                 if stats != updated { stats = updated }
+            }
+            if let stream, now - lastReserveUpdate >= 0.24 {
+                lastReserveUpdate = now
+                let epoch = seekEpoch
+                let snapshot = await stream.store.update(epoch: epoch, position: position, loaded: seconds,
+                    speed: preferences.speed, active: intended && !locating && navigation.pending == nil,
+                    automatic: preferences.quality == 0)
+                guard !Task.isCancelled, mpv === engine, epoch == seekEpoch else { return }
+                if let snapshot { considerLowerQuality(snapshot, for: stream) }
+                guard mpv === engine else { return }
+                if intended, waiting || -stall.timeIntervalSinceNow > 2 {
+                    let fault = await stream.store.deliveryFailure(at: position)
+                    let deferred = await stream.store.waitingForServer
+                    guard !Task.isCancelled, mpv === engine, epoch == seekEpoch else { return }
+                    if let fault { failure(fault); return }
+                    if deferred { stall = Date() }
+                }
             }
             if !locating && snap.eof && firstFrame {
                 guard intended else { return }
@@ -139,16 +159,6 @@ extension Playback {
             let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
             let contiguous = ReservePolicy.loaded(at: time, ranges: ranges)
             if buffered != contiguous { buffered = contiguous }
-            let now = ProcessInfo.processInfo.systemUptime
-            if let stream, now - lastReserveUpdate >= 0.24 {
-                lastReserveUpdate = now
-                let epoch = seekEpoch
-                let snapshot = await stream.store.update(epoch: epoch, position: time, loaded: contiguous,
-                    speed: preferences.speed, active: intended && firstFrame && !initialSeek && navigation.pending == nil,
-                    automatic: preferences.quality == 0)
-                guard !Task.isCancelled, av.currentItem === item, seekEpoch == epoch, !committingSeek else { return }
-                if let snapshot { considerLowerQuality(snapshot, for: stream) }
-            }
         }
         let state = av.timeControlStatus
         if state != lastTransportState {

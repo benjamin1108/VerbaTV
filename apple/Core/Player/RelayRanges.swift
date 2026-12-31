@@ -44,14 +44,19 @@ final class RelayWindow {
     let blockSize: Int
     let bitrate: Int
     let audio: Bool
+    var audioEdge = -1
+    var audioAfter = 0.0
     let audioSpacing: TimeInterval
+    let paceVideo: Bool
     private(set) var total: Int?
     private(set) var mime: String?
     private var validator: String?
     private var bulkUntil = 0.0
     private var cache = [(span: Range<Int>, bytes: Data)]()
 
-    init(bitrate: Int, requested: Int, audio: Bool = false, audioSpacing: TimeInterval = 0) {
+    init(bitrate: Int, requested: Int, audio: Bool = false, audioSpacing: TimeInterval = 0,
+         paceVideo: Bool = false) {
+        self.paceVideo = paceVideo && !audio && bitrate > 0
         self.audioSpacing = audio ? min(8, max(0, audioSpacing)) : 0
         self.audio = audio
         self.bitrate = bitrate
@@ -186,5 +191,41 @@ final class RelayMeter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return sample
+    }
+}
+
+extension RelayMeter {
+    func begin(audio: Bool) {
+        update { sample in
+            if audio { sample.audioActive += 1; sample.audioRequests += 1 }
+            else { sample.active += 1; sample.videoRequests += 1; sample.peak = max(sample.active, sample.peak) }
+        }
+    }
+    func end(audio: Bool) {
+        update { if audio { $0.audioActive -= 1 } else { $0.active -= 1 } }
+    }
+}
+
+/// Refill one video window at a time on fast links. Slow transfers consume
+/// their own delay. Playback starts with all available lanes, never a sleep.
+struct VideoCadence {
+    private var next = 0.0
+    private var slots = 0
+    private var started = 0.0
+    private var advance = 0.0
+
+    mutating func delay(now: Double, count: Int, bitrate: Int, lanes: Int) -> Double {
+        guard bitrate > 0, count > 0 else { return 0 }
+        if slots == 0 {
+            if next > now { return next - now }
+            started = now
+            advance = 0
+            slots = max(1,lanes)
+        }
+        slots -= 1
+        advance += 8 * Double(count) / Double(bitrate)
+        // Target at least 4x real time, capped well inside the demux timeout.
+        next = started + min(3.5, advance/4)
+        return 0
     }
 }
