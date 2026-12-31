@@ -55,7 +55,9 @@ public final class CaptionRhythmChecks {
                 new CaptionCue(3300,5400,"Then go home."));
         CaptionCue first = lines.get(0);
         check(first.left != null && first.left.text.equals("When we arrive,"), "Clause cut");
-        String[] drafts = {"到了就休息","然后回家"}, proofs = {"到达之后|我们休息","然后回家"};
+        String[] drafts = {"到了就休息","然后回家"};
+        CaptionReview.Group[] proofs = {new CaptionReview.Group(0,0,"到达之后|我们休息"),
+                new CaptionReview.Group(1,1,"然后回家")};
         BitSet local = new BitSet();
         for (float speed : new float[] {1, 1.5f, 2}) {
             CaptionWindow w = new CaptionWindow(lines);
@@ -71,12 +73,12 @@ public final class CaptionRhythmChecks {
             check(w.at(3000,0,0,drafts,local,proofs,local,speed,null) == null, "Suppress flash on landing");
         }
         CaptionWindow w = new CaptionWindow(Arrays.asList(new CaptionCue(0,1100,"A"),new CaptionCue(1100,2700,"B")));
-        String[] late = {null,null};
+        CaptionReview.Group[] late = {null,null};
         drafts[1] = null;
         CaptionWindow.Line a = w.at(0,0,0,drafts,local,late,local,1,null);
         drafts[1] = "乙初稿";
-        late[0] = "甲";
-        late[1] = "乙";
+        late[0] = new CaptionReview.Group(0,0,"甲");
+        late[1] = new CaptionReview.Group(1,1,"乙");
         check(w.at(1000,0,0,drafts,local,late,local,1,null) == a, "Do not revise a draft in place");
         check(w.at(1100,1,1,drafts,local,late,local,1,null).text.equals("乙"), "Do not replay A");
         check(w.at(0,0,0,drafts,local,late,local,1,null).text.equals("甲乙"), "Rewind plans both again");
@@ -125,9 +127,9 @@ public final class CaptionRhythmChecks {
         List<CaptionCue> pair = Arrays.asList(new CaptionCue(0,2000,"You have a choice of textbooks."),
                 new CaptionCue(2000,5400,"I think there should be the same choice when it comes to software."));
         String shifted = "我认为软件也应该有同样的选择权。";
-        check("subject".equals(CaptionReview.check(pair,1,shifted,"=","简体中文").reason)
+        check(CaptionReview.check(pair,1,shifted,"同样也该有选择软件的自由。","简体中文").text != null
                 && CaptionReview.check(pair,1,shifted,"我认为你也应该能自由选择软件。","简体中文").text != null,
-                "Keep the person as the subject of an implied comparison");
+                "Allow natural translations with and without an explicit pronoun");
         check(CaptionReview.check(pair,1,shifted,"Il faut le même choix pour les logiciels.","French").text != null,
                 "Chinese subject checks must not affect other languages");
         check("language".equals(CaptionReview.check(pair,0,"你能选择教材。","You have a choice of textbooks.","中文").reason)
@@ -135,8 +137,8 @@ public final class CaptionRhythmChecks {
                 "English prose cannot replace Chinese; keep product names");
         TranslationSettings s = TranslationSettings.defaults();
         List<CaptionCue> cues = Arrays.asList(c);
-        CaptionCache.open(cache,"video","en",s,cues,true).append(0,draft,draft);
-        check(CaptionCache.open(cache,"video","en",s,cues,true).read(new String[]{"改变初稿"})[0] == null,
+        CaptionCache.open(cache,"video","en",s,cues,true).appendProof(new CaptionReview.Group(0,0,draft), new String[]{draft});
+        check(CaptionCache.open(cache,"video","en",s,cues,true).readProofs(new String[]{"改变初稿"}).isEmpty(),
                 "Changed draft invalidates proof");
         check(CaptionCache.open(cache,"video","en",s,cues).read(1)[0] == null, "Proof must not overwrite draft");
     }

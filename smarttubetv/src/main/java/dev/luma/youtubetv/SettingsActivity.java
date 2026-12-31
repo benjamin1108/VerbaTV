@@ -34,7 +34,7 @@ import static dev.luma.youtubetv.StudioUi.*;
 /** TV caption settings. Editing is local until Save. No credentials go into a Bundle or Intent. */
 public final class SettingsActivity extends Activity {
     private enum Field {
-        PROVIDER("服务商"), KEY("API 密钥"), MODEL("翻译模型"), MODE("显示方式"), LANGUAGE("译文语言"),
+        PROVIDER("服务商"), KEY("API 密钥"), MODEL("翻译模型"), MODE("显示方式"), LANGUAGE("译文语言"), REVIEW("全局精校"),
         TARGET_COLOR("译文颜色"), SOURCE_COLOR("原文颜色"), TARGET_SIZE("译文字号"),
         SOURCE_SIZE("原文字号"), PLACEMENT("字幕位置"), AVOID("避让播放控件"), ALPHA("背景透明度");
         final String label;
@@ -42,7 +42,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private static final Field[][] SECTIONS = {
-            {Field.PROVIDER, Field.KEY, Field.MODEL, Field.MODE, Field.LANGUAGE},
+            {Field.PROVIDER, Field.KEY, Field.MODEL, Field.MODE, Field.LANGUAGE, Field.REVIEW},
             {Field.TARGET_COLOR, Field.SOURCE_COLOR, Field.TARGET_SIZE, Field.SOURCE_SIZE, Field.PLACEMENT, Field.AVOID, Field.ALPHA}
     };
     private static final String[] MODES = {
@@ -64,13 +64,14 @@ public final class SettingsActivity extends Activity {
         Provider provider;
         CaptionStyle style;
         int language, mode, tab;
-        boolean changed;
+        boolean changed, reviewEnabled;
 
         Draft(Profile profile, CaptionStyle style) {
             this.profile = profile;
             this.style = style;
             TranslationSettings active = profile.active();
             provider = active.provider;
+            reviewEnabled = active.reviewEnabled;
             mode = Math.max(0, Arrays.asList(MODES).indexOf(active.mode));
             language = Math.max(0, Arrays.asList(StudioPreview.LANGUAGES).indexOf(active.targetLanguage));
         }
@@ -221,7 +222,7 @@ public final class SettingsActivity extends Activity {
                 Field field = items[n];
                 StudioUi.Row r = ui.new Row(field.label, choices(field) != null, () -> explain(field),
                         () -> open(field), delta -> step(field, delta));
-                if (field == Field.AVOID) r.addSwitch();
+                if (field == Field.AVOID || field == Field.REVIEW) r.addSwitch();
                 r.view.setId(View.generateViewId());
                 if (n == 0) {
                     r.view.setNextFocusUpId(tabs[tab].getId());
@@ -301,7 +302,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_COLOR: case SOURCE_COLOR: return CaptionStyle.COLOR_NAMES;
             case TARGET_SIZE: case SOURCE_SIZE: return CaptionStyle.SIZES;
             case PLACEMENT: return CaptionStyle.PLACEMENTS;
-            case AVOID: return new String[]{"关", "开"};
+            case REVIEW: case AVOID: return new String[]{"关", "开"};
             case ALPHA: return OPACITIES;
             default: return null;
         }
@@ -317,6 +318,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_SIZE: return draft.style.targetSize;
             case SOURCE_SIZE: return draft.style.sourceSize;
             case PLACEMENT: return draft.style.placement;
+            case REVIEW: return draft.reviewEnabled ? 1 : 0;
             case AVOID: return draft.style.avoidControls ? 1 : 0;
             case ALPHA: return draft.style.transparency / 10;
             default: return 0;
@@ -325,7 +327,7 @@ public final class SettingsActivity extends Activity {
 
     private void step(Field f, int delta) {
         int n = choices(f).length, next = index(f) + delta;
-        if (f == Field.ALPHA || f == Field.SOURCE_SIZE || f == Field.TARGET_SIZE || f == Field.PLACEMENT || f == Field.AVOID)
+        if (f == Field.ALPHA || f == Field.SOURCE_SIZE || f == Field.TARGET_SIZE || f == Field.PLACEMENT || f == Field.AVOID || f == Field.REVIEW)
             next = Math.max(0, Math.min(n - 1, next));
         choose(f, (next + n) % n);
     }
@@ -341,6 +343,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_SIZE: draft.style.targetSize = value; break;
             case SOURCE_SIZE: draft.style.sourceSize = value; break;
             case PLACEMENT: draft.style.placement = value; break;
+            case REVIEW: draft.reviewEnabled = value == 1; break;
             case AVOID: draft.style.avoidControls = value == 1; break;
             case ALPHA: draft.style.transparency = value * 10; break;
             default: return;
@@ -360,6 +363,7 @@ public final class SettingsActivity extends Activity {
             StudioUi.Row row = rows.get(f);
             if (f == Field.KEY) row.set(hasKey ? "••••••••" : "手机扫码输入", null);
             else if (f == Field.MODEL) row.set(hasModel ? account.model : "获取模型", null);
+            else if (f == Field.REVIEW) row.setChecked(draft.reviewEnabled);
             else if (f == Field.AVOID) row.setChecked(draft.style.avoidControls);
             else row.set(choices(f)[index(f)], f == Field.TARGET_COLOR || f == Field.SOURCE_COLOR
                     ? CaptionStyle.COLORS[index(f)] : null);
@@ -385,6 +389,9 @@ public final class SettingsActivity extends Activity {
             case MODEL:
                 title = c.model.isEmpty() ? "选择可用模型" : c.model;
                 description = "实时获取模型。左右切换系列，上下选择，移到顶部可搜索或输入自定义型号。";
+                break;
+            case REVIEW:
+                description = "默认只用初翻。开启后，AI 会结合全片英文再次校对译文和分句，可能增加费用。";
                 break;
             case MODE:
                 description = "双语字幕将译文放在上方，英文原文放在下方。关闭翻译后使用播放器原有的字幕设置。";
@@ -414,7 +421,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void open(Field f) {
-        if (f == Field.AVOID) {
+        if (f == Field.AVOID || f == Field.REVIEW) {
             choose(f, 1 - index(f));
         } else if (f == Field.KEY) {
             editKey();
@@ -512,7 +519,7 @@ public final class SettingsActivity extends Activity {
         Draft current = draft;
         worker.execute(() -> {
             try {
-                current.profile.save(this, current.provider, StudioPreview.LANGUAGES[current.language], MODES[current.mode]);
+                current.profile.save(this, current.provider, StudioPreview.LANGUAGES[current.language], MODES[current.mode], current.reviewEnabled);
                 current.style.save(this, current.profile.accountId);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;

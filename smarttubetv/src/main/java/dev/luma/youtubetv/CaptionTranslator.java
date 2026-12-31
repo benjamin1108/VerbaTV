@@ -1,6 +1,7 @@
 package dev.luma.youtubetv;
 
 import android.content.Context;
+import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -19,8 +20,10 @@ public final class CaptionTranslator implements AutoCloseable {
     private static final long HALF_HOUR = 30 * 60 * 1000L;
     private static final long START_INTERVAL = 2000;
     private static final int PARALLEL = 6;
-    private static final int MAX_CONTEXT_CHARS = 512000;
-    private static final int REVIEW_BATCH = 24;
+    // Upper bound for serialized transcript construction on TV. Not a model token limit.
+    private static final int MAX_CONTEXT_CHARS = 2_000_000;
+    static final int REVIEW_BATCH = 24;
+    private static final int LOCAL_DRAFT_BATCH = 96;
 
     public static final class Frame {
         public final String source, translation, status;
@@ -52,37 +55,49 @@ public final class CaptionTranslator implements AutoCloseable {
 
     synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
                               long durationMs, List<CaptionCue> traceSource) {
+        setTrack(video, kind, cues, settings, durationMs, traceSource, null);
+    }
+
+    synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
+                               long durationMs, List<CaptionCue> traceSource, String title) {
         clear();
         if (closed || cues == null || settings == null) return;
-        Track t = track = new Track(cues, settings, durationMs);
+        Track t = track = new Track(cues, settings, durationMs, title, kind);
         if (!t.enabled || t.pending.isEmpty()) return;
         workers.execute(() -> {
             if (traceSource != null) t.trace = CaptionAudit.openTrace();
             CaptionCache cache = CaptionCache.open(directory, video, kind, settings, t.cues);
             String[] saved = cache.read(t.cues.size());
-            for (int i = 0; i < saved.length; i++) {
-                if (saved[i] != null && CaptionReview.languageIssue(t.cues, i, null, saved[i], settings.targetLanguage) != null)
-                    saved[i] = null;
-            }
             synchronized (this) {
                 if (track != t) return;
                 for (int i = 0; i < saved.length; i++) {
                     if (saved[i] != null && t.pending.get(i)) {
                         t.cached.set(i);
-                        t.saved.set(i);
                         t.store(i, saved[i]);
                     }
                 }
                 t.cache = cache;
             }
-            CaptionCache proofCache = CaptionCache.open(directory, video, kind, settings, t.cues, true);
-            String[] proofs = proofCache.read(saved);
-            for (int i = 0; i < proofs.length; i++) {
-                if (proofs[i] != null) {
-                    CaptionReview.Check result = CaptionReview.check(t.cues, i, saved[i], proofs[i], settings.targetLanguage);
-                    proofs[i] = result.text;
-                    if (result.text == null) t.reasons[i] = result.reason;
+            if (!settings.reviewEnabled) {
+                if (t.trace != null) {
+                    t.trace.source(settings, traceSource);
+                    t.trace.cache(settings, t.cues, saved, t.proofs);
                 }
+                return;
+            }
+            CaptionCache proofCache = CaptionCache.open(directory, video, kind, settings, t.cues, true);
+            CaptionReview.Group[] proofs = new CaptionReview.Group[saved.length];
+            BitSet occupied = new BitSet();
+            List<CaptionReview.Group> records = proofCache.readProofs(saved);
+            // Newest complete record wins. Never partially restore overlapping groups.
+            for (int i = records.size() - 1; i >= 0; i--) {
+                CaptionReview.Group g = records.get(i);
+                int overlap = occupied.nextSetBit(g.first);
+                if (overlap >= 0 && overlap <= g.last) continue;
+                CaptionReview.Check result = CaptionReview.checkGroup(t.cues, saved, g, settings.targetLanguage, 1, null);
+                if (result.text == null) continue;
+                java.util.Arrays.fill(proofs, g.first, g.last + 1, g);
+                occupied.set(g.first, g.last + 1);
             }
             if (t.trace != null) {
                 t.trace.source(settings, traceSource);
@@ -91,10 +106,10 @@ public final class CaptionTranslator implements AutoCloseable {
             synchronized (this) {
                 if (track != t) return;
                 for (int i = 0; i < proofs.length; i++) {
-                    if (proofs[i] == null) continue;
-                    t.proofCached.set(i);
-                    t.proofSaved.set(i);
-                    t.approve(i, proofs[i]);
+                    CaptionReview.Group g = proofs[i];
+                    if (g == null || i != g.first) continue;
+                    t.proofCached.set(g.first, g.last + 1);
+                    t.approve(g);
                 }
                 t.proofCache = proofCache;
                 if (t.reviewable.isEmpty() && t.pending.isEmpty()) return;
@@ -118,11 +133,21 @@ public final class CaptionTranslator implements AutoCloseable {
             t.shown = null;
         }
         if (t.enabled && t.active >= 0 && now() < t.firstDeadline && t.proofs[t.active] == null
-                && (latest.translation.isEmpty() || t.proofCache == null && t.cached.get(t.active))
+                && (latest.translation.isEmpty() || t.settings.reviewEnabled && t.proofCache == null && t.cached.get(t.active))
                 && t.cues.get(t.active).endMs - positionMs > 400 && (!t.window.started() || t.landing)) return EMPTY;
         t.landing = false;
         CaptionWindow.Line line = t.window.at(positionMs, t.active, t.preceding, t.translations,
                 t.cached, t.proofs, t.proofCached, t.speed, layout);
+        if (line != null && line.reviewed && !line.text.isEmpty()) {
+            boolean merged = t.proofs[line.index].last > t.proofs[line.index].first;
+            if (!t.reviewShown || merged && !t.mergeShown) {
+                LOG.info("stage=screen reviewed=true merged=" + merged + " cached=" + line.cached
+                        + " first=" + line.index + " last=" + line.last + " positionMs=" + positionMs
+                        + " startMs=" + line.cue.startMs + " endMs=" + line.cue.endMs);
+                t.reviewShown = true;
+                t.mergeShown |= merged;
+            }
+        }
         t.shown = line;
         return new Frame(line == null ? "" : line.cue.text, line == null ? "" : line.text,
                 latest.status, latest.translatedCount, latest.totalCount);
@@ -153,7 +178,7 @@ public final class CaptionTranslator implements AutoCloseable {
                     schedule(t, urgent ? missing : priority, urgent);
                 }
                 t.urgent = false;
-                scheduleReview(t, priority, positionMs);
+                if (t.settings.reviewEnabled) scheduleReview(t, priority, positionMs);
             }
         }
         t.lastPosition = positionMs;
@@ -190,7 +215,7 @@ public final class CaptionTranslator implements AutoCloseable {
             boolean local = seek || t.longContext || part.local;
             if (local) {
                 ids.clear(0, first);
-                int limit = Math.min(part.end, first + (seek ? Math.min(4, part.limit) : part.limit));
+                int limit = Math.min(part.end, first + Math.min(seek ? 4 : LOCAL_DRAFT_BATCH, part.limit));
                 if (ids.length() > limit) ids.clear(limit, ids.length());
             } else if (low < first && part.end - first <= REVIEW_BATCH) {
                 // 片尾只有少量台词时，避免模型在同一批次里把片头译文串到末尾。仍提供完整上下文。
@@ -198,6 +223,7 @@ public final class CaptionTranslator implements AutoCloseable {
             }
             TranslationService client = part.client = new TranslationService(t.cues);
             part.next = first;
+            part.waitSince = time;
             t.running++;
             t.draftRequests++;
             t.nextStart = time + START_INTERVAL;
@@ -215,22 +241,21 @@ public final class CaptionTranslator implements AutoCloseable {
         BitSet missing = t.trace == null ? null : (BitSet) ids.clone();
         try {
             int around = urgent ? 3 : 12;
-            String source = local ? TranslationService.transcript(t.cues, Math.max(0, first - around),
+            String source = local ? t.excerpt(Math.max(0, first - around),
                     Math.min(t.cues.size(), ids.length() + around)) : t.transcript();
             LOG.info("stage=stream first=" + first + " count=" + ids.cardinality() + " local=" + local + " urgent=" + urgent);
             client.stream(t.settings, source, ids, first, (id, text) -> {
                 synchronized (this) {
                     if (track != t || part.client != client) throw new InterruptedIOException();
                     t.store(id, text);
+                    part.waitSince = now();
                     if (count[0] == 0) LOG.info("stage=draft firstMs=" + (now() - started) + " urgent=" + urgent);
                     count[0]++;
                     part.next = t.pending.nextSetBit(id + 1);
                     part.failures = 0;
                     part.error = "";
                 }
-                if (t.cache.append(id, text)) {
-                    synchronized (this) { t.saved.set(id); }
-                }
+                t.cache.append(id, text);
                 if (client.trace != null) {
                     client.trace.row(id, 1, text, "draft", text);
                     missing.clear(id);
@@ -256,6 +281,7 @@ public final class CaptionTranslator implements AutoCloseable {
         if (t.trace != null) t.trace.batch(t.settings, "draft", client.trace, missing,
                 cancelled ? "cancelled" : failure == null ? "" : failure.getClass().getSimpleName(), now() - started, retryMs);
         if (cancelled) return;
+        LOG.info("stage=draft-end count=" + count[0] + " elapsedMs=" + (now() - started));
         if (failure != null) {
             int status = failure instanceof TranslationService.HttpError ? ((TranslationService.HttpError) failure).statusCode : 0;
             CaptionAudit.write(t.settings, ids.cardinality(), count[0], status, now() - started,
@@ -281,7 +307,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 t.cooldown = Math.max(t.cooldown, now() + delay);
             } else if ((code == 400 || code == 413) && (!local || part.limit > 1)) {
                 part.local = true;
-                part.limit = Math.max(1, part.limit / 2);
+                part.limit = Math.max(1, Math.min(LOCAL_DRAFT_BATCH, part.limit) / 2);
             } else if (code < 500 && code != 408) t.stopped = true;
         }
         if (t.stopped) cancelAll(t);
@@ -310,51 +336,82 @@ public final class CaptionTranslator implements AutoCloseable {
             if (t.pending.get(i)) break;
             if (t.reviewable.get(i)) ids.set(i);
         }
-        if (ids.cardinality() < 3 && t.pending.get(ids.length())) return;
-        if (t.started < 0) {
-            t.started = time;
-            t.baseline = t.processed();
+        // Give a live stream a short chance to fill a batch instead of resending the full
+        // transcript for every few IDs. A stalled draft must not hold up ready subtitles.
+        if (ids.length() < limit && t.pending.get(ids.length())) {
+            if (t.collectFrom != first) {
+                t.collectFrom = first;
+                t.collectUntil = time + START_INTERVAL;
+            }
+            if (time < t.collectUntil) return;
         }
+        t.collectFrom = -1;
         TranslationService client = t.review = new TranslationService(t.cues);
         t.reviewIds = ids;
+        t.reviewWaitSince = time;
+        t.reviewRows = 0;
         t.running++;
         t.reviewRequests++;
         t.reviewTargets += ids.cardinality();
         t.reviewAfter = time + START_INTERVAL;
         float speed = t.speed;
-        workers.execute(() -> review(t, client, ids, speed));
+        boolean local = t.reviewLocal;
+        workers.execute(() -> review(t, client, ids, speed, local));
     }
 
-    private void review(Track t, TranslationService client, BitSet ids, float speed) {
+    // Counts and elapsed times only. No raw subtitles, prompts or model responses in ordinary logs.
+    private static final class ReviewStats {
+        final java.util.Map<String, Integer> rejected = new java.util.LinkedHashMap<>();
+        long firstRowMs = -1, firstApprovedMs = -1;
+        int merged;
+
+        void record(String reason, int count) {
+            Integer old = rejected.get(reason);
+            rejected.put(reason, (old == null ? 0 : old) + count);
+        }
+    }
+
+    private void review(Track t, TranslationService client, BitSet ids, float speed, boolean local) {
         long started = now();
         int first = ids.nextSetBit(0);
         BitSet missing = (BitSet) ids.clone();
         int code = 0;
         long delay = START_INTERVAL;
         String error = "";
+        ReviewStats stats = new ReviewStats();
         if (t.trace != null) client.trace = new CaptionAudit.Exchange();
         try {
-            String data = CaptionReview.context(t.cues, t.translations, t.proofs, t.glossary, ids, speed, t.reasons);
-            client.stream(t.settings, data, ids, first, true, (id, text) -> {
-                CaptionReview.Check result = CaptionReview.check(t.cues, id, t.translations[id], text, t.settings.targetLanguage);
-                if (result.text != null && id > 0 && result.text.length() >= 8
-                        && result.text.equals(t.proofs[id-1])
+            String source = local ? t.excerpt(Math.max(0, first - REVIEW_BATCH),
+                    Math.min(t.cues.size(), ids.length() + REVIEW_BATCH)) : t.transcript();
+            CaptionReview.Request request = CaptionReview.context(source, t.cues, t.translations, t.proofs,
+                    t.glossary, ids, speed, t.reasons);
+            client.review(t.settings, request.data, ids, (id, last, text) -> {
+                if (stats.firstRowMs < 0) stats.firstRowMs = now() - started;
+                CaptionReview.Group candidate = new CaptionReview.Group(id, last, text);
+                CaptionReview.Check result = CaptionReview.checkGroup(t.cues, t.translations, candidate,
+                        t.settings.targetLanguage, speed, request.repairs);
+                CaptionReview.Group previous = id > 0 ? t.proofs[id-1] : null;
+                if (result.text != null && previous != null && result.text.length() >= 8
+                        && result.text.equals(previous.text)
                         && !t.cues.get(id).text.equalsIgnoreCase(t.cues.get(id-1).text))
                     result = new CaptionReview.Check(null, "duplicate");
                 if (client.trace != null) client.trace.row(id, t.attempts[id] + 1, text, result.reason, result.text);
+                CaptionReview.Group accepted = new CaptionReview.Group(id, last, result.text, local);
                 synchronized (this) {
                     if (track != t || client != t.review) throw new InterruptedIOException();
+                    t.reviewWaitSince = now();
+                    t.reviewRows++;
                     if (result.text == null) {
-                        t.reasons[id] = result.reason;
+                        stats.record(result.reason, last - id + 1);
+                        java.util.Arrays.fill(t.reasons, id, last + 1, result.reason);
                         return;
                     }
-                    t.approve(id, result.text);
-                    t.lastResult = now();
-                    missing.clear(id);
+                    if (last > id) stats.merged++;
+                    if (stats.firstApprovedMs < 0) stats.firstApprovedMs = now() - started;
+                    t.approve(accepted);
+                    missing.clear(id, last + 1);
                 }
-                if (t.proofCache.append(id, result.text, t.translations[id])) {
-                    synchronized (this) { t.proofSaved.set(id); }
-                }
+                t.proofCache.appendProof(accepted, t.translations);
             });
         } catch (TranslationService.HttpError e) {
             code = e.statusCode;
@@ -372,13 +429,21 @@ public final class CaptionTranslator implements AutoCloseable {
             }
         }
         if (t.trace != null) t.trace.batch(t.settings, "review", client.trace, missing, error, now() - started, retryMs);
-        LOG.info("stage=review first=" + first + " requested=" + ids.cardinality() + " failed=" + missing.cardinality()
+        LOG.info("stage=review first=" + first + " local=" + local + " track=" + t.cues.size()
+                + " requested=" + ids.cardinality() + " failed=" + missing.cardinality()
+                + " merged=" + stats.merged + " firstRowMs=" + stats.firstRowMs + " firstMs=" + stats.firstApprovedMs
+                + " rejected=" + stats.rejected
                 + " result=" + (error.isEmpty() ? "received" : error) + " elapsedMs=" + (now()-started));
     }
 
     private long finishReview(Track t, BitSet ids, BitSet missing, int code, long delay, String error) {
         t.review = null;
         t.running--;
+        if (!t.reviewLocal && (code == 400 || code == 413)) {
+            t.reviewLocal = true;
+            t.reviewAfter = now() + START_INTERVAL;
+            return START_INTERVAL;
+        }
         t.reviewFailures += missing.cardinality();
         if (code == 429) t.cooldown = Math.max(t.cooldown, now() + delay);
         if (code == 401 || code == 403) t.credentialsRejected = t.reviewStopped = true;
@@ -387,7 +452,7 @@ public final class CaptionTranslator implements AutoCloseable {
             t.reviewError = "";
             t.failures = 0;
         } else {
-            t.reviewError = code == 0 ? "精校中断" : "精校 " + code;
+            t.reviewError = failureLabel("精校", code);
             if (code != 429 && missing.equals(ids)) t.failures++;
             else t.failures = 0;
             if (t.failures >= 5) t.reviewStopped = true;
@@ -397,7 +462,6 @@ public final class CaptionTranslator implements AutoCloseable {
             if (!t.reviewStopped && code != 429 && ++t.attempts[i] >= 3) {
                 t.reviewable.clear(i);
                 t.rejected++;
-                t.lastResult = now();
             }
         }
         return t.reviewStopped || !missing.intersects(t.reviewable) ? 0 : Math.max(0, t.reviewAfter - now());
@@ -428,68 +492,124 @@ public final class CaptionTranslator implements AutoCloseable {
         t.running--;
     }
 
-    // 只读取已显示的行，避免在短空隙或迟到译文被抑制时误报下一行。
-    synchronized DebugInfo debugInfo() {
-        Track t = track;
-        if (t == null || t.cues.isEmpty()) return new DebugInfo("暂无字幕", "", "", false);
+    // 第一行只描述屏幕上的字幕。后台收到或写盘都不能改变这行的来源。
+    private static String currentCaption(Track t) {
         CaptionWindow.Line line = t.shown;
-        int processed = t.processed();
-        boolean finished = processed == t.cues.size();
-        String current = line == null ? "字幕间隙" : "原文";
-        if (line != null && !line.text.isEmpty()) {
-            String source = line.mixed ? "混合" : line.cached ? "本地缓存" : "在线";
-            if (finished) {
-                boolean saved = t.saved.nextClearBit(line.index) > line.last
-                        && (!line.reviewed || t.proofSaved.nextClearBit(line.index) > line.last);
-                source = saved ? "本地缓存" : "内存缓存";
-            }
-            current = (line.reviewed ? "精校" : "初翻") + " · " + source;
-        }
-        if (line != null && CaptionRhythm.units(line.text) * 1000 * t.speed > 9 * (line.cue.endMs-line.cue.startMs))
-            current += " · 超速";
-        if (!t.enabled) return new DebugInfo(current, "", "未启用翻译", false);
-        if (t.cache == null && !t.pending.isEmpty()) return new DebugInfo(current, "", "读取缓存", false);
-        String percent = (100L * processed / t.cues.size()) + "%";
-        if (finished) {
-            String detail = "精校 " + t.reviewed + " 句" + (t.rejected > 0 ? " · 初翻 " + t.rejected + " 句" : "")
-                    + (t.tooLong > 0 ? " · 原文 " + t.tooLong + " 句" : "");
-            return new DebugInfo(current, percent, detail, false);
-        }
-        long time = now();
-        for (Segment part : t.segments) {
-            if (part.error.isEmpty()) continue;
-            String reason = part.httpCode == 0 ? "中断" : String.valueOf(part.httpCode);
-            if (part.stopped || t.stopped) return new DebugInfo(current, percent, reason + " 已停", true);
-            if (part.retryAt > time) return new DebugInfo(current, percent,
-                    reason + " " + ((part.retryAt - time + 999) / 1000) + "秒重试", true);
-        }
-        if (t.reviewStopped) return new DebugInfo(current, percent, t.reviewError + " 已停", true);
-        if (!t.reviewError.isEmpty() && time < t.reviewAfter)
-            return new DebugInfo(current, percent, t.reviewError + " · " + ((t.reviewAfter-time+999)/1000) + "秒重试", true);
-        String eta = paused ? "已暂停" : t.started < 0 ? (t.completed == 0 ? "等初翻" : "准备中")
-                : time - t.lastResult > 15000 && time - t.started > 15000
-                ? "等待返回" : estimate(t.lastResult - t.started, processed - t.baseline,
-                        t.cues.size() - processed, time - t.lastResult);
-        int seconds = t.ahead(t.lastPosition)/1000;
-        return new DebugInfo(current, percent, "前方" + (seconds >= 60 ? seconds/60+"分" : seconds+"秒") + " · " + eta, false);
+        if (line == null) return t.active < 0 ? "当前没有对白" : "正在加载字幕";
+        if (line.text.isEmpty()) return "当前显示英文原文";
+        String stage = !line.reviewed ? "初翻" : t.proofs[line.index].local ? "局部精校" : "精校";
+        String source = line.mixed ? " · 部分来自缓存" : line.cached ? " · 来自缓存" : "";
+        String density = CaptionRhythm.units(line.text) * 1000 * t.speed > 9 * (line.cue.endMs - line.cue.startMs)
+                ? " · 本句字数较多" : "";
+        return "当前显示" + stage + "字幕" + source + density;
     }
 
-    static String estimate(long elapsed, int received, int remaining, long idle) {
-        if (received < 3 || elapsed < 1000) return "估算中";
-        long seconds = (elapsed * remaining / received - idle + 999) / 1000;
-        if (seconds <= 0) return "等待返回";
-        if (seconds >= 3600) return "约剩" + ((seconds + 59) / 60) + "分";
-        return "约剩 " + seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
+    synchronized DebugInfo debugInfo() {
+        Track t = track;
+        if (t == null || t.cues.isEmpty()) return new DebugInfo("AI 字幕", "暂无英文字幕");
+        String current = currentCaption(t);
+        if (!t.enabled) return new DebugInfo(current, "未启用翻译");
+        if (t.cache == null && !t.pending.isEmpty()) return new DebugInfo(current, "正在读取字幕缓存");
+        if (!t.settings.reviewEnabled && t.pending.isEmpty())
+            return new DebugInfo(t, current, t.tooLong == 0 ? "全片初翻完成" : t.tooLong + " 条过长，保留原文", false);
+        if (t.processed() == t.cues.size()) {
+            String summary = t.rejected == 0 && t.tooLong == 0 ? "全片精校完成" :
+                    (t.rejected > 0 ? t.rejected + " 条保留初翻" : "")
+                    + (t.rejected > 0 && t.tooLong > 0 ? "，" : "")
+                    + (t.tooLong > 0 ? t.tooLong + " 条保留原文" : "");
+            return new DebugInfo(t, current, summary, false);
+        }
+        long time = now();
+        if (paused) return new DebugInfo(t, current, "后台翻译已暂停", false);
+        if (time < t.cooldown)
+            return new DebugInfo(t, current, retry("请求过多（429）", t.cooldown - time), true);
+        long draftWait = -1;
+        for (Segment part : t.segments) {
+            if (part.client != null && (t.active < 0 || !t.pending.get(t.active)
+                    || t.active >= part.start && t.active < part.end))
+                draftWait = Math.max(draftWait, time - part.waitSince);
+            if (part.error.isEmpty()) continue;
+            String reason = failureLabel("初翻", part.httpCode);
+            if (part.stopped || t.stopped) return new DebugInfo(t, current, reason + "，已停止重试", true);
+            if (part.retryAt > time)
+                return new DebugInfo(t, current, retry(reason, part.retryAt - time), true);
+        }
+        if (t.reviewStopped) return new DebugInfo(t, current, t.reviewError + "，已停止精校", true);
+        if (!t.reviewError.isEmpty() && time < t.reviewAfter)
+            return new DebugInfo(t, current, retry(t.reviewError, t.reviewAfter - time), true);
+        if (t.completed == 0 || t.active >= 0 && t.pending.get(t.active))
+            return new DebugInfo(t, current, waiting("初翻", draftWait), false);
+        if (!t.settings.reviewEnabled)
+            return new DebugInfo(t, current, draftWait >= 15000 ? waiting("初翻", draftWait) : "正在翻译后续字幕", false);
+        if (t.proofCache == null) return new DebugInfo(t, current, "正在读取精校缓存", false);
+        String stage = t.reviewLocal ? "局部精校" : "精校";
+        long wait = t.review == null ? -1 : time - t.reviewWaitSince;
+        if (wait >= 15000 || wait >= 0 && t.reviewed == 0 && t.reviewRows == 0)
+            return new DebugInfo(t, current, waiting(t.reviewed == 0 ? "首批" + stage : stage, wait), false);
+        if (t.review == null && (t.reviewable.isEmpty() || t.running == PARALLEL) && !t.pending.isEmpty())
+            return new DebugInfo(t, current, waiting("初翻", draftWait), false);
+
+        String next = "正在" + stage;
+        if (t.review == null && t.reviewed == 0) next = "正在准备" + stage;
+        else if (t.review != null && t.attempts[t.reviewIds.nextSetBit(0)] > 0) next = "正在重新" + stage;
+        else if (t.active >= 0 && t.approved.get(t.active) && !t.reviewLocal) {
+            int last = t.approved.nextClearBit(t.active) - 1;
+            long through = t.cues.get(last).speechEndMs;
+            if (through - t.lastPosition >= 1000)
+                next = "本段已精校到视频 " + mediaTime(through) + " 处";
+        }
+        // Use observed progress only. Extrapolation from a slow first batch can exceed the video length.
+        return new DebugInfo(t, current, next, false);
+    }
+
+    private static String failureLabel(String stage, int code) {
+        if (code == 401 || code == 403) return "密钥或权限异常（" + code + "）";
+        if (code == 429) return "请求过多（429）";
+        if (code >= 500) return stage + "服务暂时不可用（" + code + "）";
+        return stage + (code == 0 ? "中断" : "请求失败（" + code + "）");
+    }
+
+    private static String retry(String reason, long remainingMs) {
+        return reason + "，" + ((remainingMs + 999) / 1000) + " 秒后重试";
+    }
+
+    static String waiting(String stage, long idleMs) {
+        if (idleMs < 0) return "正在准备" + stage;
+        return "等待" + stage + "结果" + (idleMs < 1000 ? "" : "，已等 " + idleMs / 1000 + " 秒");
+    }
+
+    static String mediaTime(long ms) {
+        long total = ms / 1000, seconds = total % 60, minutes = total / 60 % 60;
+        return (total >= 3600 ? total / 3600 + ":" : "") + (minutes < 10 ? "0" : "")
+                + minutes + ":" + (seconds < 10 ? "0" : "") + seconds;
     }
 
     static final class DebugInfo {
-        final String current, percent, detail;
-        final boolean warning;
-        DebugInfo(String current, String percent, String detail, boolean warning) {
-            this.current = current;
-            this.percent = percent;
+        final String current, detail;
+        final int total, translated, reviewed, processed;
+        final boolean warning, reviewEnabled;
+
+        DebugInfo(String current, String detail) {
+            this(null, current, detail, false);
+        }
+
+        DebugInfo(Track t, String current, String detail, boolean warning) {
+            this.current = current + (t == null || t.sourceLabel.isEmpty() ? "" : " · " + t.sourceLabel);
             this.detail = detail;
             this.warning = warning;
+            reviewEnabled = t != null && t.settings.reviewEnabled;
+            total = t == null ? 0 : t.cues.size();
+            translated = t == null ? 0 : t.completed;
+            reviewed = t == null ? 0 : t.reviewed;
+            processed = t == null ? 0 : t.processed();
+        }
+
+        String progress() {
+            if (total == 0) return "";
+            if (!reviewEnabled) return "已翻译 " + translated + "/" + total + " 条　仅初翻";
+            long percent = 100L * reviewed / total;
+            return "已翻译 " + translated + "/" + total + " 条　已精校 " + reviewed + " 条"
+                    + (percent == 0 ? "" : "（" + percent + "%）");
         }
     }
 
@@ -497,7 +617,6 @@ public final class CaptionTranslator implements AutoCloseable {
     synchronized void pause() {
         paused = true;
         if (track != null) {
-            track.started = -1;
             cancelAll(track);
         }
     }
@@ -527,7 +646,7 @@ public final class CaptionTranslator implements AutoCloseable {
         final int start, end;
         int next, failures, limit, httpCode;
         boolean stopped, local;
-        long retryAt;
+        long retryAt, waitSince;
         String error = "";
         TranslationService client;
 
@@ -546,23 +665,24 @@ public final class CaptionTranslator implements AutoCloseable {
         final long[] prefixEnd, speechMs;
         final long durationMs;
         int draftRequests, reviewRequests, reviewTargets, reviewFailures;
-        final String[] translations, proofs, reasons;
+        final String[] translations, reasons;
+        final CaptionReview.Group[] proofs;
+        final String header, sourceLabel;
         final byte[] attempts;
         final BitSet pending = new BitSet();
         final BitSet cached = new BitSet();
-        final BitSet saved = new BitSet(), proofSaved = new BitSet();
         final BitSet reviewable = new BitSet(), proofCached = new BitSet(), approved = new BitSet();
         TranslationService review;
         BitSet reviewIds;
         int reviewed, failures, rejected;
-        long reviewAfter;
-        boolean reviewStopped;
+        long reviewAfter, collectUntil, reviewWaitSince;
+        int reviewRows;
+        int collectFrom = -1;
+        boolean reviewStopped, reviewLocal, reviewShown, mergeShown;
         String reviewError = "";
         volatile String glossary;
         final CaptionWindow window;
         CaptionWindow.Line shown;
-        int baseline;
-        long started = -1, lastResult = -1;
         final long created = now();
         CaptionCache cache, proofCache;
         CaptionAudit.Trace trace;
@@ -573,7 +693,12 @@ public final class CaptionTranslator implements AutoCloseable {
         float speed = 1;
         long nextStart = created, lastPosition = -1, cooldown, firstDeadline = created + 150;
 
-        Track(List<CaptionCue> input, TranslationSettings settings, long duration) {
+        Track(List<CaptionCue> input, TranslationSettings settings, long duration, String title, String kind) {
+            sourceLabel = kind != null && kind.startsWith("asr") ? "英文自动识别"
+                    : "manual".equals(kind) ? "人工英文字幕" : "";
+            String label = title == null ? "" : title.substring(0, Math.min(300, title.length()));
+            header = "Video title: " + JSONObject.quote(label)
+                    + "\n[ID,startMs,endMs,English,hardBreakBefore,estimatedStart]:\n";
             this.settings = settings;
             enabled = !TranslationSettings.OFF.equals(settings.mode) && settings.isConfigured();
             for (CaptionCue cue : input) {
@@ -588,14 +713,15 @@ public final class CaptionTranslator implements AutoCloseable {
             prefixEnd = new long[cues.size()];
             speechMs = new long[cues.size()+1];
             translations = new String[cues.size()];
-            proofs = new String[cues.size()];
+            proofs = new CaptionReview.Group[cues.size()];
             reasons = new String[cues.size()];
             attempts = new byte[cues.size()];
             long latestEnd = Long.MIN_VALUE;
-            int start = 0, size = 0;
+            int start = 0;
+            long textSize = 0;
             for (int i = 0; i < cues.size(); i++) {
                 CaptionCue cue = cues.get(i);
-                size += cue.text.length() + 12;
+                textSize += cue.text.length();
                 speechMs[i+1] = speechMs[i] + Math.max(0, cue.endMs - Math.max(cue.startMs, latestEnd));
                 latestEnd = Math.max(cue.endMs, latestEnd);
                 prefixEnd[i] = latestEnd;
@@ -606,14 +732,19 @@ public final class CaptionTranslator implements AutoCloseable {
                     start = i;
                 }
             }
-            longContext = size > MAX_CONTEXT_CHARS;
-            urgent = size >= 96000;
+            reviewLocal = longContext = textSize + 40L * cues.size() > MAX_CONTEXT_CHARS;
+            // Timestamp columns increase request size but not the amount of speech to translate.
+            urgent = textSize + 12L * cues.size() >= 96000;
             if (!cues.isEmpty()) segments.add(new Segment(start, cues.size()));
         }
 
         synchronized String transcript() {
-            if (source == null) source = TranslationService.transcript(cues, 0, cues.size());
+            if (source == null) source = "Full transcript. " + header + TranslationService.transcript(cues, 0, cues.size());
             return source;
+        }
+
+        String excerpt(int start, int end) {
+            return "Excerpt. " + header + TranslationService.transcript(cues, start, end);
         }
 
         int ahead(long position) {
@@ -626,11 +757,12 @@ public final class CaptionTranslator implements AutoCloseable {
 
         int processed() { return reviewed + rejected + tooLong; }
 
-        void approve(int i, String text) {
-            proofs[i] = text;
-            reviewable.clear(i);
-            approved.set(i);
-            reviewed++;
+        void approve(CaptionReview.Group group) {
+            int start = group.first, end = group.last + 1;
+            java.util.Arrays.fill(proofs, start, end, group);
+            reviewable.clear(start, end);
+            approved.set(start, end);
+            reviewed += end - start;
         }
 
         int firstStartingAfter(long position) {
@@ -646,7 +778,7 @@ public final class CaptionTranslator implements AutoCloseable {
         void store(int index, String text) {
             translations[index] = text;
             pending.clear(index);
-            reviewable.set(index);
+            if (settings.reviewEnabled) reviewable.set(index);
             completed++;
         }
 

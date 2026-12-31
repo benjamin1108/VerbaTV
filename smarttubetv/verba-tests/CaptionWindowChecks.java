@@ -9,11 +9,12 @@ public final class CaptionWindowChecks {
 
     private static final class Fixture {
         final CaptionWindow window;
-        final String[] drafts, proofs;
+        final String[] drafts;
+        final CaptionReview.Group[] proofs;
         Fixture(List<CaptionCue> cues) {
             window = new CaptionWindow(cues);
             drafts = new String[cues.size()];
-            proofs = new String[cues.size()];
+            proofs = new CaptionReview.Group[cues.size()];
         }
         CaptionWindow.Line at(long ms, int i, int preceding, String text) {
             if (i >= 0) drafts[i] = text.isEmpty() ? null : text;
@@ -27,7 +28,7 @@ public final class CaptionWindowChecks {
         expect(window.at(0, 0, 0, "").text.isEmpty(), "Original first");
         CaptionWindow.Line ready = window.at(500, 0, 0, "译文");
         expect(ready.text.isEmpty(), "Freeze original even when draft arrives early");
-        window.proofs[0] = "精校";
+        window.proofs[0] = new CaptionReview.Group(0,0,"精校");
         for (int i = 0; i < 5000; i++) expect(window.at(500, 0, 0, "改写") == ready, "Stable during pause");
         window.at(1800, 0, 0, "改写");
         expect(window.at(2000, -1, 0, "") == ready, "Bridge short silence");

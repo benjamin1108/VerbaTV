@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** 精校只修改独立 ID 的译文；竖线表示接受本地提供的唯一可选断点。 */
+/** 精校若合并连续编号，整组共享同一份译文。所有时间取自本地轨道。 */
 final class CaptionReview {
     private static final Pattern TERMS = Pattern.compile("\\b(?:[A-Z][a-z]+(?: [A-Z][a-z]+)+|[A-Z][A-Z0-9-]+|[A-Za-z]+\\d+[A-Za-z0-9-]*)\\b");
     private static final List<String> MONTHS = Arrays.asList("jan","feb","mar","apr","may","jun",
@@ -28,32 +28,18 @@ final class CaptionReview {
     private static final Pattern SPEECH = Pattern.compile("[\\p{L}\\p{N}]");
     private static final Pattern HAN = Pattern.compile("\\p{IsHan}");
     private static final Pattern ENGLISH_PROSE = Pattern.compile("\\b[a-z]{2,}\\s+[a-z]{2,}\\b");
-    private static final Pattern PERSONAL = Pattern.compile("(?i)\\b(?:you|people|everyone|users) "
-            + "(?:have|has|enjoy|enjoys|are entitled to)\\b");
-    private static final Pattern COMPARISON = Pattern.compile("(?i)\\bthere (?:is|are|(?:should|must|could|would) be) "
-            + "(?:the )?same .{1,48}?\\b(?:when it comes to|with respect to|regarding|in terms of) (.+)");
-    private static final Pattern PERSON_ZH = Pattern.compile("[你您]|人[们們]|每[个個]人|人人|大家|我[们們]|用[户戶]|使用者|公众|公眾");
     private static final String[] UNITS = {"GB", "MB", "TB", "Gbps", "Mbps", "GHz", "MHz", "kWh",
             "毫秒", "公里", "公斤", "美元", "欧元", "每月", "每年", "每天", "每秒", "每小时"};
     private static final Pattern EN_UNITS = Pattern.compile("(?i)\\b(?:(?:a|per|each|every) (?:month|year|day|second|hour)"
             + "|daily|monthly|yearly|annually|hourly|dollars?|euros?|milliseconds?|kilometers?|kilograms?)\\b");
 
-    // 上一句明确说的是人，下一句用 there be 延续比较时，介词引出的只是新话题。
-    static String implicitTopic(List<CaptionCue> cues, int id) {
-        if (id == 0 || cues.get(id).breakBefore) return null;
-        Matcher comparison = COMPARISON.matcher(cues.get(id).text);
-        if (!comparison.find() || !PERSONAL.matcher(cues.get(id-1).text).find()) return null;
-        return comparison.group(1);
-    }
-
-    static boolean chinese(String target) {
+    private static boolean chinese(String target) {
         return target.contains("中文") || target.contains("汉语") || target.contains("漢語")
                 || target.startsWith("zh") || target.toLowerCase(Locale.US).contains("chinese");
     }
 
-    static String languageIssue(List<CaptionCue> cues, int id, String draft, String text, String target) {
+    private static String languageIssue(String draft, String text, String target) {
         if (!chinese(target)) return null;
-        if (implicitTopic(cues, id) != null && !PERSON_ZH.matcher(text).find()) return "subject";
         if (draft != null && HAN.matcher(draft).find() && !HAN.matcher(text).find()
                 && ENGLISH_PROSE.matcher(text).find()) return "language";
         return null;
@@ -62,7 +48,7 @@ final class CaptionReview {
     static Check check(List<CaptionCue> cues, int id, String draft, String response, String target) {
         Check result = check(cues.get(id), draft, response);
         if (result.text == null) return result;
-        String issue = languageIssue(cues, id, draft, result.text, target);
+        String issue = languageIssue(draft, result.text, target);
         return issue == null ? result : new Check(null, issue);
     }
 
@@ -82,33 +68,135 @@ final class CaptionReview {
         return new JSONArray(terms.subList(0, Math.min(40, terms.size()))).toString();
     }
 
-    static String context(List<CaptionCue> cues, String[] drafts, String[] proofs, String glossary,
-                          BitSet ids, float speed, String[] reasons) {
-        StringBuilder input = new StringBuilder("Recurring terms: ").append(glossary);
-        JSONArray repairs = new JSONArray();
-        input.append("\n[ID,English,draft or approved translation,ms,soft length budget]:\n");
-        int first = ids.nextSetBit(0);
-        for (int i = Math.max(0, first-4); i < Math.min(cues.size(), ids.length()+4); i++) {
-            CaptionCue cue = cues.get(i);
-            if (cue.text.length() > TranslationService.MAX_CUE_CHARS) continue;
-            int ms = Math.round((cue.endMs - cue.startMs) / speed);
-            String source = cue.left == null ? cue.text : cue.left.text + " | " + cue.right.text;
-            String translation = proofs[i] != null ? proofs[i] : drafts[i];
-            if (ids.get(i)) {
-                List<String> facts = numbers(cue.text);
-                if (reasons[i] != null || !facts.equals(numbers(drafts[i]))) {
-                    translation = null;
-                    repairs.put(new JSONArray().put(i).put(reasons[i] == null ? "draft_numbers" : reasons[i])
-                            .put(new JSONArray(facts)));
-                }
-            }
-            input.append(new JSONArray().put(i).put(source).put(translation)
-                    .put(ms).put(Math.max(2, Math.round(ms * CaptionRhythm.rate(cue.text) / 1000)))).append('\n');
+    static final class Group {
+        final int first, last;
+        final String text;
+        final boolean local;
+
+        Group(int first, int last, String text) {
+            this(first, last, text, false);
         }
-        if (repairs.length() > 0) input.append("\nRe-translate these IDs from their own English, even if a sentence spans IDs. ")
-                .append("Disregard misplaced draft facts. No '=' or '|'. Keep amounts, dates and units on the original ID. ")
-                .append("[ID,issue,required numeric values ([] means no digits)]: ").append(repairs);
-        return input.toString();
+
+        Group(int first, int last, String text, boolean local) {
+            this.local = local;
+            this.first = first;
+            this.last = last;
+            this.text = text;
+        }
+    }
+
+    static final class Request {
+        final String data;
+        final BitSet repairs;
+
+        Request(String data, BitSet repairs) {
+            this.data = data;
+            this.repairs = repairs;
+        }
+    }
+
+    static Request context(String transcript, List<CaptionCue> cues, String[] drafts, Group[] proofs,
+                           String glossary, BitSet ids, float speed, String[] reasons) {
+        StringBuilder input = new StringBuilder(transcript).append("\nRecurring terms: ").append(glossary);
+        int first = ids.nextSetBit(0);
+        input.append("\nRead-only approved translations [first,last,text]:\n");
+        for (int i = Math.max(0, first - 8); i < Math.min(cues.size(), ids.length() + 8); i++) {
+            Group g = proofs[i];
+            if (g != null && g.first == i)
+                input.append(new JSONArray().put(g.first).put(g.last).put(g.text)).append('\n');
+        }
+        // A name or product can recur far outside the neighbouring screens. Supply a bounded
+        // number of earlier approved examples, without changing the shared English prefix.
+        java.util.Set<String> terms = new java.util.HashSet<>();
+        for (int i = first; i >= 0; i = ids.nextSetBit(i + 1)) {
+            Matcher matcher = TERMS.matcher(cues.get(i).text);
+            while (matcher.find() && terms.size() < 24) terms.add(matcher.group());
+        }
+        int examples = 0;
+        for (int i = 0; i < proofs.length && examples < 6 && !terms.isEmpty(); i++) {
+            Group g = proofs[i];
+            if (g == null || g.first != i || i >= first - 8 && i < ids.length() + 8) continue;
+            boolean relevant = false;
+            for (int n = i; n <= g.last; n++) {
+                Matcher matcher = TERMS.matcher(cues.get(n).text);
+                while (matcher.find()) relevant |= terms.remove(matcher.group());
+            }
+            if (relevant) {
+                input.append(new JSONArray().put(g.first).put(g.last).put(g.text)).append('\n');
+                examples++;
+            }
+        }
+        BitSet repairs = new BitSet();
+        for (int i = first; i >= 0; i = ids.nextSetBit(i + 1)) {
+            if (reasons[i] != null || !numbers(cues.get(i).text).equals(numbers(drafts[i]))) repairs.set(i);
+        }
+        input.append("Target rows [ID,maxLastID,English,draft,viewingMs,softLength,repairReason]:\n");
+        for (int i = first; i >= 0; i = ids.nextSetBit(i + 1)) {
+            CaptionCue cue = cues.get(i);
+            int ms = Math.round((cue.speechEndMs - cue.startMs) / speed);
+            String reason = repairs.get(i) ? (reasons[i] == null ? "draft_numbers" : reasons[i]) : null;
+            // Pairwise permissions are insufficient: AB and BC may fit while ABC exceeds the limit.
+            int maxLast = i;
+            while (reason == null && ids.get(maxLast + 1) && !repairs.get(maxLast + 1)
+                    && canMerge(cues, i, maxLast + 1)) maxLast++;
+            String source = cue.left == null || reason != null ? cue.text : cue.left.text + " | " + cue.right.text;
+            input.append(new JSONArray().put(i).put(maxLast).put(source).put(reason == null ? drafts[i] : null)
+                    .put(ms).put(Math.max(2, Math.round(ms * CaptionRhythm.rate(cue.text) / 1000)))
+                    .put(reason)).append('\n');
+        }
+        input.append("Each screen starts at the next uncovered target ID. Choose an inclusive last ID between "
+                + "that ID and its maxLastID. Other rows are read-only. Never merge a repair.");
+        return new Request(input.toString(), repairs);
+    }
+
+    static boolean canMerge(List<CaptionCue> cues, int first, int last) {
+        if (first < 0 || last <= first || last >= cues.size()) return false;
+        CaptionCue begin = cues.get(first), end = cues.get(last);
+        if (end.speechEndMs - begin.startMs > CaptionRhythm.SENTENCE_MS
+                || last + 1 < cues.size() && cues.get(last + 1).startMs < end.speechEndMs) return false;
+        for (int i = first + 1; i <= last; i++) {
+            CaptionCue prev = cues.get(i - 1), next = cues.get(i);
+            long gap = next.startMs - prev.speechEndMs;
+            if (next.breakBefore || SpeechCues.startsTurn(next.text) || gap < 0 || gap > CaptionRhythm.BRIDGE_MS
+                    || next.speechEndMs <= next.startMs || CaptionText.speech(next.text).isEmpty()
+                    || SpeechCues.endsSentence(prev.text) && prev.speechEndMs - prev.startMs >= 1200) return false;
+        }
+        return !CaptionText.speech(begin.text).isEmpty();
+    }
+
+    static CaptionCue combined(List<CaptionCue> cues, int first, int last) {
+        CaptionCue a = cues.get(first), b = cues.get(last);
+        StringBuilder source = new StringBuilder(a.text);
+        for (int i = first + 1; i <= last; i++) source.append(' ').append(cues.get(i).text);
+        return new CaptionCue(a.startMs, b.speechEndMs, source.toString(), a.sourceFrom, b.sourceTo,
+                a.estimated, a.breakBefore, null, null);
+    }
+
+    static Check checkGroup(List<CaptionCue> cues, String[] drafts, Group g, String language,
+                            float speed, BitSet repairs) {
+        if (g.first < 0 || g.last < g.first || g.last >= cues.size()) return new Check(null, "range");
+        boolean merged = g.first != g.last;
+        int repair = repairs == null ? -1 : repairs.nextSetBit(g.first);
+        boolean repairing = repair >= 0 && repair <= g.last;
+        if (merged && repairing) return new Check(null, "repair");
+        if ((merged || repairing) && ("=".equals(g.text) || g.text.indexOf('|') >= 0))
+            return new Check(null, "repair");
+        if (!merged) return check(cues, g.first, drafts[g.first], g.text, language);
+        if (!canMerge(cues, g.first, g.last)) return new Check(null, "boundary");
+        CaptionCue source = combined(cues, g.first, g.last);
+        StringBuilder draft = new StringBuilder();
+        for (int i = g.first; i <= g.last; i++) {
+            if (drafts[i] == null) return new Check(null, "missing");
+            if (i > g.first) draft.append(' ');
+            draft.append(drafts[i]);
+        }
+        Check result = check(source, draft.toString(), g.text);
+        if (result.text == null) return result;
+        String issue = languageIssue(draft.toString(), result.text, language);
+        if (issue != null) return new Check(null, issue);
+        if (CaptionRhythm.units(g.text) * 1000 * speed > 9 * (source.endMs - source.startMs))
+            return new Check(null, "reading_speed");
+        return result;
     }
 
     private static List<String> numbers(String text) {

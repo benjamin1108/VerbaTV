@@ -55,6 +55,7 @@ public final class TranslationSettings {
     public final String model;
     public final String targetLanguage;
     public final String mode;
+    public final boolean reviewEnabled;
     public final String accountId;
     private static volatile long savedRevision;
     final long revision = savedRevision;
@@ -63,11 +64,16 @@ public final class TranslationSettings {
 
     // Kept for the standalone compatible-transport tests and legacy callers. Custom endpoints are never persisted.
     TranslationSettings(String endpoint, String apiKey, String model, String targetLanguage, String mode) {
-        this(null, null, endpoint, apiKey, model, targetLanguage, mode);
+        this(endpoint, apiKey, model, targetLanguage, mode, false);
+    }
+
+    TranslationSettings(String endpoint, String apiKey, String model, String targetLanguage, String mode, boolean reviewEnabled) {
+        this(null, null, endpoint, apiKey, model, targetLanguage, mode, reviewEnabled);
     }
 
     private TranslationSettings(String accountId, Provider provider, String endpoint, String apiKey,
-                                String model, String language, String mode) {
+                                String model, String language, String mode, boolean reviewEnabled) {
+        this.reviewEnabled = reviewEnabled;
         this.accountId = accountId;
         this.provider = provider;
         this.endpoint = provider == null ? clean(endpoint) : provider.base;
@@ -78,11 +84,11 @@ public final class TranslationSettings {
     }
 
     TranslationSettings withKey(String key) {
-        return new TranslationSettings(accountId, provider, endpoint, key, apiKey.equals(key) ? model : "", targetLanguage, mode);
+        return new TranslationSettings(accountId, provider, endpoint, key, apiKey.equals(key) ? model : "", targetLanguage, mode, reviewEnabled);
     }
 
     public static TranslationSettings defaults() {
-        return new TranslationSettings(null, Provider.DASHSCOPE_CN, null, "", "", DEFAULT_LANGUAGE, BILINGUAL);
+        return new TranslationSettings(null, Provider.DASHSCOPE_CN, null, "", "", DEFAULT_LANGUAGE, BILINGUAL, false);
     }
 
     static final class Identity {
@@ -135,6 +141,7 @@ public final class TranslationSettings {
         private Provider selected = Provider.DASHSCOPE_CN;
         private String language = DEFAULT_LANGUAGE;
         private String mode = BILINGUAL;
+        private boolean reviewEnabled;
         private final Map<Provider, TranslationSettings> slots = new EnumMap<>(Provider.class);
 
         Profile(Identity identity) {
@@ -147,12 +154,12 @@ public final class TranslationSettings {
         public TranslationSettings get(Provider p) {
             TranslationSettings value = slots.get(p);
             return new TranslationSettings(accountId, p, null, value == null ? "" : value.apiKey,
-                    value == null ? "" : value.model, language, mode);
+                    value == null ? "" : value.model, language, mode, reviewEnabled);
         }
 
         public void put(Provider p, String key, String model) {
             if (clean(key).isEmpty()) slots.remove(p);
-            else slots.put(p, new TranslationSettings(accountId, p, null, key, model, language, mode));
+            else slots.put(p, new TranslationSettings(accountId, p, null, key, model, language, mode, reviewEnabled));
         }
 
         private void restore(String raw) throws IOException {
@@ -162,6 +169,7 @@ public final class TranslationSettings {
                 selected = Provider.valueOf(record.getString("selected"));
                 language = record.getString("language");
                 mode = record.getString("mode");
+                reviewEnabled = record.optBoolean("reviewEnabled", false);
                 JSONObject services = record.getJSONObject("services");
                 for (Provider p : Provider.values()) {
                     JSONObject slot = services.optJSONObject(p.name());
@@ -172,7 +180,7 @@ public final class TranslationSettings {
             }
         }
 
-        private String serialize(Provider p, String language, String mode) throws IOException {
+        private String serialize(Provider p, String language, String mode, boolean review) throws IOException {
             if (p == null || clean(language).isEmpty() || language.length() > 96)
                 throw new IOException("请选择翻译服务和语言。");
             if (!(OFF.equals(mode) || BILINGUAL.equals(mode) || TRANSLATION.equals(mode)))
@@ -186,14 +194,18 @@ public final class TranslationSettings {
                     services.put(slot.getKey().name(), new JSONObject().put("key", value.apiKey).put("model", value.model));
                 }
                 return new JSONObject().put("account", accountId).put("selected", p.name())
-                        .put("language", clean(language)).put("mode", mode).put("services", services).toString();
+                        .put("language", clean(language)).put("mode", mode).put("reviewEnabled", review).put("services", services).toString();
             } catch (JSONException impossible) {
                 throw new IOException("无法保存翻译设置。");
             }
         }
 
         public void save(Context context, Provider p, String language, String mode) throws IOException {
-            String value = serialize(p, language, mode);
+            save(context, p, language, mode, reviewEnabled);
+        }
+
+        public void save(Context context, Provider p, String language, String mode, boolean review) throws IOException {
+            String value = serialize(p, language, mode, review);
             synchronized (TranslationSettings.class) {
                 requireAccount(accountId);
                 DeviceVault.write(context, PREFIX + accountId, value);
@@ -202,6 +214,7 @@ public final class TranslationSettings {
             this.selected = p;
             this.language = clean(language);
             this.mode = mode;
+            this.reviewEnabled = review;
         }
 
         // v1 had no owner. Never attach an old device credential to a signed-in YouTube account.
@@ -213,7 +226,7 @@ public final class TranslationSettings {
                 String key = old.optString("apiKey", "");
                 if (p == null || clean(key).isEmpty()) return false;
                 String lang = clean(old.optString("targetLanguage"));
-                TranslationSettings oldSettings = new TranslationSettings(accountId, p, null, key, "", lang, OFF);
+                TranslationSettings oldSettings = new TranslationSettings(accountId, p, null, key, "", lang, OFF, false);
                 oldSettings.validateKey();
                 selected = p;
                 if (!lang.isEmpty() && lang.length() <= 96) language = lang;

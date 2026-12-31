@@ -84,12 +84,14 @@ final class CaptionAudit {
             }
         }
 
-        void cache(TranslationSettings settings, List<CaptionCue> cues, String[] drafts, String[] proofs) {
+        void cache(TranslationSettings settings, List<CaptionCue> cues, String[] drafts, CaptionReview.Group[] proofs) {
             try {
                 JSONArray rows = new JSONArray();
                 for (int i = 0; i < cues.size(); i++) {
                     CaptionCue c = cues.get(i);
-                    rows.put(new JSONArray().put(i).put(c.startMs).put(c.endMs).put(c.text).put(drafts[i]).put(proofs[i]));
+                    CaptionReview.Group group = proofs[i];
+                    rows.put(new JSONArray().put(i).put(c.startMs).put(c.endMs).put(c.text).put(drafts[i])
+                            .put(group == null ? null : new JSONArray().put(group.first).put(group.last).put(group.text)));
                 }
                 append(new JSONObject().put("stage", "cache").put("model", settings.model)
                         .put("provider", settings.provider == null ? "compatible" : settings.provider.name())

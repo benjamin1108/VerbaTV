@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
@@ -53,10 +54,17 @@ final class CaptionCache {
                              List<CaptionCue> cues, boolean proof) {
         try {
             // One journal per account, video, source track and translation configuration.
-            // A timestamp correction elsewhere in the video must not invalidate this line.
+            // Drafts can follow minor clock corrections. Global reviews depend on the whole track.
             MessageDigest identity = MessageDigest.getInstance("SHA-256");
-            for (String s : new String[] {proof ? "rhythm-review-v1" : "full-context-v1", settings.accountId, video, track, settings.endpoint,
+            for (String s : new String[] {proof ? "global-groups-v2" : "timed-draft-v2", settings.accountId, video, track, settings.endpoint,
                     settings.model, settings.targetLanguage}) add(identity, s);
+            if (proof) {
+                for (CaptionCue cue : cues) {
+                    add(identity, cue.text);
+                    add(identity, cue.startMs + "/" + cue.speechEndMs + "/" + cue.breakBefore + "/" + cue.estimated);
+                    if (cue.left != null) add(identity, cue.left.text + "/" + cue.right.startMs);
+                }
+            }
             String journal = hex(identity.digest());
             if (directory.isDirectory() || directory.mkdirs()) {
                 File file = new File(directory, journal + ".cues");
@@ -69,22 +77,52 @@ final class CaptionCache {
         return new CaptionCache(null, cues, null, proof);
     }
 
-    // 冷启动没有日志时免去全片哈希；部分命中只索引已有初稿的精校记录。
-    private String key(int i, String draft) {
+    private String key(int i) {
         if (keys[i] == null) {
-            CaptionCue cue = cues.get(i);
-            add(digest, SPACES.matcher(cue.text.trim()).replaceAll(" "));
-            if (proof) {
-                add(digest, draft);
-                add(digest, String.valueOf(cue.endMs - cue.startMs));
-                add(digest, cue.left == null ? "" : cue.left.text);
-                for (int j = i-2; j <= i+2; j++) {
-                    add(digest, j < 0 || j >= cues.size() ? "" : cues.get(j).text);
-                }
-            }
+            add(digest, SPACES.matcher(cues.get(i).text.trim()).replaceAll(" "));
             keys[i] = hex(digest.digest());
         }
         return keys[i];
+    }
+
+    private String groupKey(int first, int last, String[] drafts) {
+        add(digest, first + "/" + last);
+        for (int i = first; i <= last; i++) add(digest, drafts[i]);
+        return hex(digest.digest());
+    }
+
+    // A group is one journal record. A torn tail or a changed draft invalidates the entire group.
+    List<CaptionReview.Group> readProofs(String[] drafts) {
+        List<CaptionReview.Group> result = new ArrayList<>();
+        if (!proof || file == null || !file.isFile() || file.length() > FILE_LIMIT) return result;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                try {
+                    JSONArray row = new JSONArray(line);
+                    if (row.length() != 5 || !(row.get(0) instanceof Integer) || !(row.get(1) instanceof Integer)
+                            || !(row.get(2) instanceof String)) continue;
+                    int first = row.getInt(0), last = row.getInt(1);
+                    if (first < 0 || last < first || last >= cues.size() || last - first >= CaptionTranslator.REVIEW_BATCH)
+                        continue;
+                    String text = row.getString(2);
+                    if (text.isEmpty() || text.equals("=") || text.length() > TranslationService.MAX_CUE_CHARS * 3
+                            || !groupKey(first, last, drafts).equals(row.getString(3))) continue;
+                    result.add(new CaptionReview.Group(first, last, text, row.getBoolean(4)));
+                } catch (JSONException ignored) {
+                    // Preserve preceding records when a write is interrupted.
+                }
+            }
+            file.setLastModified(System.currentTimeMillis());
+        } catch (IOException ignored) { }
+        return result;
+    }
+
+    synchronized boolean appendProof(CaptionReview.Group group, String[] drafts) {
+        return proof && file != null && write(new JSONArray().put(group.first).put(group.last)
+                .put(group.text).put(groupKey(group.first, group.last, drafts)).put(group.local));
     }
 
     private static void add(MessageDigest hash, String value) {
@@ -112,15 +150,12 @@ final class CaptionCache {
         }
     }
 
-    String[] read(int count) { return read(null); }
-
-    String[] read(String[] drafts) {
+    String[] read(int count) {
         String[] saved = new String[keys.length];
-        if (file == null || !file.isFile()) return saved;
+        if (proof || file == null || !file.isFile()) return saved;
         Map<String, List<Integer>> lookup = new HashMap<>();
         for (int i = 0; i < keys.length; i++) {
-            if (proof && drafts[i] == null) continue;
-            String key = key(i, proof ? drafts[i] : null);
+            String key = key(i);
             List<Integer> positions = lookup.get(key);
             if (positions == null) lookup.put(key, positions = new java.util.ArrayList<>());
             positions.add(i);
@@ -171,12 +206,12 @@ final class CaptionCache {
         }
     }
 
-    boolean append(int index, String translated) { return append(index, translated, null); }
+    synchronized boolean append(int index, String translated) {
+        return !proof && file != null && write(new JSONArray().put(key(index)).put(cues.get(index).startMs).put(translated));
+    }
 
-    synchronized boolean append(int index, String translated, String draft) {
-        if (file == null) return false;
+    private boolean write(JSONArray row) {
         try {
-            JSONArray row = new JSONArray().put(key(index, draft)).put(cues.get(index).startMs).put(translated);
             byte[] bytes = ("\n" + row).getBytes(StandardCharsets.UTF_8);
             if (file.length() + bytes.length > FILE_LIMIT) return false;
             try (FileOutputStream output = new FileOutputStream(file, true)) {

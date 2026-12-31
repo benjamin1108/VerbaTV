@@ -41,12 +41,13 @@ final class CaptionWindow {
         return previous >= 0 && (position < previous - 150 || position > previous + 1500);
     }
 
-    Line at(long position, int rawIndex, int preceding, String[] drafts, BitSet cached, String[] proofs,
+    Line at(long position, int rawIndex, int preceding, String[] drafts, BitSet cached, CaptionReview.Group[] proofs,
             BitSet proofCache, float speed, CaptionRhythm.Layout layout) {
         CaptionCue raw = rawIndex < 0 ? null : cues.get(rawIndex);
         boolean discontinuity = jumped(position);
         boolean landing = !started() || discontinuity;
         if (!discontinuity && position <= previous) return held;
+        long before = previous;
         previous = position;
         if (discontinuity) { held = null; skipUntil = -1; }
         if (position < skipUntil) return null;
@@ -60,20 +61,44 @@ final class CaptionWindow {
                     && !cues.get(preceding+1).breakBefore
                     && !SpeechCues.startsTurn(cues.get(preceding+1).text)) return held;
         }
-        if (raw == null) return held = null;
+        // A seek may land between two members, even though the reviewed screen covers the gap.
+        int member = rawIndex >= 0 ? rawIndex : preceding;
+        CaptionReview.Group group = member >= 0 ? proofs[member] : null;
+        // A tick may jump across a very short first member. Start the group only if its
+        // beginning has not been shown as part of a different screen.
+        if (group != null && group.first != group.last && (landing
+                || before < cues.get(group.first).startMs && (held == null || held.last < group.first))) {
+            CaptionCue screen = CaptionReview.combined(cues, group.first, group.last);
+            if (position >= screen.startMs && position < screen.endMs) {
+                if (landing && position > screen.startMs + 350 && (screen.endMs - position) / speed < 650) {
+                    skipUntil = screen.endMs;
+                    return held = null;
+                }
+                if (CaptionRhythm.units(group.text) * 1000 * speed <= 9 * (screen.endMs - screen.startMs)
+                        && (layout == null || layout.penalty(screen.text, group.text) < CaptionRhythm.OVERFLOW_PENALTY)) {
+                    return held = new Line(group.first, group.last, screen, group.text, true,
+                            proofCache.get(group.first), false, false);
+                }
+            }
+        }
+        if (raw == null || group != null && group.first != group.last && rawIndex == group.last
+                && position >= raw.speechEndMs) return held = null;
         if (landing && position > raw.startMs + 350 && (raw.endMs - position) / speed < 650) {
             skipUntil = raw.endMs;
             return held = null;
         }
-        boolean reviewed = proofs[rawIndex] != null;
-        String[] values = reviewed ? proofs : drafts;
+        // A late AB arriving during A cannot consume B or replay A. Finish the draft up to
+        // the next shared boundary. Never let the local planner split a model-approved group.
+        boolean reviewed = group != null && group.first == group.last;
         BitSet local = reviewed ? proofCache : cached;
         List<Line> parts = new ArrayList<>();
         for (int i = rawIndex; i < cues.size() && i < rawIndex+12; i++) {
             CaptionCue cue = cues.get(i);
-            String text = values[i];
+            CaptionReview.Group proof = proofs[i];
+            boolean single = proof != null && proof.first == proof.last;
+            String text = single ? proof.text : drafts[i];
             if (i != rawIndex && (cue.breakBefore || cue.startMs - position >= 12000
-                    || reviewed != (proofs[i] != null) || text == null)) break;
+                    || reviewed != single || !reviewed && proof != group || text == null)) break;
             if (text == null) return held = new Line(i, i, cue, "", false, false, false, false);
             int cut = reviewed ? text.indexOf('|') : -1;
             if (cut > 0 && cue.left != null) {

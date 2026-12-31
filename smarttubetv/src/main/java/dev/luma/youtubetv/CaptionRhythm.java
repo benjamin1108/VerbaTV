@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 /** 先按发言时间选初翻单元。精校只能在这些单元及其已知的内部断点上重排。 */
 final class CaptionRhythm {
     static final int MAX_MS = 4200, BRIDGE_MS = 160;
-    private static final int SENTENCE_MS = 4500;
+    static final int SENTENCE_MS = 4500, OVERFLOW_PENALTY = 160;
     private static final Set<String> BOUND = words("a an the to of for from with and or but if as at by in on is was are were "
             + "my our your their this that will have has can not no never mr. ms. mrs. dr. prof. $ € £ ¥ + -");
     private static final Set<String> CLAUSE = words("and or so but if because when which while then before after although unless");
@@ -35,20 +35,20 @@ final class CaptionRhythm {
         EnglishCaptions.Result anchors = SpeechCues.anchors(raw);
         List<CaptionCue> words = anchors.cues;
         List<CaptionCue> out = new ArrayList<>();
-        boolean manual = "manual".equals(raw.kind), hard = true;
+        boolean manual = "manual".equals(raw.kind), asr = "asr".equals(raw.kind), hard = true;
         int start = 0;
         for (int i = 0; i < words.size(); i++) {
             CaptionCue word = words.get(i);
             boolean sound = word.sourceFrom < 0;
             boolean stop = sound || i > start && boundary(words.get(i-1), word, raw.cues, manual);
             if (stop || i > start && SpeechCues.endsSentence(words.get(i-1).text)) {
-                segment(words, start, i, out, hard);
+                segment(words, start, i, out, hard, asr);
                 start = sound ? i + 1 : i;
                 hard = stop;
             }
             if (Thread.currentThread().isInterrupted()) return raw;
         }
-        segment(words, start, words.size(), out, hard);
+        segment(words, start, words.size(), out, hard, asr);
         // 短句只借用紧邻的空余时间，明显停顿仍保留至少 200 ms，不越过音效或说话人。
         for (int i = 0; i + 1 < out.size(); i++) {
             CaptionCue line = out.get(i), following = out.get(i+1);
@@ -58,7 +58,7 @@ final class CaptionRhythm {
             long spare = gap <= BRIDGE_MS ? gap : Math.min(450, gap - 200);
             long end = Math.min(line.startMs + 1200, line.endMs + spare);
             if (end > line.endMs) out.set(i, new CaptionCue(line.startMs, end, line.text, line.sourceFrom,
-                    line.sourceTo, line.estimated, line.breakBefore, line.left, line.right));
+                    line.sourceTo, line.estimated, line.breakBefore, line.left, line.right, line.speechEndMs));
         }
         return new EnglishCaptions.Result(out, raw.kind, raw.error, anchors.removedRollups);
     }
@@ -95,7 +95,7 @@ final class CaptionRhythm {
     }
 
     // 代价从后往前算，避免贪心拼出一个读不完的短尾。只检查 4.2 秒内的合法断点。
-    private static void segment(List<CaptionCue> words, int from, int end, List<CaptionCue> out, boolean hard) {
+    private static void segment(List<CaptionCue> words, int from, int end, List<CaptionCue> out, boolean hard, boolean asr) {
         int n = end - from;
         if (n <= 0) return;
         int[] next = new int[n], cuts = new int[n+1];
@@ -115,6 +115,10 @@ final class CaptionRhythm {
                 if (j > i && (ms > MAX_MS || width > 78 && cuts[j] < 1000 || width > 140)
                         && !(whole && i == 0 && width <= 90)) break;
                 double cost = costs[j+1] + durationCost(ms) + cuts[j+1] + Math.max(0, width - 55);
+                // ASR can assign the pause after a phrase to the final word. Its long duration
+                // alone is not a reason to strand it. The segment has already been split at turns.
+                if (asr && i > 0 && i == j && j == n - 1
+                        && first.startMs - words.get(from+i-1).endMs <= BRIDGE_MS) cost += 100;
                 if (cost < costs[i] || whole && i == 0 && j == n-1 && width <= 90) {
                     costs[i] = cost;
                     next[i] = j+1;
@@ -126,6 +130,7 @@ final class CaptionRhythm {
             long start = words.get(from+i).startMs, finish = words.get(from+stop-1).endMs;
             double best = Double.MAX_VALUE;
             for (int k = i+1; k < stop; k++) {
+                if (asr && k == stop - 1) continue;
                 long at = words.get(from+k).startMs;
                 long gap = at - words.get(from+k-1).endMs;
                 if (gap < 0 || gap > BRIDGE_MS) continue;

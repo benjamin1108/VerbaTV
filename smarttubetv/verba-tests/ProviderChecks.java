@@ -104,13 +104,14 @@ public final class ProviderChecks {
         p.put(DASHSCOPE_CN, "fixture-cn", "text-a");
         p.put(DASHSCOPE_INTL, "fixture-intl", "text-b");
         p.put(GEMINI, "fixture-g", "text-c");
-        p.save(null, GEMINI, "简体中文", BILINGUAL);
+        check(!p.active().reviewEnabled,"Default to draft only");
+        p.save(null, GEMINI, "简体中文", BILINGUAL, true);
         Profile saved = TranslationSettings.profile(null);
-        check(saved.active().provider == GEMINI && saved.active().isConfigured(), "restored active provider");
+        check(saved.active().reviewEnabled && saved.active().provider == GEMINI && saved.active().isConfigured(), "restored active provider");
         check(saved.get(DASHSCOPE_CN).apiKey.equals("fixture-cn") &&
                 saved.get(DASHSCOPE_INTL).model.equals("text-b"), "isolated regional slots");
         TranslationAccount.selected = brand;
-        check(TranslationSettings.load(null).apiKey.isEmpty(), "another account starts empty");
+        check(TranslationSettings.load(null).apiKey.isEmpty() && !TranslationSettings.load(null).reviewEnabled, "another account starts empty");
         denied(() -> saved.save(null, DASHSCOPE_INTL, "English", BILINGUAL));
         denied(() -> new ModelDirectory().fetch(saved.active()));
         denied(() -> one(saved.active()));

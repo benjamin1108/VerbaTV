@@ -126,21 +126,23 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             debugView.setVisibility(View.GONE);
         } else {
             CaptionTranslator.DebugInfo info = active && sessionVisible ? translator.debugInfo()
-                    : new CaptionTranslator.DebugInfo("AI 字幕", "", active ? "已隐藏" : inactiveReason, false);
-            String prefix = "100%".equals(info.percent) ? "完成 " : "处理 ";
-            String progress = info.percent.isEmpty() ? "" : prefix + info.percent + " · ";
-            String text = info.current + "\n" + progress + info.detail;
+                    : new CaptionTranslator.DebugInfo("AI 字幕", active ? "已隐藏" : inactiveReason);
+            String progress = info.progress();
+            String text = info.current + (progress.isEmpty() ? "" : "\n" + progress)
+                    + (info.detail.isEmpty() ? "" : "\n" + info.detail);
             if (!TextUtils.equals(text, debugView.getText())) {
                 SpannableStringBuilder label = new SpannableStringBuilder(text);
-                int start = info.current.length() + 1;
                 int flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
-                label.setSpan(new RelativeSizeSpan(11f / 12), start, text.length(), flags);
                 if (!progress.isEmpty()) {
-                    int number = start + prefix.length();
-                    label.setSpan(new ForegroundColorSpan(0xFFB1EEE5), number, number + info.percent.length(), flags);
+                    int start = info.current.length() + 1;
+                    label.setSpan(new ForegroundColorSpan(0xFFB1EEE5), start, start + progress.length(), flags);
                 }
-                if (info.warning) label.setSpan(new ForegroundColorSpan(0xFFFFDB8F),
-                        start + progress.length(), text.length(), flags);
+                if (!info.detail.isEmpty()) {
+                    int start = text.length() - info.detail.length();
+                    label.setSpan(new RelativeSizeSpan(11f / 12), start, text.length(), flags);
+                    label.setSpan(new ForegroundColorSpan(info.warning ? 0xFFFFDB8F : 0xFFE5E5E5),
+                            start, text.length(), flags);
+                }
                 debugView.setText(label);
             }
             debugView.setVisibility(View.VISIBLE);
@@ -307,7 +309,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 final String translatorSig = vid + "\0" + settings.accountId + "\0"
                         + (settings.provider == null ? "" : settings.provider.name()) + "\0"
                         + settings.endpoint + "\0" + settings.model + "\0"
-                        + settings.targetLanguage + "\0" + settings.apiKey + "\0" + settings.revision;
+                        + settings.targetLanguage + "\0" + settings.reviewEnabled + "\0" + settings.apiKey + "\0" + settings.revision;
                 ui.post(() -> {
                     if (generation != epoch) return;
                     cachedVideoId = vid;
@@ -326,7 +328,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                         sessionVisible = true;
                         firstTranslation = false;
                         status = "";
-                        translator.setTrack(vid, track.cacheKind(), track.cues, settings, player.getDurationMs(), traceSource);
+                        translator.setTrack(vid, track.cacheKind(), track.cues, settings, player.getDurationMs(), traceSource, info.getTitle());
                         Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size()
                                 + ", removedRollups=" + track.removedRollups);
                     } else if (!active || modeChanged) {
@@ -443,7 +445,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         int en = bilingual ? (int) Math.ceil(english.getPaint().measureText(source) / width) : 0;
         int height = zh * translated.getLineHeight() + en * english.getLineHeight()
                 + overlay.getPaddingTop() + overlay.getPaddingBottom() + (bilingual ? english.getPaddingTop() : 0);
-        return (zh > 2 || en > 2 || height > parent.getHeight() * .26 ? 160 : 0)
+        return (zh > 2 || en > 2 || height > parent.getHeight() * .26 ? CaptionRhythm.OVERFLOW_PENALTY : 0)
                 + (zh > 1 ? 16 : 0) + (en > 1 ? 10 : 0);
     }
 
