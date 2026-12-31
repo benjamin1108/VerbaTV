@@ -8,9 +8,343 @@ final class Review: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
-        if name.contains("testControlSwitch") { return }
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
+        if name.contains("testControlSwitch") || name.contains("testHome") { return }
+        app.launchArguments = ["--tv-empty-home"]
         app.launch()
         XCTAssertTrue(app.buttons["搜索视频"].waitForExistence(timeout: 25))
+    }
+
+    private var demo: XCUIElement { app.buttons["clip.jNQXAC9IVRw"].firstMatch }
+
+    private func note(_ name: String) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    func testHomePublic() {
+        app.launch()
+        let films = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "clip\\.[a-zA-Z0-9_-]{11}"))
+        XCTAssertTrue(films.firstMatch.waitForExistence(timeout: 22))
+        sleep(2)
+        XCTAssertTrue(films.firstMatch.hasFocus)
+        note("public")
+        remote.press(.right)
+        XCTAssertTrue(films.element(boundBy: 1).hasFocus)
+        remote.press(.left)
+        XCTAssertTrue(films.firstMatch.hasFocus)
+    }
+
+    func testHomeSlow() {
+        app.launchArguments = ["--tv-slow-home"]
+        app.launch()
+        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertTrue(demo.hasFocus)
+        remote.press(.up)
+        XCTAssertFalse(demo.hasFocus)
+        sleep(12)
+        XCTAssertFalse(demo.hasFocus)
+        XCTAssertTrue(demo.exists)
+    }
+
+    func testHomeCreator() {
+        app.launchArguments = ["--tv-review-home"]
+        app.launch()
+        XCTAssertTrue(demo.waitForExistence(timeout: 9))
+        sleep(1)
+        XCTAssertTrue(demo.hasFocus)
+        remote.press(.select, forDuration: 1.2)
+        let open = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 14))
+        note("creator")
+        for _ in 0..<6 where !open.hasFocus { remote.press(.down) }
+        XCTAssertTrue(open.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(open.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(demo.waitForExistence(timeout: 20))
+        sleep(1)
+        note("channel")
+        remote.press(.menu)
+        checkReturn(demo)
+    }
+
+    func testHomeRepeated() {
+        app.launchArguments = ["--tv-review-home", "--tv-review-history"]
+        app.launch()
+        let films = app.buttons.matching(identifier: "clip.jNQXAC9IVRw")
+        let first = films.element(boundBy: 0)
+        let second = films.element(boundBy: 1)
+        XCTAssertTrue(first.waitForExistence(timeout: 9))
+        sleep(1)
+        XCTAssertTrue(first.hasFocus)
+        remote.press(.down)
+        XCTAssertTrue(second.waitForExistence(timeout: 4))
+        XCTAssertTrue(second.hasFocus)
+        remote.press(.select, forDuration: 1.2)
+        XCTAssertTrue(app.buttons["无痕播放"].waitForExistence(timeout: 5))
+        remote.press(.menu)
+        checkReturn(second)
+        note("return")
+    }
+
+    func testHomePlayerChannel() {
+        app.launchArguments = ["--tv-review-home", "--tv-review-history"]
+        app.launch()
+        let films = app.buttons.matching(identifier: "clip.jNQXAC9IVRw")
+        // Closing playback can insert a row of viewing suggestions between
+        // these two copies. The first copy can then be outside the lazy stack.
+        let second = films.matching(NSPredicate(format: "value == %@", "订阅推荐")).firstMatch
+        XCTAssertTrue(demo.waitForExistence(timeout: 9))
+        sleep(1)
+        remote.press(.down)
+        XCTAssertTrue(films.element(boundBy: 1).hasFocus)
+        XCTAssertTrue(second.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["显示播放控制"].waitForExistence(timeout: 9))
+        sleep(5)
+        remote.press(.playPause)
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 6))
+        remote.press(.down)
+        remote.press(.down)
+        let menu = app.buttons["player.menu"]
+        for _ in 0..<13 where !menu.hasFocus { remote.press(.right) }
+        XCTAssertTrue(menu.hasFocus)
+        remote.press(.select)
+        let open = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 14))
+        for _ in 0..<6 where !open.hasFocus { remote.press(.down) }
+        XCTAssertTrue(open.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(open.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(demo.waitForExistence(timeout: 20))
+        sleep(1)
+        remote.press(.menu)
+        checkReturn(second)
+        note("player-return")
+        let history = films.matching(NSPredicate(format: "value == %@", "继续观看")).firstMatch
+        for _ in 0..<2 {
+            remote.press(.up)
+            usleep(400_000)
+            if history.exists && history.hasFocus { break }
+        }
+        XCTAssertTrue(history.exists && history.hasFocus)
+    }
+
+    func testHomeDeepChannel() {
+        app.launchArguments = ["--tv-review-home", "--tv-review-deep"]
+        app.launch()
+        let first = app.buttons["clip.sample00001"]
+        XCTAssertTrue(first.waitForExistence(timeout: 9))
+        sleep(1)
+        XCTAssertTrue(first.hasFocus)
+        for _ in 0..<7 {
+            remote.press(.down)
+            usleep(300_000)
+        }
+        XCTAssertTrue(demo.waitForExistence(timeout: 4))
+        XCTAssertTrue(demo.hasFocus)
+        remote.press(.select, forDuration: 1.2)
+        let open = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 14))
+        for _ in 0..<6 where !open.hasFocus { remote.press(.down) }
+        XCTAssertTrue(open.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(demo.waitForExistence(timeout: 20))
+        sleep(1)
+        remote.press(.menu)
+        checkReturn(demo)
+        note("deep-return")
+    }
+
+    func testHomePagedChannel() {
+        app.launchArguments = ["--tv-review-home", "--tv-review-pages"]
+        app.launch()
+        let first = app.buttons["clip.sample00001"]
+        XCTAssertTrue(first.waitForExistence(timeout: 9))
+        sleep(1)
+        XCTAssertTrue(first.hasFocus)
+        for _ in 0..<12 {
+            remote.press(.right)
+            usleep(220_000)
+        }
+        XCTAssertTrue(demo.waitForExistence(timeout: 4))
+        XCTAssertTrue(demo.hasFocus)
+        remote.press(.select, forDuration: 1.2)
+        let open = app.buttons["打开频道"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 14))
+        for _ in 0..<6 where !open.hasFocus { remote.press(.down) }
+        XCTAssertTrue(open.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(demo.waitForExistence(timeout: 20))
+        sleep(1)
+        remote.press(.menu)
+        checkReturn(demo)
+        note("page-return")
+    }
+
+    func testHomeUnknownSubscription() {
+        app.launchArguments = ["--tv-review-home"]
+        app.launch()
+        XCTAssertTrue(demo.waitForExistence(timeout: 8))
+        sleep(1)
+        remote.press(.select, forDuration: 1.2)
+        XCTAssertTrue(app.buttons["打开频道"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["取消订阅"].firstMatch.exists && app.buttons["订阅频道"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["重试读取订阅状态"].firstMatch.waitForExistence(timeout: 8))
+        remote.press(.menu)
+        checkReturn(demo)
+    }
+
+    func testHomeRelatedPanel() {
+        app.launchArguments = ["--verba-player-qa", "--tv-empty-home"]
+        app.launch()
+        let play = app.buttons["player.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 28))
+        sleep(1)
+        XCTAssertTrue(play.hasFocus)
+        note("transport")
+        remote.press(.down)
+        remote.press(.down)
+        let button = app.buttons["player.related"]
+        for _ in 0..<6 where !button.hasFocus { remote.press(.right) }
+        XCTAssertTrue(button.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["关闭"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        note("related")
+        remote.press(.menu)
+        checkReturn(button)
+        remote.press(.up)
+        XCTAssertTrue(app.buttons["player.seek"].hasFocus)
+        remote.press(.down)
+        XCTAssertTrue(button.hasFocus)
+    }
+
+    func testHomeAbout() {
+        app.launch()
+        let films = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "clip\\.[a-zA-Z0-9_-]{11}"))
+        XCTAssertTrue(films.firstMatch.waitForExistence(timeout: 22))
+        sleep(1)
+        remote.press(.up)
+        let settings = app.buttons["设置"].firstMatch
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus)
+        remote.press(.select)
+        let about = app.buttons["关于"].firstMatch
+        XCTAssertTrue(about.waitForExistence(timeout: 6))
+        let leftColumn = ["账号", "侧栏", "关于", "返回"].map { app.buttons[$0].firstMatch }
+        for _ in 0..<4 where !leftColumn.contains(where: { $0.hasFocus }) { remote.press(.left) }
+        for _ in 0..<3 where !about.hasFocus { remote.press(.down) }
+        XCTAssertTrue(about.hasFocus)
+        remote.press(.select)
+        let version = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*tvOS.*[0-9]+[.][0-9]+[.][0-9]+ [(][0-9]+[)]")).firstMatch
+        XCTAssertTrue(version.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["检查新版本"].exists)
+        note("about")
+        remote.press(.menu)
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        remote.press(.menu)
+        checkReturn(settings)
+    }
+
+    func testHomeSearchFromVideo() {
+        app.launch()
+        let films = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "clip\\.[a-zA-Z0-9_-]{11}"))
+        XCTAssertTrue(films.firstMatch.waitForExistence(timeout: 22))
+        sleep(1)
+        XCTAssertTrue(films.firstMatch.hasFocus)
+        remote.press(.up)
+        let search = app.buttons["搜索"].firstMatch
+        for _ in 0..<5 where !app.buttons["首页"].firstMatch.hasFocus && !search.hasFocus { remote.press(.left) }
+        if !search.hasFocus { remote.press(.right) }
+        XCTAssertTrue(search.hasFocus)
+        remote.press(.select)
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 6))
+        if !field.hasFocus { remote.press(.down) }
+        remote.press(.select)
+        sleep(1)
+        app.typeText("jNQXAC9IVRw\n")
+        XCTAssertTrue(demo.waitForExistence(timeout: 25))
+        if !demo.hasFocus { remote.press(.down) }
+        XCTAssertTrue(demo.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["显示播放控制"].waitForExistence(timeout: 10))
+        sleep(5)
+        remote.press(.menu)
+        checkReturn(demo)
+    }
+
+    func testHomeStudioPreview() {
+        app.launchArguments = ["--tv-empty-home"]
+        app.launch()
+        XCTAssertTrue(app.buttons["guest.studio"].waitForExistence(timeout: 9))
+        sleep(1)
+        remote.press(.right)
+        remote.press(.right)
+        XCTAssertTrue(app.buttons["guest.studio"].hasFocus)
+        remote.press(.select)
+        let provider = app.buttons["服务商，百炼 · 北京"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 9))
+        sleep(1)
+        note("studio")
+        remote.press(.playPause)
+        sleep(1)
+        XCTAssertFalse(provider.exists)
+        note("studio-preview")
+        remote.press(.menu)
+        checkReturn(provider)
+        remote.press(.menu)
+        checkStudioReturn()
+    }
+
+    func testHomeModelScroll() {
+        app.launchArguments = ["--tv-empty-home", "--tv-model-samples"]
+        app.launch()
+        XCTAssertTrue(app.buttons["guest.studio"].waitForExistence(timeout: 10))
+        sleep(1)
+        remote.press(.right)
+        remote.press(.right)
+        remote.press(.select)
+        let row = app.buttons["翻译模型，获取模型"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        remote.press(.down)
+        remote.press(.down)
+        XCTAssertTrue(row.hasFocus)
+        remote.press(.select)
+        let list = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "qwen-demo-")).firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        sleep(1)
+        XCTAssertTrue(list.hasFocus)
+        XCTAssertTrue(list.label.contains("qwen-demo-15"))
+        remote.press(.left)
+        for _ in 0..<11 { remote.press(.down) }
+        XCTAssertTrue(list.hasFocus)
+        XCTAssertTrue(list.label.contains("qwen-demo-12"))
+        note("models")
+        remote.press(.right)
+        XCTAssertTrue(list.label.contains("qwen-demo-15"))
+        remote.press(.menu)
+        checkReturn(row)
+        remote.press(.menu)
+        checkStudioReturn()
+    }
+
+    private func checkStudioReturn() {
+        let opener = app.buttons["guest.studio"]
+        XCTAssertTrue(opener.waitForExistence(timeout: 6))
+        sleep(1)
+        note("after-studio")
+        XCTAssertTrue(opener.hasFocus)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["服务商，百炼 · 北京"].firstMatch.waitForExistence(timeout: 6))
+        remote.press(.menu)
+        checkReturn(opener)
     }
 
     func testColdPlayback() {
@@ -118,7 +452,7 @@ final class Review: XCTestCase {
     }
 
     func testControlSwitch() {
-        app.launchArguments = ["--verba-player-qa"]
+        app.launchArguments = ["--verba-player-qa", "--tv-empty-home"]
         app.launch()
         let play = app.buttons["player.play"]
         XCTAssertTrue(play.waitForExistence(timeout: 28))

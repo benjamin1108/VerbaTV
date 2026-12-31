@@ -8,6 +8,7 @@ struct TVHome: View {
     @State private var showDots = false
     @State private var loading = true
     @State private var previous = ""
+    @State private var presentedRevision: Int?
     @State private var playbackOrigin: String?
     @FocusState private var focus: String?
     @Environment(\.scenePhase) private var phase
@@ -20,7 +21,7 @@ struct TVHome: View {
         let groups = browse.shelves(model)
         ZStack(alignment: .top) {
             Color.ink
-            if loading {
+            if loading && !(route == .home && groups.contains { !$0.items.isEmpty }) {
                 if showDots { WaitingDots(unit: 2, small: false).frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else if route.key == "blocked" {
                 blocked
@@ -30,6 +31,8 @@ struct TVHome: View {
                 TVGuest(message: route.key == "home" ? model.error : nil, focus: $focus)
             } else if !groups.isEmpty {
                 shelves(groups)
+                    .onAppear { present(groups) }
+                    .onChange(of: groups.first?.items.first?.id) { _, _ in present(groups) }
             } else {
                 empty
             }
@@ -51,11 +54,7 @@ struct TVHome: View {
             guard !Task.isCancelled else { return }
             if route.key == "home" { lastHome = Date() }
             loading = false
-            let first = browse.shelves(model).first?.items.first
-            preview = first
-            if let first, route.key != "search", nav.panel == nil, model.active == nil {
-                DispatchQueue.main.async { focus = first.id }
-            }
+            if route.key != "search" { present(browse.shelves(model)) }
         }
         .onChange(of: model.accountRevision) { _, _ in browse.refresh() }
         .onChange(of: phase) { _, value in
@@ -68,9 +67,16 @@ struct TVHome: View {
         .onChange(of: model.active) { old, active in
             if old == nil, let active {
                 // Keep the launch card across automatic next/previous changes.
-                let present = browse.shelves(model).contains { $0.items.contains { $0.id == active.id } }
-                playbackOrigin = present ? active.id : previous
+                let rows = browse.shelves(model)
+                let origin = nav.browseOrigin ?? previous
+                if rows.contains(where: { $0.item(forFocus: origin)?.id == active.id }) {
+                    playbackOrigin = origin
+                } else {
+                    playbackOrigin = rows.first { row in row.items.contains { $0.id == active.id } }?.focusKey(active) ?? origin
+                }
+                nav.playbackOrigin = playbackOrigin
             } else if active == nil {
+                nav.playbackOrigin = nil
                 restoreFocus(to: playbackOrigin)
                 playbackOrigin = nil
             }
@@ -82,6 +88,22 @@ struct TVHome: View {
         .modifier(BrowseBack(enabled: browse.canGoBack) { if model.active == nil && nav.panel == nil { browse.back() } })
     }
 
+    // Present the first completed source immediately. Subsequent sources may
+    // add rows but must not take focus from the user's current selection.
+    private func present(_ groups: [Shelf]) {
+        let version = browse.revision
+        guard presentedRevision != version, let row = groups.first(where: { !$0.items.isEmpty }),
+              let first = row.items.first else { return }
+        presentedRevision = version
+        let target = browse.returnCard ?? row.focusKey(first)
+        preview = groups.first?.item(forFocus: target)
+        guard nav.panel == nil, model.active == nil else { return }
+        DispatchQueue.main.async {
+            guard version == browse.revision, nav.panel == nil, model.active == nil else { return }
+            focus = target
+        }
+    }
+
     private func restoreFocus(to explicitID: String? = nil) {
         let destination = explicitID ?? previous
         guard !destination.isEmpty, model.active == nil, nav.panel == nil else { return }
@@ -89,7 +111,8 @@ struct TVHome: View {
         Task { @MainActor in
             // Let the focus engine commit the removal of the modal hierarchy first.
             try? await Task.sleep(for: .milliseconds(90))
-            guard version == browse.revision, model.active == nil, nav.panel == nil, !loading else { return }
+            guard version == browse.revision, model.active == nil, nav.panel == nil,
+                  !loading || presentedRevision == version else { return }
             focus = destination
         }
     }
@@ -115,6 +138,7 @@ struct TVHome: View {
             }
             VerbaBrand(unit: 2)
         }.padding(.horizontal, 110).padding(.top, 42)
+        .accessibilityElement(children: .contain)
         .focusSection()
     }
 
@@ -144,14 +168,14 @@ struct TVHome: View {
                     ForEach(groups) { shelf in
                         TVShelf(shelf: shelf, tall: route.key == "shorts", focus: $focus)
                             .onChange(of: focus) { _, id in
-                                guard let id, let item = shelf.items.first(where: { $0.id == id }) else { return }
+                                guard let id, let item = shelf.item(forFocus: id) else { return }
                                 withAnimation(.easeInOut(duration: 0.18)) {
                                     preview = shelf.id == groups.first?.id ? item : nil
                                 }
                             }
                     }
                 }.padding(.bottom, 74)
-            }
+            }.modifier(TVRowReturn(groups: groups))
         }
     }
 

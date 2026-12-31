@@ -1,3 +1,13 @@
+import Foundation
+
+enum CaptionTypography {
+    static func scale(available: CGFloat, measured: @autoclosure () -> CGFloat, fixed: Bool) -> CGFloat {
+        if fixed { return 1 }
+        return min(1, max(0.8, available / max(measured(), 1)))
+    }
+}
+
+#if canImport(UIKit)
 import CoreText
 import SwiftUI
 
@@ -43,8 +53,10 @@ struct CaptionSurface: View {
         let idx = (target ? StudioField.targetSize : .sourceSize).index(profile)
         #if os(iOS)
         let fontScale = max(unit, 0.64)
+        let fixed = false
         #else
         let fontScale = unit
+        let fixed = true
         #endif
         let size = (target ? CaptionPalette.targetSizes : CaptionPalette.sourceSizes)[idx] * fontScale
         let font = target ? VerbaType.target : VerbaType.source
@@ -119,3 +131,4 @@ struct StudioPreview: View {
         }
     }
 }
+#endif

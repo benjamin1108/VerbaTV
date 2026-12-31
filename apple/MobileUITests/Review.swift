@@ -7,6 +7,7 @@ final class Review: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.buttons["搜索"].firstMatch.waitForExistence(timeout: 25))
@@ -219,6 +220,7 @@ final class HomeReview: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
         XCUIDevice.shared.orientation = .portrait
     }
 

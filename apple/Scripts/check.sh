@@ -8,5 +8,6 @@ find apple -type f \( -name '*.swift' -o -name '*.java' -o -name '*.sh' -o -name
   END { exit bad }
 ' {} +
 xcrun swiftc -swift-version 5 apple/Core/*/*.swift apple/UI/Browse/SearchFilters.swift \
+  apple/TV/Player/TVRelated.swift apple/UI/Studio/CaptionSurface.swift \
   apple/UI/Studio/ModelInfo.swift apple/TV/PhoneSetup/{PairingSession,LocalIdentity}.swift apple/Tests/*.swift -o "$out/checks"
 "$out/checks"

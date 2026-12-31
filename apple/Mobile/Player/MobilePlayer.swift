@@ -76,7 +76,7 @@ struct MobilePlayer: View {
     private func native(width w: CGFloat, height h: CGFloat, safe: EdgeInsets) -> some View {
         let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(390, w * 0.36) : 0
         let width = w - sidebar
-        let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
+        let source = playback.hdPlayer != nil ? playback.decodedSize : playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
         let stageHeight = fullscreen ? h : min(width / min(2, aspect), max(0, h * 0.63))
         let margin: CGFloat = width >= 600 ? 24 : 16
@@ -346,6 +346,15 @@ struct MobilePlayer: View {
                 control("rectangle.stack.fill", "相关推荐") { panel = .related }
                 control("text.badge.plus", "播放队列") { panel = .queue }
                 Menu {
+                    if !playback.chapters.isEmpty {
+                        Menu("章节", systemImage: "list.number") {
+                            ForEach(playback.chapters) { chapter in
+                                Button(chapter.time.mediaTime + "    " + chapter.title) {
+                                    playback.officialSeek(chapter)
+                                }
+                            }
+                        }.disabled(!playback.firstFrame)
+                    }
                     Button("AI 双语字幕", systemImage: "sparkles") { panel = .studio }
                     if width < 340 { Toggle("字幕调试", isOn: $playback.showCaptionDebug) }
                     Button { playback.selectTrack(nil) } label: {
@@ -410,14 +419,22 @@ struct MobilePlayer: View {
 private struct MobileChapterMenu: View, Equatable {
     let player: Playback
     let chapters: [Chapter]
+    let declined: Double?
     @Binding var interaction: Date
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.player === rhs.player && lhs.chapters == rhs.chapters
+        lhs.player === rhs.player && lhs.chapters == rhs.chapters && lhs.declined == rhs.declined
     }
 
     var body: some View {
         Menu {
+            if let declined {
+                Button("使用 YouTube 播放器观看 " + declined.mediaTime) {
+                    player.openDeclinedChapter(declined)
+                    interaction = Date()
+                }
+                Divider()
+            }
             ForEach(chapters) { chapter in
                 Button(chapter.time.mediaTime + "    " + chapter.title) {
                     player.seekChapter(chapter)

@@ -103,17 +103,7 @@ struct YouTube {
         let home = context ?? HomeFeed(sources: .live(self))
         let result: Feed
         if page == "home" {
-            #if os(tvOS)
-            // The remote's guest screen deliberately focuses Search when YouTube
-            // returns no Home feed. Keep this entry point and its focus order.
-            if owner == "guest" {
-                result = try await publicRows(id: "FEwhat_to_watch", name: "推荐", tv: true)
-            } else {
-                result = try await home.load(preview: preview)
-            }
-            #else
             result = try await home.load(preview: preview)
-            #endif
         } else if page == "subscriptions" && home.sources.signedIn {
             result = try await home.subscriptions(home: false)
         } else if owner != "guest" && ["library", "playlists", "uploads", "playlist"].contains(page) {
@@ -130,7 +120,7 @@ struct YouTube {
         if let visitor = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region) {
             if let root = try? await post("player", params, visionVisitor: visitor),
                 let movie = try? Movie(root, userAgent: Self.visionAgent),
-                movie.direct != nil || movie.hasDirectAdaptive
+                movie.direct(height: 0) != nil || movie.hasDirectAdaptive
             {
                 return movie
             }
@@ -138,7 +128,7 @@ struct YouTube {
             if let fresh = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region),
                 let root = try? await post("player", params, visionVisitor: fresh),
                 let movie = try? Movie(root, userAgent: Self.visionAgent),
-                movie.direct != nil || movie.hasDirectAdaptive
+                movie.direct(height: 0) != nil || movie.hasDirectAdaptive
             {
                 return movie
             }
@@ -146,11 +136,13 @@ struct YouTube {
         let root = try await post("player", ["videoId": id], media: true)
         return try Movie(root, userAgent: Self.agent)
     }
-    func related(_ id: String) async throws -> [Clip] {
+    func watchNext(_ id: String) async throws -> (related: [Clip], chapters: [Chapter]) {
         let root = try await post("next", ["videoId": id])
+        let active = root.path("currentVideoEndpoint", "watchEndpoint").str("videoId")
+        let chapters = active.isEmpty || active == id ? ChapterMetadata.chapters(in: root, duration: 0) : []
         let items = FeedParser.parse(root, title: "相关推荐", filter: .video).items
             .filter { $0.id != id }
-        return items
+        return (items, chapters)
     }
     func comments(_ id: String, continuation: String? = nil) async throws -> (lines: [String], next: String?) {
         let token: String
@@ -175,150 +167,5 @@ struct YouTube {
             "continuationEndpoint", "continuationCommand"
         ).str("token")
         return (lines, next)
-    }
-}
-
-struct Movie {
-    var direct: URL?
-    let userAgent: String
-    let details: JSON
-    let captions: [JSON]
-    let formats: [MediaTrack]
-    let remote: String
-    let config: Data?
-    var live: Bool { details["isLive"] as? Bool == true }
-    var heights: [Int] { Array(Set(formats.map(\.height).filter { $0 > 0 })).sorted(by: >) }
-    var tracks: [MediaTrack] { formats.filter(\.isAudio).sorted { $0.rate > $1.rate } }
-    var hasDirectAdaptive: Bool {
-        formats.contains { !$0.isAudio && $0.directURL != nil } && tracks.contains { $0.directURL != nil }
-    }
-
-    init(_ root: JSON, userAgent: String = YouTube.agent) throws {
-        self.userAgent = userAgent
-        let status = root.object("playabilityStatus")
-        guard status.str("status") == "OK" else {
-            throw VerbaError(status.str("reason").isEmpty ? "此视频当前无法播放。" : status.str("reason"))
-        }
-        details = root.object("videoDetails")
-        captions = root.path("captions", "playerCaptionsTracklistRenderer").rows("captionTracks")
-        let data = root.object("streamingData")
-        formats = data.rows("adaptiveFormats").compactMap(MediaTrack.init)
-        let hls = data.str("hlsManifestUrl")
-        let src =
-            hls.isEmpty ? data.rows("formats").first { $0.str("mimeType").hasPrefix("video/mp4") }?.str("url") : hls
-        if let src, let url = URL(string: src), url.scheme == "https",
-            url.host?.hasSuffix(".googlevideo.com") == true || url.host?.hasSuffix(".youtube.com") == true
-        {
-            direct = url
-        }
-        remote = data.str("serverAbrStreamingUrl")
-        var encoded = root.path("playerConfig", "mediaCommonConfig", "mediaUstreamerRequestConfig").str(
-            "videoPlaybackUstreamerConfig")
-        encoded = encoded.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
-        config = Data(base64Encoded: encoded)
-    }
-
-    func directPair(height: Int, audio: String?,
-                    accelerated: (MediaTrack) -> Bool = Movie.accelerated) -> DirectMediaPair? {
-        guard !live else { return nil }
-        let directVideos = formats.filter { !$0.isAudio && $0.directURL != nil }
-        let directAudios = tracks.filter { $0.directURL != nil }
-        guard !directVideos.isEmpty else { return nil }
-        let availableHeights = Array(Set(directVideos.map(\.height).filter { $0 > 0 })).sorted(by: >)
-        let cap = height == 0 ? (availableHeights.first ?? 2160) : height
-        guard let selectedHeight = availableHeights.first(where: { $0 <= cap }) ?? availableHeights.last else {
-            return nil
-        }
-        // Keep the selected resolution. Prefer codecs the actual device can
-        // accelerate, then use the existing HDR, frame rate and bitrate ranking.
-        let candidates = directVideos.filter { $0.height == selectedHeight }
-        #if os(tvOS) && !targetEnvironment(simulator)
-        // Registration is per process. Do this before ranking and before MPV
-        // opens a single-candidate stream (max never invokes its comparator then).
-        if candidates.contains(where: { $0.videoCodec == .vp9 }) { _ = Self.registerVP9 }
-        #endif
-        let chosenVideo = candidates.max { lhs, rhs in
-            let leftHW = accelerated(lhs)
-            let rightHW = accelerated(rhs)
-            if leftHW != rightHW { return !leftHW }
-            if selectedHeight > 1080 && lhs.hdr != rhs.hdr { return !lhs.hdr }
-            let lScore = Self.videoCodecRank(lhs, targetHeight: selectedHeight)
-            let rScore = Self.videoCodecRank(rhs, targetHeight: selectedHeight)
-            if lScore != rScore { return lScore < rScore }
-            if lhs.fps != rhs.fps { return lhs.fps < rhs.fps }
-            return lhs.rate < rhs.rate
-        }
-        guard let video = chosenVideo, let videoURL = video.directURL else { return nil }
-        let languageAudios = directAudios.filter { audio != nil ? $0.language == audio : $0.preferred }
-        let pool = languageAudios.isEmpty ? directAudios : languageAudios
-        let chosenAudio = pool.max { lhs, rhs in
-            let lM4a = lhs.codec.hasPrefix("mp4a.") ? 1 : 0
-            let rM4a = rhs.codec.hasPrefix("mp4a.") ? 1 : 0
-            if lM4a != rM4a { return lM4a < rM4a }
-            return lhs.rate < rhs.rate
-        }
-        return DirectMediaPair(
-            video: videoURL,
-            audio: chosenAudio?.directURL,
-            userAgent: userAgent,
-            height: video.height,
-            hdr: video.hdr,
-            width: video.width, bitrate: video.rate, codec: video.codec, fps: video.fps
-        )
-    }
-
-    #if os(tvOS) && !targetEnvironment(simulator)
-    private static let registerVP9: Void = {
-        if #available(tvOS 26.2, *) {
-            VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
-        }
-    }()
-    #endif
-
-    private static func accelerated(_ track: MediaTrack) -> Bool {
-        #if (os(iOS) || os(tvOS)) && !targetEnvironment(simulator)
-        switch track.videoCodec {
-        case .h264: return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
-        case .hevc: return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        case .vp9: return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)
-        case .av1: return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
-        case nil: return false
-        }
-        #else
-        return false
-        #endif
-    }
-
-    private static func videoCodecRank(_ track: MediaTrack, targetHeight: Int) -> Int {
-        if targetHeight > 1080 {
-            if track.codec == "vp9.2" { return 4 }
-            if track.videoCodec == .vp9 || track.videoCodec == .hevc { return 3 }
-            if track.videoCodec == .h264 { return 2 }
-            return 1
-        } else {
-            if track.videoCodec == .h264 { return 4 }
-            if track.codec == "vp9.2" { return 3 }
-            if track.videoCodec == .vp9 || track.videoCodec == .hevc { return 2 }
-            return 1
-        }
-    }
-
-    func stream(height: Int, audio: String?) throws -> LocalStream {
-        guard !live else { throw StreamFault.live }
-        let sabrFormats = formats.filter { !$0.isAudio && $0.isSABRCompatible }
-        let sabrAudios = tracks.filter(\.isSABRCompatible)
-        let sabrHeights = Array(Set(sabrFormats.map(\.height).filter { $0 > 0 })).sorted(by: >)
-        let cap = height == 0 ? 1080 : min(1080, height)
-        let selected = sabrHeights.first { $0 <= cap } ?? sabrHeights.last
-        guard let config, !config.isEmpty, !remote.isEmpty, let selected,
-            let video = sabrFormats.filter({ $0.height == selected }).max(by: { $0.rate < $1.rate }),
-            let sound = sabrAudios.first(where: { $0.language == audio }) ?? sabrAudios.first(where: \.preferred)
-                ?? sabrAudios.first
-        else {
-            throw StreamFault.missing
-        }
-        return try LocalStream(
-            SegmentStore(spec: StreamRequest(video: video, audio: sound, config: config), url: remote))
     }
 }

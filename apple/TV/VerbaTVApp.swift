@@ -23,6 +23,16 @@ final class TVNavigation: ObservableObject {
     @Published private(set) var stack: [TVPanel] = []
     var panel: TVPanel? { stack.last }
     private var returnID: String?
+    var playbackOrigin: String?
+    var browseOrigin: String? { returnID ?? playbackOrigin }
+
+    func dismissStaleVideoPanel(for active: String) {
+        switch stack.first {
+        case .menu(let clip), .share(let clip), .details(let clip), .comments(let clip):
+            if clip.id != active { clear() }
+        default: break
+        }
+    }
     func push(_ next: TVPanel, returningTo target: String? = nil) {
         if stack.isEmpty { returnID = target }
         stack.append(next)
@@ -65,6 +75,9 @@ struct TVRoot: View {
         .environmentObject(nav)
         .environmentObject(browse)
         .foregroundStyle(Color.snow)
+        .onChange(of: model.active?.id) { previous, id in
+            if previous != nil, let id { nav.dismissStaleVideoPanel(for: id) }
+        }
         .onChange(of: model.error) { _, error in
             showingError = error != nil && nav.panel != .login && (model.active != nil || !model.sections.isEmpty)
         }
@@ -94,6 +107,8 @@ struct TVSheet<Content: View>: View {
     let title: String
     var subtitle = ""
     var width: CGFloat = 1000
+    var focusCloseOnAppear = false
+    @FocusState private var closeFocused: Bool
     var close: () -> Void
     @ViewBuilder var content: () -> Content
 
@@ -107,6 +122,12 @@ struct TVSheet<Content: View>: View {
                     Button(action: close) {
                         Image(systemName: "xmark").frame(width: 70, height: 70)
                     }.verbaButton(.orb).accessibilityLabel("关闭")
+                        .focused($closeFocused)
+                        .task {
+                            guard focusCloseOnAppear else { return }
+                            await Task.yield()
+                            if !Task.isCancelled { closeFocused = true }
+                        }
                 }
                 if !subtitle.isEmpty {
                     Text(subtitle).font(.system(size: 28)).foregroundStyle(Color.secondaryText).lineLimit(3)
