@@ -256,7 +256,7 @@ struct MobilePlayer: View {
             } else { Spacer(minLength: 0) }
             Text(clip.isLive ? "直播" : playback.duration.mediaTime).fixedSize().foregroundStyle(Color.secondaryText)
             if !playback.chapters.isEmpty {
-                MobileChapterMenu(player: playback, chapters: playback.chapters, interaction: $lastInteraction)
+                MobileChapterMenu(player: playback, chapters: playback.chapters, declined: playback.declinedChapter, interaction: $lastInteraction)
                     .equatable().font(.system(size: 18, weight: .medium))
             }
             fullscreenButton

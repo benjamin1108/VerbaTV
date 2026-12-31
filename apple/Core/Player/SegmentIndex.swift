@@ -67,6 +67,66 @@ actor SegmentStore {
     }
     private var playbackState = PlaybackSessionState()
     private var network = PlaybackDelivery()
+    private var throughput = StreamBandwidth()
+    private var generation: UInt64 = 0
+    private var handoffOwner: UUID?
+    private var handoffUntil = 0.0
+    private var lastReserve = 0.0
+    struct Snapshot {
+        let seconds: Double
+        let budget: Int?
+        let bytes: Int
+    }
+
+    func reposition(_ epoch: UInt64, to position: Double) {
+        guard generation < epoch, position.isFinite else { return }
+        generation = epoch
+        handoffOwner = nil
+        handoffUntil = 0
+        cancelRefill()
+        if let job = inflight, job.task.isCancelled { inflight = nil }
+        consumed = position
+        policy = ReservePolicy()
+    }
+
+    func contiguous(from position: Double) -> Double {
+        guard position.isFinite, !stopped else { return 0 }
+        return max(0, min(frontier(spec.video.itag, from: position).end,
+                          frontier(spec.audio.itag, from: position).end) - position)
+    }
+
+    var canAdapt: Bool {
+        !stopped && sessionFailure == nil && !verification.blocked && !verification.pending
+            && failures.isEmpty && !deliveryDenied && memory.prefetch >= 4 * MemoryAllowance.mib
+    }
+
+    func beginHandoff(_ owner: UUID) -> Bool {
+        guard canAdapt, handoffOwner == nil else { return false }
+        handoffOwner = owner
+        handoffUntil = ProcessInfo.processInfo.systemUptime + min(14, max(0, lastReserve / rate - 2))
+        cancelRefill()
+        return true
+    }
+
+    func endHandoff(_ owner: UUID) {
+        guard handoffOwner == owner else { return }
+        handoffOwner = nil
+        handoffUntil = 0
+    }
+
+    func update(epoch: UInt64, position: Double, loaded: Double, speed: Double, active: Bool,
+                automatic: Bool = false) -> Snapshot? {
+        guard !stopped, generation <= epoch, position.isFinite, position >= 0, loaded.isFinite else { return nil }
+        reposition(epoch, to: position)
+        rate = max(0.25, min(4, speed))
+        let seconds = updateBuffer(position: position, loaded: loaded,
+            active: active && ProcessInfo.processInfo.systemUptime >= handoffUntil)
+        lastReserve = seconds
+        let budget = active && automatic && canAdapt && verification.confirmed && indexed == nil
+            ? throughput.budget(speed: rate, demand: spec.video.rate + spec.audio.rate, reserve: seconds) : nil
+        return Snapshot(seconds: seconds, budget: budget, bytes: cache.size)
+    }
+
     private var rate = 1.0
     private var notBefore: ContinuousClock.Instant?
 
@@ -222,7 +282,11 @@ actor SegmentStore {
         if indexed != nil {
             try await prepareIndexed()
         } else {
-            try await request(at: 0)
+            do { try await request(at: 0) }
+            catch let error as HTTPFailure where error.retry == 0 && [500, 502, 503, 504].contains(error.status) {
+                try await Task.sleep(for: .milliseconds(300))
+                try await request(at: 0)
+            }
             guard indexes[spec.audio.itag] != nil, indexes[spec.video.itag] != nil else { throw StreamFault.missing }
         }
         // A bookmark is real playback demand. Verify both tracks before
@@ -340,7 +404,10 @@ actor SegmentStore {
                 case .accept:
                     try accept(response, requested: segments, speculative: speculative)
                 }
-                if hasMedia { network.observe(bytes: data.count, milliseconds: elapsed()) }
+                if hasMedia {
+                    network.observe(bytes: data.count, milliseconds: elapsed())
+                    throughput.record(bytes: data.count, elapsed: Double(elapsed()) / 1000)
+                }
                 remote = destination
                 diagnostics?.record(.segmentResponse, position: seconds, sabr: signal, bytes: bytes, elapsedMS: elapsed())
                 return
@@ -671,6 +738,10 @@ extension SegmentStore {
 
     func cancelRefill() {
         refillID = UUID()
+        if let refillKey, let job = inflight, job.keys.contains(refillKey), job.readers.count <= 1, demand == 0 {
+            job.task.cancel()
+            inflight = nil
+        }
         refill?.cancel()
         refill = nil
         refillKey = nil

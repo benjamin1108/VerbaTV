@@ -100,3 +100,88 @@ extension Checks {
         print("PASS refused chapter leaves original stream readable and never repeats the refused request")
     }
 }
+
+private actor DelayedMedia {
+    private let server = ChapterServer()
+    private(set) var count = 0
+    private var pending: CheckedContinuation<Data, Error>?
+    var awaiting: Bool { pending != nil }
+
+    func fetch() async throws -> Data {
+        count += 1
+        // The refill policy requires an explicit confirmed session before speculative fetch.
+        if count == 1 { return try await Data([58, 2, 8, 1]) + server.next() }
+        if count == 2 {
+            // Deliberately ignore task cancellation: simulate a late refusal
+            // from a request that had crossed a seek boundary.
+            return try await withCheckedThrowingContinuation { pending = $0 }
+        }
+        _ = try await server.next() // discard the canned refusal from ChapterServer
+        return try await server.next()
+    }
+
+    func release() {
+        pending?.resume(returning: Data([58, 2, 8, 3]))
+        pending = nil
+    }
+}
+
+private actor HTTPFixture {
+    private(set) var count = 0
+    let code: Int
+    let delay: Int
+    init(_ code: Int, _ delay: Int = 0) {
+        self.code = code
+        self.delay = delay
+    }
+    func load() async throws -> Data {
+        count += 1
+        if count == 1 { throw HTTPFailure(status: code, retry: delay) }
+        return try await ChapterServer().next()
+    }
+}
+
+extension Checks {
+    static func bufferRecovery() async throws {
+        let video = MediaTrack(["itag": 1, "height": 720, "mimeType": "video/mp4; codecs=\"avc1.example\""])!
+        let audio = MediaTrack(["itag": 2, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\""])!
+        let spec = StreamRequest(video: video, audio: audio, config: Data())
+        let url = "https://fixture.googlevideo.com/test?test=1"
+        let slow = DelayedMedia()
+        let store = SegmentStore(spec: spec, url: url) { _ in try await slow.fetch() }
+        try await store.prepare()
+        require(await store.contiguous(from: 2) == 3, "only count consecutive cached A/V")
+        _ = await store.update(epoch: 0, position: 2, loaded: 3, speed: 1, active: false)
+        try await Task.sleep(for: .milliseconds(50))
+        require(await slow.count == 1, "paused player does not prefetch")
+        _ = await store.update(epoch: 0, position: 2, loaded: 3, speed: 1, active: true)
+        for _ in 0..<100 {
+            if await slow.awaiting { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        require(await slow.awaiting, "low water initiates next batch")
+        await store.reposition(2, to: 6)
+        require(await store.update(epoch: 1, position: 0, loaded: 0, speed: 1, active: true) == nil,
+                "a late tick cannot move the store back")
+        try await store.prepareChapter(at: 6)
+        await slow.release()
+        try await Task.sleep(for: .milliseconds(50))
+        require(await store.canAdapt, "cancelled refusal cannot poison the new position")
+        require(await store.contiguous(from: 0) == 10, "coalesced A/V survived late delivery")
+        await store.stop()
+        require(await store.contiguous(from: 0) == 0, "stop drains retained data")
+        for (code, delay, expected) in [(503,0,2), (403,0,1), (429,0,1), (503,4,1)] {
+            let server = HTTPFixture(code,delay)
+            let source = SegmentStore(spec: spec, url: url) { _ in try await server.load() }
+            do {
+                try await source.prepare()
+                require(expected == 2, "unexpected recovery")
+            } catch let error as HTTPFailure {
+                require(expected == 1 && code == error.status, "unexpected HTTP failure")
+            }
+            require(await server.count == expected, "limited HTTP retry policy")
+            await source.stop()
+        }
+        print("PASS paused refill, late cancellation, seek epochs and limited transport retry")
+    }
+}

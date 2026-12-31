@@ -71,6 +71,37 @@ extension ReserveTarget {
     }
 }
 
+/// The estimate includes response latency. A single unusually slow batch must
+/// not change the selected quality, nor should a low estimate with ample reserve.
+struct StreamBandwidth {
+    private(set) var estimate: Int?
+    private var samples: [Int] = []
+    private var latency: [Double] = []
+    var tail: Double { latency.max() ?? 0 }
+    mutating func record(bytes: Int, elapsed: Double) {
+        guard elapsed.isFinite, elapsed > 0, bytes > 0 else { return }
+        latency.append(elapsed)
+        if latency.count > 16 { latency.removeFirst() }
+        guard bytes >= 16_384 else { return }
+        let rate = Int(min(500_000_000, Double(bytes) * 8 / elapsed))
+        samples.append(rate)
+        if samples.count > 3 { samples.removeFirst() }
+        estimate = max(1, samples.sorted()[samples.count / 2])
+    }
+
+    func budget(speed: Double, demand: Int, reserve: Double) -> Int? {
+        guard samples.count >= 2, demand > 0, speed.isFinite, speed > 0 else { return nil }
+        let required = Double(demand) * speed
+        let recent = samples.suffix(2)
+        let severe = reserve < 21 * speed && recent.allSatisfy { Double($0) < required * 0.65 }
+        let sustained = reserve < 16 * speed && samples.count == 3 &&
+            samples.allSatisfy { Double($0) < required }
+        guard severe || sustained else { return nil }
+        let available = severe ? recent.min() : estimate
+        return Int(Double(available ?? 0) * 0.8 / max(0.25, speed))
+    }
+}
+
 /// The byte limit applies to retained media, including the last two fragments.
 /// Evict played bytes first. Never evict current media for distant speculation.
 struct MediaCache {

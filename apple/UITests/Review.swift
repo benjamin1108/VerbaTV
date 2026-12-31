@@ -505,7 +505,7 @@ final class Review: XCTestCase {
         XCTAssertEqual(app.state,.runningForeground)
     }
 
-    private func selectChapter(video: String, name: String) -> (XCUIElement, XCUIElement, String) {
+    private func openLecture(_ video: String) -> XCUIElement {
         remote.press(.select)
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -526,6 +526,29 @@ final class Review: XCTestCase {
         XCTAssertTrue(card.hasFocus)
         remote.press(.select)
         XCTAssertTrue(app.buttons["显示播放控制"].waitForExistence(timeout: 10))
+        return card
+    }
+
+    // A successful first segment is insufficient. Keep this a positive test:
+    // explicit service denial and clock starvation must both remain failures.
+    func testContinuousLecture() {
+        let card = openLecture("u2rYp8AMuSg")
+        sleep(85)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertFalse(app.buttons["重试"].exists, "Long-form playback stopped before 85 seconds")
+        if app.buttons["显示播放控制"].exists { remote.press(.select) }
+        let timeline = app.buttons["player.seek"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        XCTAssertTrue(timeline.label.range(of: #"进度 1:(1[5-9]|[2-5][0-9])"#,
+                                           options: .regularExpression) != nil, timeline.label)
+        XCTAssertEqual(app.buttons["player.play"].label, "暂停")
+        remote.press(.menu)
+        remote.press(.menu)
+        checkReturn(card)
+    }
+
+    private func selectChapter(video: String, name: String) -> (XCUIElement, XCUIElement, String) {
+        let card = openLecture(video)
         sleep(4)
         remote.press(.select)
         let timeline = app.buttons["player.seek"]

@@ -350,6 +350,11 @@ struct Checks {
         #endif
         try await relay()
         try chapterNavigation()
+        try bufferPolicy()
+        dynamicWindow()
+        try adaptationSafety()
+        try await bufferRecovery()
+        try await mediaTransport()
         try await chapterRecovery()
         filters()
         modelGuide()

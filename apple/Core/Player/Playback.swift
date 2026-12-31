@@ -6,17 +6,17 @@ import UIKit
 #endif
 
 @MainActor final class Playback: ObservableObject {
-    let av = AVPlayer()
+    @Published var av = AVPlayer()
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-    @Published private(set) var mpv: MPVSession?
-    private var relay: DirectStreamRelay?
+    @Published var mpv: MPVSession?
+    var relay: DirectStreamRelay?
     #if DEBUG && targetEnvironment(simulator)
     private(set) var lastRelaySample = RelaySample()
     var reviewSample: RelaySample { relay?.sample ?? RelaySample() }
     #endif
     private var bgTokens = [NSObjectProtocol]()
     #endif
-    @Published private(set) var videoSize: CGSize = .zero
+    @Published var videoSize: CGSize = .zero
     @Published var isMuted: Bool = false {
         didSet {
             av.isMuted = isMuted
@@ -92,8 +92,8 @@ import UIKit
     var onProgress: (() -> Void)?
     var preferences: Preferences
     private var profile: Profile
-    private var stream: LocalStream?
-    private var movie: Movie?
+    var stream: LocalStream?
+    var movie: Movie?
     private var captionClock: CaptionClock?
     @Published private(set) var selectedTrack: String?
     @Published private(set) var selectedAudio: String?
@@ -115,32 +115,35 @@ import UIKit
     private var ticker: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var chapterTask: Task<Void, Never>?
-    private var navigation = ChapterNavigation()
-    private var committingSeek = false
+    var navigation = ChapterNavigation()
+    var committingSeek = false
     private var endToken: NSObjectProtocol?
-    private var segments: [SponsorSegment] = []
-    private var skipEnd: Double?
-    @Published private(set) var intended = true
+    var segments: [SponsorSegment] = []
+    var skipEnd: Double?
+    @Published var intended = true
     @Published var showDiagnostics = false
     @Published var showCaptionDebug = false {
         didSet { updateCaptionDebug() }
     }
     @Published private(set) var captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
-    @Published private(set) var stats = PlaybackStats()
+    @Published var stats = PlaybackStats()
     var qualitySummary: String { stats.quality }
-    private var lastStatsTime = 0.0
-    private var previousSample = RelaySample()
-    private var pendingJump: PendingJump?
-    private var startPosition = 0.0
-    private var initialSeek = false
+    var lastStatsTime = 0.0
+    var previousSample = RelaySample()
+    var pendingJump: PendingJump?
+    var startPosition = 0.0
+    var initialSeek = false
     private var started = Date()
-    private var stall = Date()
+    var stall = Date()
     private var retries = 0
     private var generation = UUID()
-    private let diagnostics = PlaybackDiagnostics()
-    private var lastTransportState: AVPlayer.TimeControlStatus?
+    let diagnostics = PlaybackDiagnostics()
+    var lastTransportState: AVPlayer.TimeControlStatus?
     private var structuredChapters = [Chapter]()
-    private var service: YouTube { YouTube(prefs: preferences, owner: profile.owner) }
+    private let adaptation = AdaptiveQuality()
+    var seekEpoch: UInt64 = 0
+    var lastReserveUpdate = 0.0
+    var service: YouTube { YouTube(prefs: preferences, owner: profile.owner) }
 
     init(clip: Clip, prefs: Preferences, profile: Profile) {
         self.clip = clip
@@ -195,7 +198,11 @@ import UIKit
         prepare = Task { [weak self] in
             guard let self else { return }
             do {
+                #if STREAM_LAB
+                let media = try await Lab.movie(yt, id: clip.id)
+                #else
                 let media = try await yt.player(clip.id)
+                #endif
                 try Task.checkCancellation()
                 diagnostics.record(.response)
                 diagnostics.recordManifest(media.manifestAvailability)
@@ -270,6 +277,9 @@ import UIKit
                 failure(error)
             }
         }
+        #if STREAM_LAB
+        if Lab.mode != "real" { return }
+        #endif
         loadingRelated = related.isEmpty
         segments = []
         if yt.prefs.sponsorSkip {
@@ -433,6 +443,10 @@ import UIKit
                 }
             }
         }
+        observe(item)
+    }
+
+    private func observe(_ item: AVPlayerItem) {
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
@@ -451,224 +465,12 @@ import UIKit
         }
     }
 
-    private func tick() async {
-        guard error == nil else { return }
-        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        if let engine = mpv {
-            let snap = engine.snapshot()
-            if let sample = relay?.sample, let reason = sample.rejection,
-               snap.failed || snap.eof || pendingJump != nil || !firstFrame || (intended && -stall.timeIntervalSinceNow > 2) {
-                failure(VerbaError(reason + "，请重试。"))
-                return
-            }
-            if snap.failed {
-                let code = relay?.sample.lastTransportError ?? 0
-                failure(VerbaError(code == 0 ? "视频流加载失败，请重试。" : "媒体连接中断（\(code)），请重试。"))
-                return
-            }
-            if snap.size.width > 0 && snap.size.height > 0 && videoSize != snap.size {
-                videoSize = snap.size
-            }
-            if snap.duration > 0 && duration != snap.duration {
-                duration = snap.duration
-            }
-            if snap.firstFrame && !firstFrame {
-                firstFrame = true
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            if let jump = pendingJump, !jump.waiting(position: snap.position, seeking: snap.seeking, now: now) {
-                pendingJump = nil
-                stall = Date()
-            }
-            let locating = pendingJump != nil || snap.seeking
-            if !locating, snap.position.isFinite, snap.position >= 0, snap.position < 100_000_000 {
-                if abs(snap.position - position) > 0.01 {
-                    position = snap.position
-                    stall = Date()
-                }
-            }
-            let seconds = locating ? 0 : snap.buffered
-            if buffered != seconds { buffered = seconds }
-            let advancing = firstFrame && intended && !snap.paused && !snap.buffering && !snap.eof && !locating
-            let waiting = !firstFrame || locating || (intended && snap.buffering)
-            if playing != advancing { playing = advancing }
-            if loading != waiting { loading = waiting }
-            let fraction = !waiting || seconds <= 0
-                ? nil : min(1, seconds / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
-            if progress != fraction { progress = fraction }
-            if !intended || snap.paused { stall = Date() }
-            if now - lastStatsTime >= 1, let sample = relay?.sample {
-                var updated = stats
-                let recentDrops = snap.outputDrops > (stats.outputDrops ?? 0) || snap.decodeDrops > (stats.decodeDrops ?? 0)
-                updated.videoRate = snap.bitrate
-                updated.outputDrops = snap.outputDrops
-                updated.decodeDrops = snap.decodeDrops
-                updated.decoder = snap.decoder
-                updated.record(sample, prior: previousSample, seconds: now - lastStatsTime,
-                               intended: intended, waiting: snap.buffering, firstFrame: firstFrame,
-                               seeking: locating, frozen: firstFrame && -stall.timeIntervalSinceNow > 1.5,
-                               recentDrops: recentDrops)
-                previousSample = sample
-                lastStatsTime = now
-                if stats != updated { stats = updated }
-            }
-            if !locating && snap.eof && firstFrame {
-                guard intended else { return }
-                if preferences.loop {
-                    seek(0)
-                    resume()
-                } else {
-                    playing = false
-                    intended = false
-                    onEnd?()
-                }
-                return
-            }
-            if intended, !snap.paused, -stall.timeIntervalSinceNow > 22 {
-                failure(URLError(.timedOut))
-                return
-            }
-            if locating { return }
-            if firstFrame { onProgress?() }
-            if navigation.pending == nil, preferences.sponsorSkip, playing,
-                let mark = segments.first(where: { position >= $0.start && position < $0.end }), mark.end != skipEnd
-            {
-                skipEnd = mark.end
-                seek(mark.end)
-                show("已跳过赞助内容")
-            }
-            renderCaptions()
-            return
-        }
-        #endif
-        guard let item = av.currentItem else { return }
-        let pSize = item.presentationSize
-        if pSize.width > 0 && pSize.height > 0 && videoSize != pSize {
-            videoSize = pSize
-        }
-        if item.status == .failed {
-            let fault = await stream?.store.deliveryFailure(at: position)
-            guard !Task.isCancelled, av.currentItem === item else { return }
-            failure(fault ?? item.error ?? StreamFault.missing)
-            return
-        }
-        // AVPlayer may expose the destination clock before it has decoded a frame.
-        guard !committingSeek else { return }
-        let time = av.currentTime().seconds
-        let length = item.duration.seconds
-        if length.isFinite, length > 0, duration != length { duration = length }
-        if initialSeek && item.status == .readyToPlay {
-            let target = duration > 0 ? min(duration, startPosition) : startPosition
-            diagnostics.record(.seek, position: target)
-            committingSeek = true
-            let ok = await av.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                                   toleranceBefore: .zero, toleranceAfter: .zero)
-            guard !Task.isCancelled, av.currentItem === item, initialSeek, committingSeek else { return }
-            committingSeek = false
-            let actual = av.currentTime().seconds
-            guard ok, actual.isFinite, abs(actual - target) < 1 else {
-                let fault = await stream?.store.deliveryFailure(at: target)
-                guard !Task.isCancelled, av.currentItem === item, initialSeek else { return }
-                failure(fault ?? VerbaError("未能恢复到上次观看的位置。"))
-                return
-            }
-            initialSeek = false
-            position = actual
-            stall = Date()
-            diagnostics.record(.seekApplied, position: actual)
-            renderCaptions()
-            if intended { resume() }
-            return
-        }
-        if time.isFinite && time >= 0 && time < 100_000_000 {
-            if time != position {
-                position = time
-                stall = Date()
-            }
-            let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
-            buffered = ReservePolicy.loaded(at: time, ranges: ranges)
-            if let store = stream?.store {
-                await store.updateBuffer(position: time, loaded: buffered,
-                                         active: intended && firstFrame && !initialSeek && navigation.pending == nil)
-                guard !Task.isCancelled, av.currentItem === item, !committingSeek else { return }
-            }
-        }
-        let state = av.timeControlStatus
-        if state != lastTransportState {
-            let stage: PlaybackDiagnostics.Stage = state == .playing ? .playing : (intended ? .waiting : .paused)
-            diagnostics.record(stage, position: time, buffered: buffered)
-            lastTransportState = state
-        }
-        playing = state == .playing
-        loading = !firstFrame || (intended && av.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-        progress =
-            movie?.live == true || buffered <= 0
-            ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastStatsTime >= 1 {
-            var updated = PlaybackStats()
-            if pSize.height > 0 { updated.quality = "\(Int(pSize.height))p" }
-            let access: AVPlayerItemAccessLog?
-            #if compiler(>=6.4)
-            if #available(iOS 27, tvOS 27, macOS 27, *) {
-                access = await item.accessLog
-                guard !Task.isCancelled, av.currentItem === item, !committingSeek else { return }
-            } else {
-                access = item.accessLog()
-            }
-            #else
-            access = item.accessLog()
-            #endif
-            if let entry = access?.events.last {
-                if entry.indicatedBitrate > 0 { updated.quality += " · 标称 " + PlaybackStats.rate(entry.indicatedBitrate) }
-                updated.outputDrops = Int64(entry.numberOfDroppedVideoFrames)
-            }
-            updated.status = !intended ? "已暂停" : loading ? "正在缓冲" : "播放中"
-            updated.engine = "AVPlayer"
-            if stats != updated { stats = updated }
-            lastStatsTime = now
-        }
-        if !intended || playing { stall = Date() }
-        if intended, !playing, buffered < 0.15, -stall.timeIntervalSinceNow > 2,
-            let stream, let fault = await stream.store.deliveryFailure(at: position), !Task.isCancelled,
-            av.currentItem === item, !committingSeek, intended, av.timeControlStatus != .playing {
-            diagnostics.record(.stall, position: position, buffered: buffered, error: fault)
-            failure(fault)
-            return
-        }
-        guard !Task.isCancelled, !committingSeek, av.currentItem === item else { return }
-        if intended, !playing, -stall.timeIntervalSinceNow > 1, let stream,
-           await stream.store.waitingForServer {
-            guard !Task.isCancelled, av.currentItem === item else { return }
-            // Honor an explicit service pause without turning it into a new
-            // playback request when the generic stall timer would have fired.
-            stall = Date()
-            return
-        }
-        if intended, -stall.timeIntervalSinceNow > 18 {
-            let fault = await stream?.store.deliveryFailure(at: position)
-            guard !Task.isCancelled, av.currentItem === item, intended, !committingSeek,
-                  av.timeControlStatus != .playing, -stall.timeIntervalSinceNow > 18 else { return }
-            diagnostics.record(.stall, position: position, buffered: buffered, error: fault)
-            failure(fault ?? URLError(.timedOut))
-            return
-        }
-        if firstFrame { onProgress?() }
-        if navigation.pending == nil, preferences.sponsorSkip, playing,
-            let mark = segments.first(where: { position >= $0.start && position < $0.end }), mark.end != skipEnd
-        {
-            skipEnd = mark.end
-            seek(mark.end)
-            show("已跳过赞助内容")
-        }
-        renderCaptions()
-    }
-
-    private func failure(_ cause: Error) {
+    func failure(_ cause: Error) {
         #if DEBUG && targetEnvironment(simulator) && canImport(Libmpv)
         lastRelaySample = reviewSample
         #endif
         cancelChapter()
+        adaptation.cancel()
         if let resume = PlaybackRecovery.resume(for: cause, attempted: retries, position: position,
                                                 start: startPosition, initial: initialSeek) {
             diagnostics.record(.retry, position: resume, buffered: buffered, error: cause)
@@ -816,6 +618,7 @@ import UIKit
     }
     func toggle() {
         if intended {
+            adaptation.cancel()
             intended = false
             #if canImport(Libmpv) && (os(iOS) || os(tvOS))
             mpv?.setPaused(true)
@@ -847,6 +650,7 @@ import UIKit
             return
         }
         if let skipEnd, target > skipEnd + 3 { self.skipEnd = nil }
+        markSeek(target)
         position = target
         stall = Date()
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
@@ -861,6 +665,16 @@ import UIKit
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         renderCaptions()
     }
+    private func markSeek(_ seconds: Double) {
+        adaptation.cancel()
+        seekEpoch &+= 1
+        lastReserveUpdate = 0
+        if let store = stream?.store {
+            let epoch = seekEpoch
+            Task { await store.reposition(epoch, to: seconds) }
+        }
+    }
+
     private func cancelChapter() {
         chapterTask?.cancel()
         chapterTask = nil
@@ -905,6 +719,7 @@ import UIKit
             return
         }
         cancelChapter()
+        adaptation.cancel()
         #if os(iOS)
         declinedChapter = nil
         #endif
@@ -946,6 +761,7 @@ import UIKit
             guard let self, navigation.pending == request, av.currentItem === item else { return }
             diagnostics.record(.preflightReady, position: request.target, buffered: buffered)
             committingSeek = true
+            markSeek(request.target)
             let previous = av.currentTime()
             let ok = await av.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled, navigation.pending == request, av.currentItem === item else { return }
@@ -971,6 +787,7 @@ import UIKit
     }
 
     func setSpeed(_ speed: Double) {
+        adaptation.cancel()
         preferences.speed = max(0.25, min(speed, 4))
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         mpv?.setSpeed(preferences.speed)
@@ -1041,7 +858,7 @@ import UIKit
         let info = clock.debugInfo()
         if captionDebug != info { captionDebug = info }
     }
-    private func renderCaptions() {
+    func renderCaptions() {
         guard let clock = captionClock else { return }
         let frame = clock.read(Int(position * 1000))
         if source != frame.0 { source = frame.0 }
@@ -1057,11 +874,45 @@ import UIKit
             if !Task.isCancelled { self?.notice = nil }
         }
     }
+    func considerLowerQuality(_ snapshot: SegmentStore.Snapshot, for source: LocalStream) {
+        guard preferences.quality == 0, intended, firstFrame, navigation.pending == nil,
+              !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live else { return }
+        let epoch = seekEpoch
+        adaptation.prepare(movie: movie, source: source, budget: budget, speed: preferences.speed, clock: { [weak self] in
+            self?.av.currentTime().seconds ?? .nan
+        }) { [weak self] alternate, ready in
+            guard let self, stream === source, epoch == seekEpoch, intended, error == nil,
+                  navigation.pending == nil, preferences.quality == 0 else { return false }
+            let clock = av.currentTime().seconds
+            guard clock.isFinite, clock >= 0, clock + 5 < duration else { return false }
+            guard let item = ready.currentItem, item.status == .readyToPlay,
+                  HandoffTiming.aligned(from: clock, to: ready.currentTime().seconds) else { return false }
+            let previous = av
+            let muted = previous.isMuted
+            let volume = previous.volume
+            stall = Date()
+            ticker?.cancel()
+            if let endToken { NotificationCenter.default.removeObserver(endToken) }
+            previous.pause()
+            stream = alternate
+            ready.volume = volume
+            ready.isMuted = muted
+            item.preferredForwardBufferDuration = 12
+            av = ready
+            observe(item)
+            previous.replaceCurrentItem(with: nil)
+            source.stop()
+            show("网络波动，已自动调低画质")
+            return true
+        }
+    }
+
     private func disconnect() {
         generation = UUID()
         #if os(iOS)
         closeHD()
         #endif
+        adaptation.cancel(reset: true)
         cancelChapter()
         notice = nil
         ticker?.cancel()

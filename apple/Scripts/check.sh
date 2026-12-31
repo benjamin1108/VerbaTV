@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT
-find apple -type f \( -name '*.swift' -o -name '*.java' -o -name '*.sh' -o -name 'project.pbxproj' \) -exec awk '
+find apple -type f \( -name '*.swift' -o -name '*.java' -o -name '*.sh' -o -name '*.py' -o -name 'project.pbxproj' \) -exec awk '
   FNR == 1001 { print FILENAME " exceeds 1000 lines"; bad=1 }
   END { exit bad }
 ' {} +

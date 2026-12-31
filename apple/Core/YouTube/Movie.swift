@@ -21,11 +21,11 @@ struct Movie {
     let formats: [MediaTrack]
     private let hls: URL?
     private let muxed: [Progressive]
-    private let remote: URL?
+    let remote: URL?
     private let config: Data?
     var live: Bool { details["isLive"] as? Bool == true }
     var heights: [Int] {
-        if hasDirectAdaptive && route == .unavailable { return Array(Set(directFormats.map(\.height).filter { $0 > 0 })).sorted(by: >) }
+        if hasDirectAdaptive, route == .hls || route == .unavailable { return Array(Set(directFormats.map(\.height).filter { $0 > 0 })).sorted(by: >) }
         let values = route == .progressive ? muxed.map(\.height) : formats.map(\.height)
         return Array(Set(values.filter { $0 > 0 })).sorted(by: >)
     }
@@ -58,7 +58,7 @@ struct Movie {
         let activeLive = details["isLive"] as? Bool == true
         highDefinition = HighDefinition(activeLive ? [] : data.rows("adaptiveFormats"))
         let all = data.rows("adaptiveFormats").filter(IndexedMedia.isClear).compactMap(MediaTrack.init)
-        directFormats = all.filter { $0.directURL != nil && IndexedMedia.seekableFileURL($0.directURL!.absoluteString) != nil }
+        directFormats = all.filter { $0.directURL.flatMap { IndexedMedia.seekableFileURL($0.absoluteString) } != nil }
         let adaptive = all.filter(\.isSABRCompatible)
         let indexed = adaptive.filter { $0.indexed != nil }
         let manifest = data.str("hlsManifestUrl")
@@ -84,7 +84,7 @@ struct Movie {
             formats = adaptive
         } else {
             route = !activeLive && !muxed.isEmpty ? .progressive : .unavailable
-            formats = []
+            formats = route == .unavailable && !activeLive ? adaptive : []
         }
     }
 
