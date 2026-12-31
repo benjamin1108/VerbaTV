@@ -36,14 +36,14 @@ public final class SettingsActivity extends Activity {
     private enum Field {
         PROVIDER("服务商"), KEY("API 密钥"), MODEL("翻译模型"), MODE("显示方式"), LANGUAGE("译文语言"),
         TARGET_COLOR("译文颜色"), SOURCE_COLOR("原文颜色"), TARGET_SIZE("译文字号"),
-        SOURCE_SIZE("原文字号"), PLACEMENT("字幕位置"), ALPHA("背景透明度");
+        SOURCE_SIZE("原文字号"), PLACEMENT("字幕位置"), AVOID("避让播放控件"), ALPHA("背景透明度");
         final String label;
         Field(String label) { this.label = label; }
     }
 
     private static final Field[][] SECTIONS = {
             {Field.PROVIDER, Field.KEY, Field.MODEL, Field.MODE, Field.LANGUAGE},
-            {Field.TARGET_COLOR, Field.SOURCE_COLOR, Field.TARGET_SIZE, Field.SOURCE_SIZE, Field.PLACEMENT, Field.ALPHA}
+            {Field.TARGET_COLOR, Field.SOURCE_COLOR, Field.TARGET_SIZE, Field.SOURCE_SIZE, Field.PLACEMENT, Field.AVOID, Field.ALPHA}
     };
     private static final String[] MODES = {
             TranslationSettings.BILINGUAL, TranslationSettings.TRANSLATION, TranslationSettings.OFF
@@ -196,7 +196,7 @@ public final class SettingsActivity extends Activity {
         save = ui.button("保存并返回", true, this::save);
         resetStyle = ui.button("默认样式", false, () -> dialogs.ask(
                 "恢复默认字幕样式？",
-                "还原字幕颜色、字号、位置和背景透明度。当前翻译服务、模型与密钥不会改变。",
+                "还原字幕颜色、字号、位置、控件避让和背景透明度。当前翻译服务、模型与密钥不会改变。",
                 "恢复默认", () -> {
                     draft.style = new CaptionStyle();
                     draft.changed = true;
@@ -215,12 +215,13 @@ public final class SettingsActivity extends Activity {
         secondary.setOnFocusChangeListener(actionListener(secondary, 2));
 
         for (int tab = 0; tab < 2; tab++) {
-            int height = tab == 0 ? 58 : 49;
             Field[] items = SECTIONS[tab];
+            int height = 296 / items.length;
             for (int n = 0; n < items.length; n++) {
                 Field field = items[n];
                 StudioUi.Row r = ui.new Row(field.label, choices(field) != null, () -> explain(field),
                         () -> open(field), delta -> step(field, delta));
+                if (field == Field.AVOID) r.addSwitch();
                 r.view.setId(View.generateViewId());
                 if (n == 0) {
                     r.view.setNextFocusUpId(tabs[tab].getId());
@@ -300,6 +301,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_COLOR: case SOURCE_COLOR: return CaptionStyle.COLOR_NAMES;
             case TARGET_SIZE: case SOURCE_SIZE: return CaptionStyle.SIZES;
             case PLACEMENT: return CaptionStyle.PLACEMENTS;
+            case AVOID: return new String[]{"关", "开"};
             case ALPHA: return OPACITIES;
             default: return null;
         }
@@ -315,6 +317,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_SIZE: return draft.style.targetSize;
             case SOURCE_SIZE: return draft.style.sourceSize;
             case PLACEMENT: return draft.style.placement;
+            case AVOID: return draft.style.avoidControls ? 1 : 0;
             case ALPHA: return draft.style.transparency / 10;
             default: return 0;
         }
@@ -322,7 +325,7 @@ public final class SettingsActivity extends Activity {
 
     private void step(Field f, int delta) {
         int n = choices(f).length, next = index(f) + delta;
-        if (f == Field.ALPHA || f == Field.SOURCE_SIZE || f == Field.TARGET_SIZE || f == Field.PLACEMENT)
+        if (f == Field.ALPHA || f == Field.SOURCE_SIZE || f == Field.TARGET_SIZE || f == Field.PLACEMENT || f == Field.AVOID)
             next = Math.max(0, Math.min(n - 1, next));
         choose(f, (next + n) % n);
     }
@@ -338,6 +341,7 @@ public final class SettingsActivity extends Activity {
             case TARGET_SIZE: draft.style.targetSize = value; break;
             case SOURCE_SIZE: draft.style.sourceSize = value; break;
             case PLACEMENT: draft.style.placement = value; break;
+            case AVOID: draft.style.avoidControls = value == 1; break;
             case ALPHA: draft.style.transparency = value * 10; break;
             default: return;
         }
@@ -356,6 +360,7 @@ public final class SettingsActivity extends Activity {
             StudioUi.Row row = rows.get(f);
             if (f == Field.KEY) row.set(hasKey ? "••••••••" : "手机扫码输入", null);
             else if (f == Field.MODEL) row.set(hasModel ? account.model : "获取模型", null);
+            else if (f == Field.AVOID) row.setChecked(draft.style.avoidControls);
             else row.set(choices(f)[index(f)], f == Field.TARGET_COLOR || f == Field.SOURCE_COLOR
                     ? CaptionStyle.COLORS[index(f)] : null);
         }
@@ -395,7 +400,10 @@ public final class SettingsActivity extends Activity {
                 description = "译文和原文的字号可单独调节。默认译文更大，方便在电视上阅读。";
                 break;
             case PLACEMENT:
-                description = "左右移动字幕位置。播放控件出现时，底部字幕会自动上移。";
+                description = "设置字幕在画面中的固定位置。";
+                break;
+            case AVOID:
+                description = "开启时字幕自动让开播放控件。关闭后，暂停或打开控制栏时字幕保持原位。";
                 break;
             default:
                 description = "向右让字幕背景更透明。调到 100% 时只保留文字和阴影。";
@@ -406,7 +414,9 @@ public final class SettingsActivity extends Activity {
     }
 
     private void open(Field f) {
-        if (f == Field.KEY) {
+        if (f == Field.AVOID) {
+            choose(f, 1 - index(f));
+        } else if (f == Field.KEY) {
             editKey();
         } else if (f == Field.MODEL) {
             if (draft.current().apiKey.isEmpty()) editKey();

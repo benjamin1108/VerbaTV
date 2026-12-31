@@ -432,6 +432,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         if (view == translated && simplified) line = ChineseDisplay.simplify(line);
         if (!TextUtils.equals(view.getText(), line)) view.setText(line);
         view.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
+        overlay.invalidate();
     }
 
     @Override public void close() {

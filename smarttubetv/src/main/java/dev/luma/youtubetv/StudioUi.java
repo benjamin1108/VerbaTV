@@ -149,6 +149,7 @@ final class StudioUi {
         final TextView title, value;
         private final TextView left, right;
         private final View dot;
+        private android.widget.Switch toggle;
         private final Runnable focus;
 
         Row(String name, boolean step, Runnable focus, Runnable open, Step adjust) {
@@ -188,6 +189,21 @@ final class StudioUi {
                 }
                 return true;
             });
+        }
+
+        void addSwitch() {
+            left.setVisibility(View.GONE);
+            right.setVisibility(View.GONE);
+            toggle = new android.widget.Switch(activity);
+            toggle.setFocusable(false);
+            toggle.setClickable(false);
+            toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            view.addView(toggle, new LinearLayout.LayoutParams(-2, -2));
+        }
+
+        void setChecked(boolean checked) {
+            set(checked ? "开" : "关", null);
+            toggle.setChecked(checked);
         }
 
         void set(String label, Integer color) {

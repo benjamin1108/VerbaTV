@@ -3,8 +3,12 @@ package dev.luma.youtubetv;
 import android.content.Context;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ShapeDrawable;
+import android.graphics.drawable.shapes.Shape;
+import android.text.Layout;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -43,6 +47,7 @@ public final class CaptionStyle {
     int sourceSize = 2;
     int placement;
     int transparency = 60;
+    boolean avoidControls = true;
 
     public static CaptionStyle load(Context context) throws IOException {
         return load(context, TranslationSettings.accountId(context));
@@ -62,6 +67,7 @@ public final class CaptionStyle {
         s.sourceSize = range(p, "source.size", s.sourceSize, SIZES.length);
         s.placement = range(p, "position", s.placement, PLACEMENTS.length);
         s.transparency = range(p, "transparency", s.transparency, 101);
+        s.avoidControls = p.getBoolean("avoidControls", true);
         return s;
     }
 
@@ -74,7 +80,8 @@ public final class CaptionStyle {
         prefs(context, accountId).edit()
                 .putInt("target.color", targetColor).putInt("source.color", sourceColor)
                 .putInt("target.size", targetSize).putInt("source.size", sourceSize)
-                .putInt("position", placement).putInt("transparency", transparency).apply();
+                .putInt("position", placement).putInt("transparency", transparency)
+                .putBoolean("avoidControls", avoidControls).apply();
     }
 
     public void apply(View overlay, TextView english, TextView translated, float scale) {
@@ -87,11 +94,19 @@ public final class CaptionStyle {
         if (chinese == null) loadFonts(overlay.getContext().getApplicationContext());
         format(translated, TARGET_SP[targetSize] * scale, COLORS[targetColor], true, unit);
         format(english, SOURCE_SP[sourceSize] * scale, COLORS[sourceColor], false, unit);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(7 * unit);
-        bg.setColor((Math.round((100 - transparency) * 2.55f) << 24) | 0x00030609);
-        overlay.setBackground(bg);
         int px = Math.round(13 * unit), py = Math.round(6 * unit);
+        // 均衡换行后 TextView 可能仍占满可用宽度。只收窄底色，不改变断行和字号。
+        ShapeDrawable bg = new ShapeDrawable(new Shape() {
+            @Override public void draw(Canvas canvas, Paint paint) {
+                float width = Math.max(lineWidth(translated), lineWidth(english));
+                if (width <= 0) return;
+                float inset = Math.max(0, (getWidth() - width) / 2 - px);
+                int top = translated.getVisibility() == View.VISIBLE ? 0 : english.getPaddingTop();
+                canvas.drawRoundRect(inset, top, getWidth() - inset, getHeight(), 7 * unit, 7 * unit, paint);
+            }
+        });
+        bg.getPaint().setColor((Math.round((100 - transparency) * 2.55f) << 24) | 0x00030609);
+        overlay.setBackground(bg);
         overlay.setPadding(px, py, px, py);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         int side = Math.round(48 * unit);
@@ -101,6 +116,14 @@ public final class CaptionStyle {
         lp.setMargins(side, placement == 4 ? margin : 0, side, placement < 3 ? margin : 0);
         overlay.setLayoutParams(lp);
         overlay.setTranslationY(0);
+    }
+
+    private static float lineWidth(TextView label) {
+        Layout layout = label.getLayout();
+        if (label.getVisibility() != View.VISIBLE || layout == null) return 0;
+        float widest = 0;
+        for (int i = 0; i < layout.getLineCount(); i++) widest = Math.max(widest, layout.getLineMax(i));
+        return widest;
     }
 
     private static void format(TextView label, float size, int color, boolean primary, float unit) {
@@ -137,7 +160,7 @@ public final class CaptionStyle {
 
     public void liftForControls(View overlay, boolean visible) {
         float offset = 0;
-        if (visible && placement != 4 && overlay.getParent() instanceof View) {
+        if (avoidControls && visible && placement != 4 && overlay.getParent() instanceof View) {
             View parent = (View) overlay.getParent();
             if (controls == null || !controls.isAttachedToWindow()) {
                 controls = parent.findViewById(R.id.controls_card);
