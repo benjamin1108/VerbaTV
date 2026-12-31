@@ -830,6 +830,10 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         @Override
         public void onAction(int actionId, int actionIndex) {
+            if (actionId == R.id.verba_caption_debug) {
+                if (mCaptions != null) mCaptions.toggleDebug();
+                return;
+            }
             mPlaybackPresenter.onButtonClicked(actionId, actionIndex);
         }
 
@@ -879,6 +883,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private void syncAiCaptionButtons() {
         boolean aiEnabled = isAiCaptionsEnabled();
         setButtonState(R.id.verba_ai_settings, aiEnabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+        setButtonState(R.id.verba_caption_debug, mCaptions != null && mCaptions.debugEnabled()
+                ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
         FormatItem subtitleFormat = getSubtitleFormat();
         boolean nativeSelected = subtitleFormat != null && !subtitleFormat.isDefault();
         setButtonState(R.id.lb_control_closed_captioning, (aiEnabled || nativeSelected) ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);

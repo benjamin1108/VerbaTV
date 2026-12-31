@@ -113,11 +113,15 @@ public final class CaptionTranslatorChecks {
     }
 
     private static void hour() throws Exception {
+        check(CaptionTranslator.estimate(10000, 10, 81, 1000).equals("约剩 1:20"), "Network ETA");
+        check(CaptionTranslator.estimate(10000, 1, 719, 0).equals("估算中"), "Insufficient sample");
         List<CaptionCue> cues = track(720);
         block = true;
         try (CaptionTranslator t = new CaptionTranslator(cache)) {
             t.setTrack("hour", "en", cues, SETTINGS, 3600000);
             waitFor(t, 900000, f -> f.translation.equals("译180"));
+            t.displayAt(900000);
+            check(t.debugInfo().current.equals("单轮译文 · 在线") && t.debugInfo().percent.equals("0%"), "Live cue");
             Fixture first = calls.get(0);
             check(first.target.equals("180-719 0-179") && first.input.contains("Dialogue 719")
                     && first.input.contains("\"Dialogue 0\""), "One hour, full context, playhead first");
@@ -127,6 +131,9 @@ public final class CaptionTranslatorChecks {
             check(first.finished.await(2, TimeUnit.SECONDS) && calls.size() == 1, "One request for 60 minutes");
             t.setTrack("hour", "en", cues, SETTINGS, 3600000);
             waitFor(t, 0, f -> f.translatedCount == 720);
+            t.displayAt(0);
+            check(t.debugInfo().current.contains("本地缓存") && t.debugInfo().percent.equals("100%")
+                    && t.debugInfo().detail.equals("完成"), "Cached cue and progress");
             check(t.update(3599000).translation.equals("译719") && calls.size() == 1, "Complete journal, no rebilling");
         }
         calls.clear();
@@ -190,6 +197,7 @@ public final class CaptionTranslatorChecks {
             status = 401;
             t.setTrack("failure", "en", track(3), SETTINGS, 3600001);
             waitFor(t, 0, f -> t.persistentNotice().contains("密钥"));
+            check(t.debugInfo().warning && t.debugInfo().detail.equals("401 已停"), "Rejected credentials");
             check(calls.size() == 1, "No retries after invalid key");
             calls.clear();
             status = 429;
@@ -197,6 +205,7 @@ public final class CaptionTranslatorChecks {
                     SETTINGS, 3600001);
             waitFor(t, 0, f -> !f.status.isEmpty());
             Thread.sleep(2100);
+            check(t.debugInfo().warning && t.debugInfo().detail.contains("429"), "Retry countdown");
             t.update(0);
             Thread.sleep(100);
             check(calls.size() == 1 && calls.get(0).target.equals("0"), "60m + 1ms splits; 429 pauses all segments");

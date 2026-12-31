@@ -6,9 +6,11 @@ import java.util.List;
 final class CaptionWindow {
     private static final long MAX_BRIDGE_MS = 160;
     static final class Line {
+        final int index;
         final CaptionCue cue;
         final String text;
-        Line(CaptionCue cue, String text) {
+        Line(int index, CaptionCue cue, String text) {
+            this.index = index;
             this.cue = cue;
             this.text = text;
         }
@@ -36,10 +38,10 @@ final class CaptionWindow {
         if (held != null && held.cue == raw) {
             if (held.text.isEmpty() && !translation.isEmpty()
                     && raw.endMs - position >= Math.max(1200, Math.min(2600, translation.length() * 65L))) {
-                held = new Line(raw, translation);
+                held = new Line(rawIndex, raw, translation);
             }
         } else {
-            held = raw == null ? null : new Line(raw, translation);
+            held = raw == null ? null : new Line(rawIndex, raw, translation);
         }
         return held;
     }

@@ -62,7 +62,10 @@ public final class CaptionTranslator implements AutoCloseable {
             synchronized (this) {
                 if (track != t) return;
                 for (int i = 0; i < saved.length; i++) {
-                    if (saved[i] != null && t.pending.get(i)) t.store(i, saved[i]);
+                    if (saved[i] != null && t.pending.get(i)) {
+                        t.cached.set(i);
+                        t.store(i, saved[i]);
+                    }
                 }
                 t.source = source;
                 t.cache = cache;
@@ -77,6 +80,7 @@ public final class CaptionTranslator implements AutoCloseable {
         if (t.enabled && t.cache == null && now() - t.created < 150 && t.active >= 0
                 && t.cues.get(t.active).endMs - positionMs > 400 && !t.window.started()) return EMPTY;
         CaptionWindow.Line line = t.window.at(positionMs, t.active, t.preceding, latest.translation);
+        t.shown = line;
         return new Frame(line == null ? "" : line.cue.text, line == null ? "" : line.text,
                 latest.status, latest.translatedCount, latest.totalCount);
     }
@@ -136,6 +140,10 @@ public final class CaptionTranslator implements AutoCloseable {
                 if (ids.length() > limit) ids.clear(limit, ids.length());
             }
             TranslationService client = part.client = new TranslationService();
+            if (t.started < 0) {
+                t.started = time;
+                t.baseline = t.completed;
+            }
             part.next = first;
             t.running++;
             t.nextStart = time + START_INTERVAL;
@@ -156,6 +164,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 synchronized (this) {
                     if (track != t || part.client != client) throw new InterruptedIOException();
                     t.store(id, text);
+                    t.lastResult = now();
                     count[0]++;
                     part.next = t.pending.nextSetBit(id + 1);
                     part.failures = 0;
@@ -183,6 +192,8 @@ public final class CaptionTranslator implements AutoCloseable {
 
     private void failed(Track t, Segment part, IOException failure, boolean progress, boolean local) {
         part.error = "部分字幕尚未返回。";
+        part.httpCode = failure instanceof TranslationService.HttpError
+                ? ((TranslationService.HttpError) failure).statusCode : 0;
         if (progress) return;
         part.failures++;
         long delay = START_INTERVAL << Math.min(part.failures - 1, 5);
@@ -223,10 +234,57 @@ public final class CaptionTranslator implements AutoCloseable {
         for (Segment part : t.segments) if (part.client != null) cancel(t, part);
     }
 
+    // 只读取已显示的行，避免在短空隙或迟到译文被抑制时误报下一行。
+    synchronized DebugInfo debugInfo() {
+        Track t = track;
+        if (t == null || t.cues.isEmpty()) return new DebugInfo("暂无字幕", "", "", false);
+        CaptionWindow.Line line = t.shown;
+        String current = line == null ? "字幕间隙" : line.text.isEmpty() ? "原文"
+                : "单轮译文 · " + (t.cached.get(line.index) ? "本地缓存" : "在线");
+        if (t.cache == null && !t.pending.isEmpty()) return new DebugInfo(current, "", "读取缓存", false);
+        String percent = (100L * t.completed / t.cues.size()) + "%";
+        if (t.pending.isEmpty()) return new DebugInfo(current, percent,
+                t.tooLong == 0 ? "完成" : t.tooLong + "句原文", t.tooLong > 0);
+        long time = now();
+        for (Segment part : t.segments) {
+            if (part.error.isEmpty()) continue;
+            String reason = part.httpCode == 0 ? "中断" : String.valueOf(part.httpCode);
+            if (part.stopped || t.stopped) return new DebugInfo(current, percent, reason + " 已停", true);
+            if (part.retryAt > time) return new DebugInfo(current, percent,
+                    reason + " " + ((part.retryAt - time + 999) / 1000) + "秒重试", true);
+        }
+        String eta = paused ? "已暂停" : time - t.lastResult > 15000 && t.started >= 0 && time - t.started > 15000
+                ? "等待返回" : estimate(t.lastResult - t.started, t.completed - t.baseline,
+                        t.cues.size() - t.completed - t.tooLong, time - t.lastResult);
+        return new DebugInfo(current, percent, eta, false);
+    }
+
+    static String estimate(long elapsed, int received, int remaining, long idle) {
+        if (received < 3 || elapsed < 1000) return "估算中";
+        long seconds = (elapsed * remaining / received - idle + 999) / 1000;
+        if (seconds <= 0) return "等待返回";
+        if (seconds >= 3600) return "约剩" + ((seconds + 59) / 60) + "分";
+        return "约剩 " + seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
+    }
+
+    static final class DebugInfo {
+        final String current, percent, detail;
+        final boolean warning;
+        DebugInfo(String current, String percent, String detail, boolean warning) {
+            this.current = current;
+            this.percent = percent;
+            this.detail = detail;
+            this.warning = warning;
+        }
+    }
+
     synchronized void resume() { paused = false; }
     synchronized void pause() {
         paused = true;
-        if (track != null) cancelAll(track);
+        if (track != null) {
+            track.started = -1;
+            cancelAll(track);
+        }
     }
 
     public synchronized void clear() {
@@ -245,7 +303,7 @@ public final class CaptionTranslator implements AutoCloseable {
 
     private static final class Segment {
         final int start, end;
-        int next, failures, limit;
+        int next, failures, limit, httpCode;
         boolean stopped, local;
         long retryAt;
         String error = "";
@@ -266,7 +324,11 @@ public final class CaptionTranslator implements AutoCloseable {
         final long[] prefixEnd;
         final String[] translations;
         final BitSet pending = new BitSet();
+        final BitSet cached = new BitSet();
         final CaptionWindow window;
+        CaptionWindow.Line shown;
+        int baseline;
+        long started = -1, lastResult = -1;
         final long created = now();
         CaptionCache cache;
         String source;

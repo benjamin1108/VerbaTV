@@ -4,7 +4,11 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.util.Log;
 import android.view.View;
 import android.widget.TextView;
@@ -36,6 +40,10 @@ import java.util.concurrent.Future;
 public final class NativeCaptions implements AutoCloseable, MediaServiceManager.AccountChangeListener {
     private CaptionStyle style;
     private final TextView banner;
+    private final TextView debugView;
+    private final Runnable debugTick = this::renderDebug;
+    private boolean debugEnabled;
+    private String inactiveReason = "加载中";
     private final Runnable dismissBanner = () -> hideBanner();
     private boolean errorNotified, simplified;
     private final PlaybackView player;
@@ -68,6 +76,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         app = root.getContext().getApplicationContext();
         translator = new CaptionTranslator(app);
         banner = root.findViewById(R.id.verba_notice);
+        debugView = root.findViewById(R.id.verba_caption_debug);
+        debugView.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> positionDebug());
         overlay = root.findViewById(R.id.verba_captions);
         original = root.findViewById(R.id.leanback_subtitles);
         english = root.findViewById(R.id.verba_source);
@@ -90,6 +100,50 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     public boolean isAiCaptionsEnabled() {
         return active && sessionVisible;
+    }
+
+    public boolean debugEnabled() { return debugEnabled; }
+
+    private void positionDebug() {
+        if (!debugEnabled) return;
+        boolean overlaps = overlay.isShown() && overlay.getLeft() < debugView.getRight()
+                && overlay.getY() < debugView.getBottom();
+        debugView.setTranslationY(overlaps ? overlay.getY() + overlay.getHeight() - debugView.getTop()
+                + 6 * debugView.getResources().getDisplayMetrics().density : 0);
+    }
+
+    public void toggleDebug() {
+        debugEnabled = !debugEnabled;
+        renderDebug();
+        notifyStateChanged();
+    }
+
+    private void renderDebug() {
+        ui.removeCallbacks(debugTick);
+        if (!debugEnabled || !resumed || player.isSuggestionsShown()) {
+            debugView.setVisibility(View.GONE);
+        } else {
+            CaptionTranslator.DebugInfo info = active && sessionVisible ? translator.debugInfo()
+                    : new CaptionTranslator.DebugInfo("AI 字幕", "", active ? "已隐藏" : inactiveReason, false);
+            String progress = info.percent.isEmpty() ? "" : "全片 " + info.percent + "  ·  ";
+            String text = info.current + "\n" + progress + info.detail;
+            if (!TextUtils.equals(text, debugView.getText())) {
+                SpannableStringBuilder label = new SpannableStringBuilder(text);
+                int start = info.current.length() + 1;
+                int flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+                label.setSpan(new RelativeSizeSpan(11f / 12), start, text.length(), flags);
+                if (!progress.isEmpty()) {
+                    int number = start + "全片 ".length();
+                    label.setSpan(new ForegroundColorSpan(0xFFB1EEE5), number, number + info.percent.length(), flags);
+                }
+                if (info.warning) label.setSpan(new ForegroundColorSpan(0xFFFFDB8F),
+                        start + progress.length(), text.length(), flags);
+                debugView.setText(label);
+            }
+            debugView.setVisibility(View.VISIBLE);
+            positionDebug();
+        }
+        if (debugEnabled && resumed) ui.postDelayed(debugTick, 500);
     }
 
     public boolean toggleAiCaptions() {
@@ -123,11 +177,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     public void resume() {
         resumed = true;
+        renderDebug();
         if (source != null) reload(false);
     }
 
     public void stop() {
         resumed = false;
+        renderDebug();
         hideBanner();
         translator.pause();
         generation++;
@@ -152,6 +208,11 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     }
 
     private void deactivate() {
+        deactivate("加载中");
+    }
+
+    private void deactivate(String reason) {
+        inactiveReason = reason;
         active = false;
         activeSignature = null;
         translator.clear();
@@ -211,13 +272,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             } catch (IOException e) {
                 notice(epoch, "无法读取 AI 字幕设置，请重新保存");
                 ui.post(() -> {
-                    if (generation == epoch) deactivate();
+                    if (generation == epoch) deactivate("设置读取失败");
                 });
                 return;
             }
             if (TranslationSettings.OFF.equals(settings.mode) || !settings.isConfigured()) {
                 ui.post(() -> {
-                    if (generation == epoch) deactivate();
+                    if (generation == epoch) deactivate(TranslationSettings.OFF.equals(settings.mode) ? "已关闭" : "未配置");
                 });
                 return;
             }
@@ -232,7 +293,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                         if (generation != epoch) return;
                         cachedVideoId = vid;
                         cachedTrack = track;
-                        deactivate();
+                        deactivate(track.error.isEmpty() ? "无英文轨" : "字幕不可用");
                     });
                     return;
                 }
@@ -270,7 +331,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 // Never log the signed URL, the subtitle text, or a provider response.
                 notice(epoch, "英文字幕加载失败，已保留播放器原字幕");
                 ui.post(() -> {
-                    if (generation == epoch) deactivate();
+                    if (generation == epoch) deactivate("加载失败");
                 });
             }
         });
@@ -343,6 +404,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             overlay.setVisibility(visible ? View.VISIBLE : View.GONE);
             if (visible) {
                 style.liftForControls(overlay, player.isControlsShown());
+                positionDebug();
                 if (hasTranslation && !firstTranslation) {
                     Log.i("VerbaCaptions", "Translated cue rendered");
                     firstTranslation = true;
