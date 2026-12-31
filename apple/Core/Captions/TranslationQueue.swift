@@ -23,6 +23,11 @@ import Foundation
     var rejected = false
     var stopped = false
     var fromDisk = false
+    private(set) var cachedIndices = IndexSet()
+    private(set) var received = 0
+    private var requestStarted: TimeInterval?
+    private var translationTime: TimeInterval = 0
+    private var failureCode: Int?
     var complete = false
     var task: Task<Void, Never>?
     var flight: Range<Int>?
@@ -43,7 +48,8 @@ import Foundation
         guard !cancelled else { return }
         self.journal = journal
         lines = cached
-        for i in lines.indices where lines[i] != nil { pending.remove(i) }
+        cachedIndices = IndexSet(lines.indices.filter { lines[$0] != nil })
+        pending.subtract(cachedIndices)
         fromDisk = !lines.contains(nil)
         complete = fromDisk
         if review { ready = entered.addingTimeInterval(2.2) }
@@ -58,6 +64,7 @@ import Foundation
         task?.cancel()
         task = nil
         flight = nil
+        requestStarted = nil
     }
     func enqueue(urgent: Bool = false) {
         guard !cancelled, !stopped, !complete, task == nil, journal != nil, ready <= Date(),
@@ -78,11 +85,13 @@ import Foundation
         flight = first..<(first + count)
         let batch = TranslationBatch(cues: cues, first: first, count: count, review: review, allowMerges: separateBatches == 0)
         let epoch = generation
+        requestStarted = ProcessInfo.processInfo.systemUptime
         task = Task {
             defer {
                 if epoch == generation {
                     task = nil
                     flight = nil
+                    requestStarted = nil
                 }
             }
             do {
@@ -101,9 +110,14 @@ import Foundation
 
     func accept(_ first: Int, _ result: [Phrase?]) {
         if let journal { Task { await CaptionDisk.shared.append(journal, first: first, phrases: result) } }
+        let before = received
         for (offset, phrase) in result.enumerated() where phrase != nil && pending.contains(first + offset) {
             lines[first + offset] = phrase
             pending.remove(first + offset)
+            received += 1
+        }
+        if received > before, let requestStarted {
+            translationTime += ProcessInfo.processInfo.systemUptime - requestStarted
         }
         // A permanently skipped entry must not turn an incomplete proof into a completed one.
         complete = pending.isEmpty && !lines.contains(nil)
@@ -111,6 +125,7 @@ import Foundation
 
     func failed(_ error: Error, _ batch: TranslationBatch) {
         var delay = Double(2 << min(failures, 5))
+        failureCode = (error as? HTTPFailure)?.status
         failures += 1
         if let invalid = error as? InvalidReply {
             if review && ["unsafe_merge", "invalid_span", "non_adjacent"].contains(where: invalid.reason.hasPrefix) {
@@ -132,6 +147,36 @@ import Foundation
         }
         if failures >= (review ? 6 : 5) { stopped = true }
         ready = Date().addingTimeInterval(delay)
+    }
+
+    func debugInfo(current: String) -> CaptionDebugInfo {
+        guard !cues.isEmpty, journal != nil else { return CaptionDebugInfo(current, "读取缓存") }
+        let done = cachedIndices.count + received
+        let percent = done * 100 / cues.count
+        if pending.isEmpty {
+            return CaptionDebugInfo(current, complete ? "完成" : "\(cues.count - done)句原文", percent, warning: !complete)
+        }
+        let reason = failureCode.map(String.init) ?? "中断"
+        if stopped { return CaptionDebugInfo(current, reason + " 已停", percent, warning: true) }
+        let limit = TranslationQueue.shared.cooldown.timeIntervalSinceNow
+        let wait = max(limit, failures > 0 ? ready.timeIntervalSinceNow : 0)
+        if wait > 0 {
+            let code = limit > 0 ? "429" : reason
+            return CaptionDebugInfo(current, "\(code) \(Int(ceil(wait)))秒重试", percent, warning: true)
+        }
+        let waiting = requestStarted.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        let eta = Self.estimate(elapsed: translationTime, received: received, remaining: pending.count, waiting: waiting)
+        return CaptionDebugInfo(current, eta, percent)
+    }
+
+    // 仅用实际收到新译文的请求计时，不把缓存、后台排队或限流冷却算进速度。
+    static func estimate(elapsed: TimeInterval, received: Int, remaining: Int, waiting: TimeInterval) -> String {
+        if waiting > 15 { return "等待返回" }
+        guard received >= 3, elapsed >= 1 else { return "估算中" }
+        let seconds = Int(ceil(elapsed * Double(remaining) / Double(received) - waiting))
+        if seconds <= 0 { return "等待返回" }
+        if seconds >= 3600 { return "约剩\((seconds + 59) / 60)分" }
+        return String(format: "约剩 %d:%02d", seconds / 60, seconds % 60)
     }
 }
 

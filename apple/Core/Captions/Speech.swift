@@ -26,7 +26,13 @@ enum Speech {
         text.replacingPattern(spaces, " ").trimmed.replacingPattern(#" +([,.:;?!%])"#, "$1")
             .replacingPattern(#"(?i) (['’](?:s|m|d|t|re|ve|ll)\b|n['’]t\b)"#, "$1")
     }
-    private static func speaker(_ s: String) -> Bool { [">>", "– ", "- "].contains { s.hasPrefix($0) } }
+    private static func speaker(_ s: String) -> Bool {
+        s.matchesPattern(#"^(?:>>|[-–—]\s|[A-Z][\w.'-]*(?: [A-Z][\w.'-]*){0,2}:\s)"#)
+    }
+    private static func endsSentence(_ s: String) -> Bool {
+        let word = s.lastIndex(of: " ").map { String(s[s.index(after: $0)...]) } ?? s
+        return word.matchesPattern(#"[.?!…][\x22’”')\]]*$"#) && !word.matchesPattern(title)
+    }
     static func joinable(_ cues: [Cue], _ start: Int, _ last: Int) -> Bool {
         guard start >= 0, last > start, last < cues.count, last - start <= 2,
             cues[last].end - cues[start].start <= 6800
@@ -34,7 +40,8 @@ enum Speech {
         var length = cues[start].text.utf16.count
         for i in (start + 1)...last {
             let gap = cues[i].start - cues[i - 1].end
-            guard (-100...550).contains(gap), cues[i].end > cues[i - 1].end, !speaker(cues[i].text) else {
+            guard (-100...550).contains(gap), cues[i].end > cues[i - 1].end,
+                  !endsSentence(cues[i - 1].text), !speaker(cues[i].text) else {
                 return false
             }
             length += 1 + cues[i].text.utf16.count
@@ -42,7 +49,7 @@ enum Speech {
         return length <= 82
     }
     static func prepare(_ raw: [Cue], asr: Bool) -> [Cue] {
-        let lines = asr ? group(raw) : raw
+        let lines = asr ? group(raw) : readable(raw, short: 600)
         return lines.compactMap {
             let s = speech($0.text)
             return s.isEmpty ? nil : Cue($0.start, $0.end, s)
@@ -89,21 +96,24 @@ enum Speech {
                 let start = time()
                 offset = min(len, offset + token.utf16.count + 1)
                 words.append(Cue(start, time(), token))
-                if words.count >= 120
-                    || (token.matchesPattern(#"[.?!…][\x22’”')\]]*$"#) && !token.matchesPattern(title))
-                {
+                if words.count >= 120 || endsSentence(token) {
                     flush(&words, &out)
                 }
             }
         }
         flush(&words, &out)
+        return readable(out, short: 950)
+    }
+
+    private static func readable(_ out: [Cue], short: Int) -> [Cue] {
         var readable = [Cue]()
         let soundTag = #"^(?:\[[^\]]+\]|\([^)]*\)|♪+)$"#
         for next in out {
             if let last = readable.last, (0...160).contains(next.start - last.end),
-               next.end - last.start <= 4500, min(next.end - next.start, last.end - last.start) < 950,
+               next.end - last.start <= 4500, min(next.end - next.start, last.end - last.start) < short,
                last.text.utf16.count + next.text.utf16.count + 1 <= 78,
-               !last.text.matchesPattern(soundTag), !next.text.matchesPattern(soundTag), !speaker(next.text) {
+               !last.text.matchesPattern(soundTag), !next.text.matchesPattern(soundTag), !speaker(next.text),
+               !speech(last.text).isEmpty, !speech(next.text).isEmpty {
                 readable[readable.count - 1] = Cue(last.start, next.end, last.text + " " + next.text)
             } else { readable.append(next) }
         }

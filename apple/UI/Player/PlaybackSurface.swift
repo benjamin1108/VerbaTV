@@ -121,6 +121,8 @@ struct PlayerLayers: View {
     var controlsHeight: CGFloat = 0
     var hideCaptions = false
     var overlayStats = true
+    var debugTopInset: CGFloat = 0
+    var debugSideInset: CGFloat = 0
 
     var body: some View {
         GeometryReader { g in
@@ -142,6 +144,18 @@ struct PlayerLayers: View {
                 if playback.showDiagnostics && overlayStats {
                     StreamStatsOverlay(playback: playback, size: g.size)
                 }
+                if playback.firstFrame && playback.showCaptionDebug && !hideCaptions {
+                    let right = (playback.showDiagnostics && overlayStats) || playback.loading
+                    let topCaptions = model.profile.style.placement == 4
+                        || (model.profile.style.avoidControls && controlsHeight > g.size.height / 4)
+                    CaptionDebugOverlay(info: playback.captionDebug, unit: max(0.87, u))
+                        .padding(.horizontal, max(debugSideInset, 24*u))
+                        .padding(.top, max(debugTopInset, 20*v))
+                        .padding(.bottom, max(20*v, controlsHeight + 6*u))
+                        .frame(width: g.size.width, height: g.size.height,
+                               alignment: topCaptions ? (right ? .bottomTrailing : .bottomLeading)
+                                  : (right ? .topTrailing : .topLeading))
+                }
                 if let notice = playback.notice, !notice.isEmpty {
                     Text(notice).font(.system(size: max(13, 14*u), weight: .medium)).foregroundStyle(Color(rgb: 0xE4FCF7))
                         .padding(.horizontal, max(12, 16*u)).padding(.vertical, max(6, 8*u))
@@ -150,5 +164,36 @@ struct PlayerLayers: View {
                 }
             }.animation(.easeInOut(duration: 0.22), value: playback.firstFrame)
         }
+    }
+}
+
+struct CaptionDebugOverlay: View {
+    let info: CaptionDebugInfo
+    let unit: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1*unit) {
+            Text(info.current)
+                .font(.system(size: 12*unit, weight: .medium))
+                .foregroundStyle(.white.opacity(0.88))
+            HStack(spacing: 5*unit) {
+                if let percent = info.percent {
+                    Text("精翻")
+                    Text("\(percent)%").foregroundStyle(Color(rgb: 0xB1EEE5))
+                    Text("·").opacity(0.65)
+                }
+                Text(info.detail).foregroundStyle(info.warning ? Color(rgb: 0xFFDB8F) : .white.opacity(0.8))
+            }
+            .font(.system(size: 11*unit, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        .lineLimit(1).fixedSize()
+        .shadow(color: .black.opacity(0.65), radius: unit, y: unit/2)
+        .padding(.horizontal, 7*unit).padding(.vertical, 4*unit)
+        .frame(minWidth: 128*unit, minHeight: 40*unit, alignment: .leading)
+        .background(.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 4*unit))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("player.captionDebugOverlay")
     }
 }

@@ -114,9 +114,13 @@ struct TVStudio: View {
     }
 
     private func row(_ field: StudioField, u: CGFloat) -> some View {
-        let step = !field.choices.isEmpty
+        let toggle = field == .avoidControls
+        let step = !field.choices.isEmpty && !toggle
         let focused = focus == .row(field)
-        return Button { editor.edit(field) } label: {
+        return Button {
+            if toggle { editor.draft.style.avoidControls.toggle() }
+            else { editor.edit(field) }
+        } label: {
             HStack(spacing: 6*u) {
                 Text(field.rawValue).foregroundStyle(focused ? Color.snow : Color(rgb: 0xE3EBF3))
                 Spacer(minLength: 10*u)
@@ -127,9 +131,12 @@ struct TVStudio: View {
                 Text(field.value(profile)).font(.system(size: 15*u))
                     .foregroundStyle(focused ? Color.seaGlass : Color.secondaryText)
                     .truncationMode(.middle)
-                arrow("chevron.right", focused: focused, u: u)
+                if toggle {
+                    Toggle(field.rawValue, isOn: .constant(profile.style.avoidControls))
+                        .labelsHidden().allowsHitTesting(false).focusable(false).accessibilityHidden(true)
+                } else { arrow("chevron.right", focused: focused, u: u) }
             }
-            .padding(.horizontal, 15*u).frame(width: 358*u, height: (editor.stylePage ? 45 : 54)*u)
+            .padding(.horizontal, 15*u).frame(width: 358*u, height: (editor.stylePage ? 39 : 54)*u)
         }
         .verbaButton(.row, unit: u)
         .focused($focus, equals: .row(field))
@@ -172,7 +179,8 @@ struct TVStudio: View {
             Text(info.0).font(.system(size: 18*u, weight: .medium)).lineLimit(1).frame(height: 29*u)
             Text(info.1).font(.system(size: 14*u)).lineSpacing(3*u).foregroundStyle(Color.secondaryText)
                 .frame(height: 60*u, alignment: .topLeading).lineLimit(3)
-            Text((info.2 ? "←  →  调整      确定  展开选项" : "↑  ↓  移动      确定  打开") + "      返回  退出      播放键  全屏预览")
+            Text((focus == .row(.avoidControls) ? "确定  切换开关" :
+                info.2 ? "←  →  调整      确定  展开选项" : "↑  ↓  移动      确定  打开") + "      返回  退出      播放键  全屏预览")
                 .foregroundStyle(Color.quiet).font(.system(size: 13*u)).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(width: 492*u, alignment: .leading)
     }

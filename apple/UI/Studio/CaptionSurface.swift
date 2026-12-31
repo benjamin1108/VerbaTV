@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 /// Preview and playback share one layout. Only the media clock supplies live text.
@@ -7,7 +8,6 @@ struct CaptionSurface: View {
     var target: String
     var controlsHeight: CGFloat = 0
     var preview = false
-    @State private var boxHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { area in
@@ -15,35 +15,25 @@ struct CaptionSurface: View {
             let h = area.size.height
             let u = w / 960
             let spot = StudioField.placement.index(profile)
-            let margin = CaptionPalette.margins[spot] * u
-            let atTop = spot == 4
-            let normal = atTop ? margin : spot == 3 ? (h - boxHeight) / 2 : h - margin - boxHeight
-            let ceiling = h - controlsHeight - 10 * u
-            let lifted = !atTop && controlsHeight > 0 && normal + boxHeight > ceiling
-            let y = lifted ? min(normal, max(18 * u, min(40 * u, ceiling - boxHeight))) : normal
+            let avoid = profile.style.avoidControls
             if (!target.isEmpty || !source.isEmpty) && (profile.mode != .off || preview) {
-                VStack(spacing: 4 * u) {
-                    if !target.isEmpty {
-                        line(target, target: true, unit: u)
+                CaptionPosition(spot: spot, controls: controlsHeight, avoid: avoid) {
+                    VStack(spacing: 4 * u) {
+                        if !target.isEmpty {
+                            line(target, target: true, unit: u)
+                        }
+                        if !source.isEmpty && (target.isEmpty || profile.mode != .translation) {
+                            line(source, target: false, unit: u)
+                        }
                     }
-                    if !source.isEmpty && (target.isEmpty || profile.mode != .translation) {
-                        line(source, target: false, unit: u)
-                    }
+                    .multilineTextAlignment(.center)
+                    .fixedSize()
+                    .padding(.horizontal, 13 * u).padding(.vertical, 6 * u)
+                    .background(Color(rgb: 0x030609, alpha: Double(max(0, min(100, 100 - profile.style.transparency))) / 100),
+                                in: RoundedRectangle(cornerRadius: 7 * u))
                 }
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 13 * u).padding(.vertical, 6 * u)
-                .background(Color(rgb: 0x030609, alpha: Double(max(0, min(100, 100 - profile.style.transparency))) / 100),
-                            in: RoundedRectangle(cornerRadius: 7 * u))
-                .frame(maxWidth: w - 98 * u)
-                .background {
-                    GeometryReader { box in
-                        Color.clear.onChange(of: box.size.height, initial: true) { _, value in boxHeight = value }
-                    }
-                }
-                .frame(width: w)
-                .offset(y: max(0, y))
-                .animation(.easeOut(duration: 0.16), value: lifted)
+                .frame(width: w, height: h)
+                .animation(.easeOut(duration: 0.16), value: avoid && controlsHeight > 0)
             }
         }
         .allowsHitTesting(false)
@@ -59,18 +49,46 @@ struct CaptionSurface: View {
         let size = (target ? CaptionPalette.targetSizes : CaptionPalette.sourceSizes)[idx] * fontScale
         let font = target ? VerbaType.target : VerbaType.source
         let color = CaptionPalette.colors[(target ? StudioField.targetColor : .sourceColor).index(profile)]
-        let width = unit * (960 - 124)
         let kerning = size * (target ? 0.014 : 0.004)
-        let uiFont = UIFont(name: font, size: size) ?? .systemFont(ofSize: size)
-        let measured = (text as NSString).size(withAttributes: [.font: uiFont, .kern: kerning]).width
-        let ratio = min(1, max(0.8, width / max(measured, 1)))
-        return Text(verbatim: text)
-            .font(.custom(font, fixedSize: size * ratio))
+        return CaptionLine(text: text, font: font, size: size, kerning: kerning, unit: unit)
+            .equatable().foregroundStyle(color)
+    }
+}
+
+private struct CaptionLine: View, Equatable {
+    let text: String
+    let font: String
+    let size: CGFloat
+    let kerning: CGFloat
+    let unit: CGFloat
+
+    var body: some View {
+        let face = CTFontCreateWithName(font as CFString, size, nil)
+        let wrapped = CaptionLayout.wrap(text, font: face, kern: kerning, width: unit * 836)
+        Text(verbatim: wrapped)
+            .font(.custom(font, fixedSize: size))
             .lineLimit(nil)
-            .kerning(kerning * ratio)
+            .kerning(kerning)
             .lineSpacing(0.04 * size)
-            .foregroundStyle(color)
             .shadow(color: .black.opacity(0.93), radius: 2.2 * unit, y: 1.1 * unit)
+    }
+}
+
+private struct CaptionPosition: Layout {
+    let spot: Int
+    let controls: CGFloat
+    let avoid: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let box = subviews.first else { return }
+        let unit = bounds.width / 960
+        let y = CaptionLayout.top(height: bounds.height, box: box.sizeThatFits(.unspecified).height, unit: unit,
+                                  spot: spot, margin: CaptionPalette.margins[spot] * unit, controls: controls, avoid: avoid)
+        box.place(at: CGPoint(x: bounds.midX, y: bounds.minY + y), anchor: .top, proposal: .unspecified)
     }
 }
 

@@ -124,7 +124,10 @@ struct MobilePlayer: View {
         let bottom = fullscreen && showingControls ? max(0, 54 + safe.bottom - letterbox) : 0
         return ZStack {
             // Extend the image to all four physical edges, keeping touch targets away from the cutout.
-            PlayerLayers(clip: clip, playback: playback, picture: picture, fill: fill, controlsHeight: bottom, overlayStats: fullscreen && !showingControls)
+            PlayerLayers(clip: clip, playback: playback, picture: picture, fill: fill, controlsHeight: bottom,
+                         overlayStats: fullscreen && !showingControls,
+                         debugTopInset: safe.top + (showingControls ? 50 : 6) - letterbox,
+                         debugSideInset: max(safe.leading, safe.trailing) + 8 - (canvasWidth - videoWidth) / 2)
                 .frame(width: videoWidth, height: videoHeight)
                 .frame(width: canvasWidth, height: canvasHeight)
                 .background(.black)
@@ -192,6 +195,7 @@ struct MobilePlayer: View {
             control(playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                     playback.isMuted ? "取消静音" : "静音") { playback.isMuted.toggle() }
             tracks
+            captionDebugButton
             settings
         }
         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -199,6 +203,13 @@ struct MobilePlayer: View {
         .foregroundStyle(Color.snow)
         .shadow(color: .black.opacity(0.9), radius: 3, y: 1)
         .background(LinearGradient(colors: [.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom))
+    }
+
+    private var captionDebugButton: some View {
+        control("text.magnifyingglass", "字幕调试") { playback.showCaptionDebug.toggle() }
+            .foregroundStyle(playback.showCaptionDebug ? Color.seaGlass : Color.snow)
+            .accessibilityValue(playback.showCaptionDebug ? "开" : "关")
+            .accessibilityIdentifier("player.captionDebug")
     }
 
     private func control(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
@@ -336,6 +347,7 @@ struct MobilePlayer: View {
                 control("text.badge.plus", "播放队列") { panel = .queue }
                 Menu {
                     Button("AI 双语字幕", systemImage: "sparkles") { panel = .studio }
+                    if width < 340 { Toggle("字幕调试", isOn: $playback.showCaptionDebug) }
                     Button { playback.selectTrack(nil) } label: {
                         trackLabel(model.profile.configured ? "恢复 AI 双语字幕" : "关闭原生字幕",
                                    selected: playback.selectedTrack == nil)
@@ -347,6 +359,7 @@ struct MobilePlayer: View {
                 } label: {
                     Image(systemName: "captions.bubble").frame(width: 44, height: 44)
                 }.accessibilityLabel("字幕与播放选项")
+                if width >= 340 { captionDebugButton }
                 control("ellipsis", "更多操作") { panel = .menu(clip) }
                 fullscreenButton
             }.padding(.horizontal, 6).frame(height: 56)
@@ -354,6 +367,11 @@ struct MobilePlayer: View {
             OfficialPlayer(playback: playback)
                 .frame(width: min(width, available * 16 / 9), height: min(available, width * 9 / 16))
                 .simultaneousGesture(fullscreenSwipe)
+                .overlay(alignment: .topLeading) {
+                    if playback.showCaptionDebug {
+                        CaptionDebugOverlay(info: playback.captionDebug, unit: 0.87).padding(8)
+                    }
+                }
             if let message = playback.notice {
                 Text(message).font(.footnote).foregroundStyle(Color.secondaryText).lineLimit(2).padding(.horizontal)
             }

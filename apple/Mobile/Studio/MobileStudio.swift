@@ -103,19 +103,26 @@ struct MobileStudio: View {
             .onChange(of: editor.stylePage) { _, value in selected = value ? .targetColor : .provider }
             VStack(spacing: 0) {
                 ForEach(editor.stylePage ? StudioField.style : StudioField.service) { field in
-                    Button { selected = field; editor.edit(field) } label: {
-                        HStack(spacing: 8) {
-                            Text(field.rawValue).foregroundStyle(Color.snow).layoutPriority(1)
-                            Spacer(minLength: 4)
-                            if field.isColor {
-                                Circle().fill(CaptionPalette.colors[field.index(editor.draft)]).frame(width: 16, height: 16)
+                    if field == .avoidControls {
+                        Toggle(field.rawValue, isOn: $editor.draft.style.avoidControls)
+                            .tint(Color.seaGlass).foregroundStyle(Color.snow)
+                            .frame(minHeight: 50).padding(.horizontal, 12)
+                            .onChange(of: editor.draft.style.avoidControls) { _, _ in selected = field }
+                    } else {
+                        Button { selected = field; editor.edit(field) } label: {
+                            HStack(spacing: 8) {
+                                Text(field.rawValue).foregroundStyle(Color.snow).layoutPriority(1)
+                                Spacer(minLength: 4)
+                                if field.isColor {
+                                    Circle().fill(CaptionPalette.colors[field.index(editor.draft)]).frame(width: 16, height: 16)
+                                }
+                                Text(field.value(editor.draft)).lineLimit(1).truncationMode(.middle)
+                                    .foregroundStyle(field == selected ? Color.seaGlass : Color.secondaryText)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.quiet)
                             }
-                            Text(field.value(editor.draft)).lineLimit(1).truncationMode(.middle)
-                                .foregroundStyle(field == selected ? Color.seaGlass : Color.secondaryText)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.quiet)
-                        }
-                        .frame(minHeight: 50).padding(.horizontal, 12).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                            .frame(minHeight: 50).padding(.horizontal, 12).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
                     if field != (editor.stylePage ? .transparency : .language) { Divider().padding(.horizontal, 12) }
                 }
             }.background(Color.videoTile.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
@@ -185,7 +192,7 @@ private struct MobileStudioPrompt: View {
                             Button("清除凭证", role: .destructive, action: editor.clearKey)
                         }
                     case .reset:
-                        question("恢复默认字幕样式？", "重置颜色、字号、位置和透明度。翻译服务与密钥保持不变。") {
+                        question("恢复默认字幕样式？", "重置颜色、字号、位置、控件避让和透明度。翻译服务与密钥保持不变。") {
                             Button("恢复默认", action: editor.resetStyle)
                         }
                     case .discard:

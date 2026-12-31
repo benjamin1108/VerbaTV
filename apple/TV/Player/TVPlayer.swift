@@ -283,7 +283,7 @@ struct TVPlayer: View {
     }
 
     private var tools: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             item("info", "info.circle", "视频信息", "简介") { nav.push(.details(clip)) }
             item("comments", "bubble.left.and.bubble.right", "评论", "评论") { nav.push(.comments(clip)) }
             if !playback.chapters.isEmpty {
@@ -294,6 +294,9 @@ struct TVPlayer: View {
                         playback.seekChapter(chapters[i])
                     }
                 }
+            }
+            item("captionDebug", "text.magnifyingglass", "字幕调试", "字幕调试", selected: playback.showCaptionDebug) {
+                playback.showCaptionDebug.toggle()
             }
             item("diagnostics", "chart.bar", "播放信息", "播放信息", selected: playback.showDiagnostics) {
                 playback.showDiagnostics.toggle()

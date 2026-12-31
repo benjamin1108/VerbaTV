@@ -117,6 +117,12 @@ struct CaptionStyle: Codable, Equatable {
     var sourceSize = 2
     var placement = 0
     var transparency = 60
+    // 旧账号没有此字段，沿用自动避让。
+    private var controlsAvoidance: Bool?
+    var avoidControls: Bool {
+        get { controlsAvoidance ?? true }
+        set { controlsAvoidance = newValue ? nil : false }
+    }
 }
 
 struct Profile: Codable, Equatable {

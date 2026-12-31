@@ -90,6 +90,10 @@ import UIKit
     private var skipEnd: Double?
     @Published private(set) var intended = true
     @Published var showDiagnostics = false
+    @Published var showCaptionDebug = false {
+        didSet { updateCaptionDebug() }
+    }
+    @Published private(set) var captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
     @Published private(set) var stats = PlaybackStats()
     var qualitySummary: String { stats.quality }
     private var lastStatsTime = 0.0
@@ -708,32 +712,46 @@ import UIKit
         source = ""
         translation = ""
         let ai = profile.configured && selectedTrack == nil
+        captionDebug = CaptionDebugInfo("AI 字幕", movie?.live == true ? "直播不可用" :
+            ai || selectedTrack != nil ? "加载中" : profile.mode == .off ? "已关闭" : "未配置")
         guard let movie, !movie.live, ai || selectedTrack != nil else { return }
         let list = movie.captions.compactMap(CaptionSource.init)
         subtitleTask = Task {
             do {
                 guard let (track, raw) = try await CaptionSource.select(list, manual: selectedTrack) else {
-                    if ai { show("此视频没有可用的英文字幕") }
+                    try Task.checkCancellation()
+                    captionDebug = CaptionDebugInfo("暂无字幕", ai ? "无英文轨" : "无可用轨道")
+                    if ai && !showCaptionDebug { show("此视频没有可用的英文字幕") }
                     return
                 }
                 let lines = ai ? await Task.detached { Speech.prepare(raw, asr: track.asr) }.value : raw
                 try Task.checkCancellation()
                 let clock = CaptionClock(lines)
-                captionClock = clock
                 if ai {
                     await CaptionDisk.shared.pruneIssues()
                     try Task.checkCancellation()
-                    await clock.begin(clip.id, kind: track.identity, p: profile)
                 }
-            } catch { if !Task.isCancelled { show(error.localizedDescription) } }
+                captionClock = clock
+                if ai { await clock.begin(clip.id, kind: track.identity, p: profile) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                captionDebug = CaptionDebugInfo("字幕", "加载失败", warning: true)
+                if !showCaptionDebug { show(error.localizedDescription) }
+            }
         }
+    }
+    private func updateCaptionDebug() {
+        guard showCaptionDebug, let clock = captionClock else { return }
+        let info = clock.debugInfo()
+        if captionDebug != info { captionDebug = info }
     }
     private func renderCaptions() {
         guard let clock = captionClock else { return }
         let frame = clock.read(Int(position * 1000))
         if source != frame.0 { source = frame.0 }
         if translation != frame.1 { translation = frame.1 }
-        if let message = clock.notice() { show(message) }
+        updateCaptionDebug()
+        if let message = clock.notice(), !showCaptionDebug { show(message) }
     }
     func show(_ text: String) {
         noticeTask?.cancel()
@@ -774,6 +792,7 @@ import UIKit
         stream = nil
         captionClock?.leave()
         captionClock = nil
+        captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
         movie = nil
     }
     func stop() {

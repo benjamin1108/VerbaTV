@@ -1,5 +1,19 @@
 import Foundation
 
+struct CaptionDebugInfo: Equatable {
+    let current: String
+    let detail: String
+    let percent: Int?
+    let warning: Bool
+
+    init(_ current: String, _ detail: String, _ percent: Int? = nil, warning: Bool = false) {
+        self.current = current
+        self.detail = detail
+        self.percent = percent
+        self.warning = warning
+    }
+}
+
 struct Timeline {
     let cues: [Cue]
     private let prefix: [Int]
@@ -72,6 +86,25 @@ struct Timeline {
         if let proof { TranslationQueue.shared.leave(proof) }
         preview = nil
         proof = nil
+    }
+    func debugInfo() -> CaptionDebugInfo {
+        guard !timeline.cues.isEmpty else { return CaptionDebugInfo("暂无字幕", "无可用台词") }
+        guard let proof, let preview else {
+            return CaptionDebugInfo(visibleFrame.0.isEmpty ? "字幕间隙" : "原文", "原生字幕")
+        }
+        let current: String
+        if let index = window.displayedIndex, !visibleFrame.1.isEmpty {
+            let job = window.reviewing ? proof : preview
+            let origin = job.cachedIndices.contains(index) ? "本地缓存" : "在线"
+            current = (window.reviewing ? "精翻" : "初翻") + " · " + origin
+        } else {
+            current = visibleFrame.0.isEmpty ? "字幕间隙" : "原文"
+        }
+        let status = proof.debugInfo(current: current)
+        if preview.stopped, !visibleFrame.0.isEmpty, visibleFrame.1.isEmpty, !status.warning, !proof.complete {
+            return CaptionDebugInfo(current, preview.rejected ? "初翻授权失败" : "初翻已停", status.percent, warning: true)
+        }
+        return status
     }
     func notice() -> String? {
         if let proof, proof.complete {

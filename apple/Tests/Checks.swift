@@ -143,6 +143,34 @@ struct Checks {
             "changed source")
         require(await disk.open(video, "en", p, cues, review: false).1 == [nil, nil], "proof isolation")
         let queue = TranslationQueue.shared
+        // 暂停网络调度，分别模拟命中缓存和同一句播放中收到精翻。
+        queue.cooldown = .distantFuture
+        let clock = CaptionClock(cues)
+        await clock.begin(video, kind: "en", p: p)
+        for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
+        require(clock.read(100).1 == "一起" && clock.debugInfo() == CaptionDebugInfo("精翻 · 本地缓存", "完成", 100),
+                "cached proof and progress")
+        clock.leave()
+        let (draftLog, _) = await disk.open(video, "preview", p, cues, review: false)
+        defer { try? FileManager.default.removeItem(at: draftLog.url) }
+        await disk.append(draftLog, first: 0, phrases: [Phrase(text: "初稿"), Phrase(text: "第二句")])
+        let live = CaptionClock(cues)
+        await live.begin(video, kind: "preview", p: p)
+        for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
+        require(live.read(100).1 == "初稿" && live.debugInfo().current == "初翻 · 本地缓存", "cached preview")
+        let active = queue.jobs[0]
+        let journal = active.journal
+        active.journal = nil
+        active.accept(0, [Phrase(text: "一"), Phrase(text: "二")])
+        active.journal = journal
+        require(live.read(505).1 == "初稿" && live.debugInfo() == CaptionDebugInfo("初翻 · 本地缓存", "完成", 100),
+                "progress must not relabel held preview")
+        require(live.read(510).1 == "二" && live.debugInfo().current == "精翻 · 在线", "new proof at boundary")
+        live.leave()
+        queue.reset()
+        require(TranslationJob.estimate(elapsed: 8, received: 8, remaining: 80, waiting: 0) == "约剩 1:20", "ETA")
+        require(TranslationJob.estimate(elapsed: 1, received: 2, remaining: 80, waiting: 0) == "估算中", "early ETA")
+        require(TranslationJob.estimate(elapsed: 8, received: 8, remaining: 80, waiting: 16) == "等待返回", "slow reply")
         for i in 0...5 {
             let job = TranslationJob("\(i)", "manual", p, cues, review: true)
             queue.focus(job)
@@ -172,10 +200,14 @@ struct Checks {
         let batch = TranslationBatch(cues: cues, first: 0, count: 2, review: false)
         fast.failed(InvalidReply("missing_1", [Phrase(text: "一"), nil]), batch)
         require(fast.lines[0]?.text == "一" && fast.pending == IndexSet(integer: 1) && fast.batchSize == 2, "repair")
+        fast.journal = log
         fast.failed(HTTPFailure(status: 429, retry: 60), batch)
         require(queue.cooldown.timeIntervalSinceNow > 58, "429 cooldown")
+        let retry = fast.debugInfo(current: "原文")
+        require(retry.warning && retry.percent == 50 && retry.detail.hasPrefix("429 "), "throttle status")
         fast.failed(HTTPFailure(status: 403), batch)
         require(fast.rejected && fast.stopped, "permanent error")
+        require(fast.debugInfo(current: "原文") == CaptionDebugInfo("原文", "403 已停", 50, warning: true), "rejected status")
         queue.reset()
         print("PASS profile isolation, provider pagination, journal, queue retention, throttling and rejection")
     }

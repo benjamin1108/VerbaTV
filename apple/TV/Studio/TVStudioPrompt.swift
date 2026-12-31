@@ -33,7 +33,7 @@ struct TVStudioPrompt: View {
                     heading("清除 \(editor.draft.provider.label) 的凭证？", "保存后，当前账号下该服务的密钥和模型选择将一并清除。其他服务不受影响。")
                     HStack { action("保留", true, editor.cancel); action("清除凭证", false, editor.clearKey) }
                 case .reset:
-                    heading("恢复默认字幕样式？", "还原字幕颜色、字号、位置和背景透明度。当前翻译服务、模型与密钥不会改变。")
+                    heading("恢复默认字幕样式？", "还原字幕颜色、字号、位置、控件避让和背景透明度。当前翻译服务、模型与密钥不会改变。")
                     HStack { action("恢复默认", true, editor.resetStyle); action("取消", false, editor.cancel) }
                 case .discard:
                     heading("保存本次修改？", "保存后，当前账号的模型、凭证和字幕样式将在这台电视上生效。")
