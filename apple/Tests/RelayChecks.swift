@@ -9,6 +9,11 @@ private final class TestOrigin: @unchecked Sendable {
     private let queue = DispatchQueue(label: "verba.tests.relay")
     private var pending: CheckedContinuation<URL, Error>?
     private var didTruncate = false
+    private var interruptions = 0
+    private var coalesced = [Range<Int>]()
+    private var seekOffsets = [Int]()
+    var seenDuringSeek: [Int] { queue.sync { seekOffsets } }
+    var lectureReads: [Range<Int>] { queue.sync { coalesced } }
     private var audioOffsets = [Int]()
     var requestedAudioOffsets: [Int] { queue.sync { audioOffsets } }
 
@@ -64,13 +69,15 @@ private final class TestOrigin: @unchecked Sendable {
             }
             let audio = raw.hasPrefix("get /audio-refusal ")
             if audio { self.audioOffsets.append(range.start) }
-            if raw.hasPrefix("get /deny") || (audio && range.start > 0) {
+            let laterVideo = raw.hasPrefix("get /later-video ") && range.start > 0
+            if raw.hasPrefix("get /deny") || laterVideo || (audio && range.start > 0) {
                 let reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
                 return
             }
             let lo = range.start
             let hi = min(range.end ?? self.bytes.count, self.bytes.count)
+            if raw.hasPrefix("get /lecture ") { self.coalesced.append(lo..<hi) }
             let bad = raw.hasPrefix("get /wrong") && lo == 2 * RelayWindow.mib && hi == 4 * RelayWindow.mib
             let contentRange = "bytes \(bad ? lo + 1 : lo)-\(hi - 1)/\(self.bytes.count)"
             let header = "HTTP/1.1 206 Partial Content\r\nContent-Range: \(contentRange)\r\nContent-Length: \(hi - lo)\r\nConnection: close\r\n\r\n"
@@ -79,6 +86,21 @@ private final class TestOrigin: @unchecked Sendable {
             if raw.hasPrefix("get /short"), !self.didTruncate, data.count > 131072 {
                 self.didTruncate = true
                 data = data.prefix(131072)
+            }
+            if raw.hasPrefix("get /broken "), lo < 262144, self.interruptions < 2 {
+                self.interruptions += 1
+                data = data.prefix(131072)
+            }
+            if raw.hasPrefix("get /seek-priority ") {
+                self.seekOffsets.append(lo)
+                // Reproduce an old response arriving while the new, distant
+                // video range is still in flight. Keep both readers attached.
+                let payload = Data(header.utf8) + data
+                let delay = lo == 0 ? 160 : lo == 9 * RelayWindow.mib ? 500 : 1
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(delay)) {
+                    conn.send(content: payload, isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+                }
+                return
             }
             let overlap = raw.hasPrefix("get /overlap") && (lo == 0 || lo == 4 * RelayWindow.mib)
             let pause = lo == 0 && data.count > 256 * 1024
@@ -359,6 +381,75 @@ extension Checks {
         require(ordered == origin.bytes && progress.sample.peak >= 2 && progress.sample.peak <= 3,
                 "valid advancing ranges must still overlap and arrive in order")
         print("PASS paced requests retain concurrent delivery after validated response")
+        let priority = try DirectStreamRelay(video: url.appendingPathComponent("seek-priority"), audio: nil,
+                                              userAgent: "Test", bitrate: 30_117_644, concurrency: 3, paceVideo: true)
+        let moving = try await priority.start()
+        defer { priority.stop() }
+        async let oldRead = read(moving.video, range: "bytes=0-")
+        for _ in 0..<100 where origin.seenDuringSeek.isEmpty { try await Task.sleep(for: .milliseconds(3)) }
+        async let newRead = read(moving.video, range: "bytes=9437184-")
+        for _ in 0..<100 where origin.seenDuringSeek.count < 2 { try await Task.sleep(for: .milliseconds(3)) }
+        try await Task.sleep(for: .milliseconds(300))
+        require(origin.seenDuringSeek == [0,9 * unit] && priority.sample.videoBytes >= 2 * unit,
+                "no stale video refill after a newer seek starts")
+        let (oldBody,newBody) = try await (oldRead,newRead)
+        require(oldBody.0 == origin.bytes && newBody.0 == origin.bytes.suffix(from:9*unit) &&
+                priority.sample.peak >= 2 && priority.sample.peak <= 3,
+                "the earlier reader can resume when the seeker finishes")
+        print("PASS active seek owns new video reads until its socket closes")
+        let lecture = try DirectStreamRelay(video:url.appendingPathComponent("lecture"), audio:nil, userAgent:"Test", bitrate:2_411_104, paceVideo:true)
+        let screen = try await lecture.start(prepareTracks:true)
+        defer { lecture.stop() }
+        try await Task.sleep(for:.milliseconds(300))
+        require(lecture.sample.videoBytes <= 4 * unit, "an unattached decoder bounds its input")
+        let (content, reply) = try await read(screen.video,range:"bytes=0-")
+        require(reply.statusCode == 206 && content == origin.bytes &&
+                origin.lectureReads == [0..<(8*unit), (8*unit)..<origin.bytes.count],
+                "uninterrupted tvOS single-lane playback must not reopen at 4 MiB")
+        let (rewind,_) = try await read(screen.video, range:"bytes=5242880-")
+        require(rewind == origin.bytes.suffix(from:5*unit) && lecture.sample.videoRequests == 2,
+                "the continuous path retains verified seek data")
+        print("PASS bounded continuous single-lane playback across 4 MiB and cached rewind")
+        let overlapping = try DirectStreamRelay(video: url.appendingPathComponent("overlap"), audio: nil,
+                                                userAgent: "Test", bitrate: 2_411_104, paceVideo: true)
+        let move = try await overlapping.start()
+        defer { overlapping.stop() }
+        let previous = Task { try await read(move.video, range: "bytes=0-") }
+        for _ in 0..<100 where overlapping.sample.videoBytes == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        require(overlapping.sample.active == 1, "overlap begins on an active stream")
+        let (suffix,_) = try await read(move.video, range: "bytes=9437184-")
+        previous.cancel()
+        _ = await previous.result
+        require(suffix == origin.bytes.suffix(from: 9 * unit) && overlapping.sample.peak == 1,
+                "late seek takes the occupied lane before the old reader closes")
+        print("PASS pending single-lane video yields to a tail seek")
+        let denied = try DirectStreamRelay(video: url.appendingPathComponent("later-video"), audio: url,
+                                           userAgent: "Test", bitrate: 2_411_104, paceVideo: true)
+        let deniedURLs = try await denied.start()
+        defer { denied.stop() }
+        if let (prefix, _) = try? await read(deniedURLs.video, range: "bytes=0-") {
+            require(prefix == origin.bytes.prefix(8 * unit), "only deliver the accepted video prefix")
+        }
+        let (_,blocked) = try await read(deniedURLs.video, range: "bytes=0-")
+        let (_,sound) = try await read(deniedURLs.audio!, range: "bytes=0-")
+        let refusal = denied.sample
+        require(blocked.statusCode == 403 && sound.statusCode == 403 && refusal.refused == 403 &&
+                refusal.failedRequest?.offset == 8 * unit && refusal.failedRequest?.video == true &&
+                refusal.videoRequests == 2 && refusal.audioRequests == 0 && refusal.videoBytes == 8 * unit &&
+                refusal.retries == 0 && refusal.fallbacks == 0 && refusal.active == 0,
+                "a later video refusal is terminal for all readers, including cached rewind")
+        print("PASS a later video 403 stops the session, no retry, no cache replay")
+        let broken = try DirectStreamRelay(video:url.appendingPathComponent("broken"), audio:nil,
+                                           userAgent:"Test",bitrate:30_117_644,concurrency:3,paceVideo:true)
+        let retry = try await broken.start()
+        defer { broken.stop() }
+        _ = try? await read(retry.video,range:"bytes=0-")
+        require(broken.sample.retries == 1 && broken.sample.limit == 3 && broken.sample.fallbacks == 0,
+                "a repeated transport interruption does not disable valid byte ranges")
+        let (reconnected,_) = try await read(retry.video,range:"bytes=262144-")
+        require(reconnected == origin.bytes.suffix(from:262144) && broken.sample.peak >= 2,
+                "a new reader after a broken transfer can still use parallel validated ranges")
+        print("PASS repeated transport interruption preserves range mode and parallelism")
         print("PASS parallel audio/video startup, early and late attachment, partial cache hits and short first ranges")
         print("PASS bounded parallel relay, ordered audio/video, tail, seek cache, HEAD, truncation, offset fallback and refusal")
     }

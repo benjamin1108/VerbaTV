@@ -170,6 +170,7 @@ struct RelaySample {
     }
     var rejection: String? {
         guard let failure else { return nil }
+        if failure == 403 { return "媒体服务器拒绝了这次\(failedTrack)请求（HTTP 403）" }
         return "\(failedTrack)请求失败（HTTP \(failure)）"
     }
     var lastTransportError = 0

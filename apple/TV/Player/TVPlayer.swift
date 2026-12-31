@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 struct TVPlayer: View {
@@ -11,6 +12,7 @@ struct TVPlayer: View {
     @State private var origin = "play"
     @State private var lastPrimary = "play"
     @State private var lastTool = "info"
+    @State private var priorIdleTimer: Bool?
     @State private var fill = false
     @State private var controls = false
     @State private var menu: ChoiceMenu?
@@ -65,6 +67,12 @@ struct TVPlayer: View {
             }
         }
         .ignoresSafeArea()
+        // MPV renders to Metal without an AVPlayer layer to manage the
+        // tvOS screensaver. Keep the display awake across seeks and refills,
+        // but restore the app's previous state on pause, failure or exit.
+        .onChange(of: playback.mpv != nil && playback.intended && playback.error == nil,
+                  initial: true) { _, active in keepScreenAwake(active) }
+        .onDisappear { keepScreenAwake(false) }
         .onPlayPauseCommand { if interactive { toggle() } }
         .onExitCommand {
             guard nav.panel == nil, model.player === playback else { return }
@@ -107,6 +115,17 @@ struct TVPlayer: View {
             guard controls, interactive, playback.playing else { return }
             try? await Task.sleep(for: .seconds(browse.options.autoHide))
             if !Task.isCancelled, interactive, playback.playing { hide() }
+        }
+    }
+
+    private func keepScreenAwake(_ active: Bool) {
+        if active {
+            guard priorIdleTimer == nil else { return }
+            priorIdleTimer = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+        } else if let previous = priorIdleTimer {
+            UIApplication.shared.isIdleTimerDisabled = previous
+            priorIdleTimer = nil
         }
     }
 

@@ -9,7 +9,7 @@ extension Playback {
             let snap = engine.snapshot()
             if let sample = relay?.sample, let reason = sample.rejection,
                snap.failed || snap.eof || pendingJump != nil || !firstFrame || (intended && -stall.timeIntervalSinceNow > 2) {
-                failure(VerbaError(reason + "，请重试。"))
+                failure(VerbaError(reason + (sample.refused == nil ? "，请重试。" : "，已停止请求。")))
                 return
             }
             if snap.failed {

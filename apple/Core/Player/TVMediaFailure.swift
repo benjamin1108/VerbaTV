@@ -43,6 +43,7 @@ struct TVMediaTracks: Encodable {
 }
 
 struct TVMediaFailure: Encodable {
+    let recordedAt = Int(Date().timeIntervalSince1970)
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     let tracks: TVMediaTracks
     let request: RelayRefusal

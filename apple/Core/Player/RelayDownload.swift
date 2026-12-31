@@ -9,6 +9,9 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var clients = [ObjectIdentifier: RelayDownload]()
     private var stopped = false
     private var waiting = [ObjectIdentifier]()
+    // FFmpeg keeps the old socket until the seek response is accepted.
+    // Only the newest video reader may ask the origin for additional data.
+    private var videoReaders = [ObjectIdentifier]()
     private var prepared = [ObjectIdentifier: RelayDownload]()
 
     // Keep at most one validated first block per track until the local reader
@@ -48,6 +51,9 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
         conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak client] _, _, done, error in
             if done || error != nil { client?.readerClosed() }
         }
+        if window.paceVideo, request.httpMethod == "GET", range != nil {
+            videoReaders.append(ObjectIdentifier(client))
+        }
         client.connect(conn, request: request)
     }
 
@@ -72,7 +78,18 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
         return true
     }
 
+    fileprivate func canRefill(_ reader: RelayDownload) -> Bool {
+        guard reader.window.paceVideo, let newest = videoReaders.last else { return true }
+        return newest == ObjectIdentifier(reader)
+    }
+
     fileprivate func remove(_ client: RelayDownload) {
+        let id = ObjectIdentifier(client)
+        let wasNewest = videoReaders.last == id
+        videoReaders.removeAll { $0 == id }
+        if wasNewest, !stopped, let prior = videoReaders.last {
+            clients[prior]?.resumeWhenFree()
+        }
         waiting.removeAll { $0 == ObjectIdentifier(client) }
         clients[ObjectIdentifier(client)] = nil
         let key = ObjectIdentifier(client.window)
@@ -82,9 +99,9 @@ final class RelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
     // During a seek FFmpeg may keep the old socket open until the new
     // response arrives. Give up speculative work before borrowing a lane.
     fileprivate func prioritize(_ reader: RelayDownload) {
-        guard reader.video, reader.window.limit > 1, meter.read().active >= reader.window.limit else { return }
+        guard reader.video, meter.read().active >= reader.window.limit else { return }
         for other in clients.values where other !== reader && other.window === reader.window {
-            if other.yieldLookahead() { break }
+            if other.yieldLookahead() || other.yieldStream() { break }
         }
     }
 
@@ -157,6 +174,13 @@ private final class RelayDownload: @unchecked Sendable {
     private var suspended = false
     private var parallel = false
     private var resumedRange: Range<Int>?
+    private var tookPriority = false
+    // MPV asks for an open-ended range for normal playback. In the
+    // single automatic video lane two consecutive blocks fit the same
+    // 8 MiB budget. Stream this bounded read through the small seek cache.
+    private var coalescing: Bool {
+        window.paceVideo && window.limit == 1 && requested?.end == nil && parallel
+    }
     private var nextAudioRead = 0.0
     private var orphanedAudio = false
     private var waitingForAudio = false
@@ -195,6 +219,21 @@ private final class RelayDownload: @unchecked Sendable {
         close()
     }
 
+    // FFmpeg can wait for the new response before closing its old socket.
+    // Park the old reader at the first missing byte without losing its prefix.
+    func yieldStream() -> Bool {
+        guard coalescing, let block = blocks.first, !block.complete, let span = block.span else { return false }
+        next = span.lowerBound + block.bytes.count
+        block.span = span.lowerBound..<next
+        block.complete = true
+        if window.total != nil { window.store(block.bytes, at: span.lowerBound) }
+        suspended = false
+        owner.discard(block.task.taskIdentifier)
+        block.task.cancel()
+        resumeWhenFree()
+        return true
+    }
+
     func yieldLookahead() -> Bool {
         guard blocks.count > 1, let tail = blocks.last, let span = tail.span,
               !tail.complete, !tail.retried else { return false }
@@ -226,7 +265,7 @@ private final class RelayDownload: @unchecked Sendable {
         guard next < end else { start(original); return }
         if let cached = window.nextCached(from: next, until: end), let total = window.total {
             if cached.lowerBound == next { sendHeader(total: total) }
-        } else if end - next <= window.blockSize && !owner.overlapsAudio(self, next) {
+        } else if end - next <= window.blockSize && !window.paceVideo && !owner.overlapsAudio(self, next) {
             // No speculative requests for small probes, suffix ranges or short tails.
             start(original)
             return
@@ -282,7 +321,11 @@ private final class RelayDownload: @unchecked Sendable {
 
     fileprivate func resumeWhenFree() {
         // Recompute the range after the old task has committed its cache block.
-        session.delegateQueue.underlyingQueue?.async { [weak self] in self?.schedule() }
+        session.delegateQueue.underlyingQueue?.async { [weak self] in
+            guard let self else { return }
+            if self.blocks.isEmpty { self.schedule() }
+            else { self.drain() }
+        }
     }
 
     private func schedule() {
@@ -295,7 +338,8 @@ private final class RelayDownload: @unchecked Sendable {
             let current = owner.meter.read()
             if current.refused != nil { finish(); return }
             let chunk = window.chunkSize(at: next - (requested?.start ?? 0), constrained: constrained ?? true)
-            var upper = next + min(end - next, chunk)
+            let capacity = coalescing ? 2 * chunk : chunk
+            var upper = next + min(end - next, capacity)
             if let cached = window.nextCached(from: next, until: upper) {
                 if cached.lowerBound == next {
                     // Keep cached bytes behind earlier origin blocks and pace
@@ -316,13 +360,19 @@ private final class RelayDownload: @unchecked Sendable {
                 }
                 upper = cached.lowerBound
             }
+            guard owner.canRefill(self) else { return }
             if !blocks.isEmpty && (video ? current.active : current.audioActive) >= window.limit { return }
             // The first response of a new wave may still be outstanding even
             // when the reader delivered many bytes in the preceding wave.
             // Open the next lane only behind a validated, advancing range.
             if window.paceVideo, let previous = blocks.last, !previous.complete,
                previous.bytes.count < 64 * 1024 { return }
-            if blocks.isEmpty && cursor == requested?.start { owner.prioritize(self) }
+            if blocks.isEmpty && !tookPriority {
+                tookPriority = true
+                owner.prioritize(self)
+                // Yielding a streaming reader may have filled the gap.
+                if coalescing { continue }
+            }
             if owner.waitForLane(self, next) || deferAudioRead() || deferVideoRead(bytes: upper - next) { return }
             if !video && window.audioSpacing > 0 {
                 let fraction = Double(upper - next) / Double(window.blockSize)
@@ -393,6 +443,11 @@ private final class RelayDownload: @unchecked Sendable {
             guard data.count <= span.count - block.bytes.count else { fallback(); return }
             let opening = block.bytes.count < 64 * 1024
             block.bytes.append(data)
+            if coalescing {
+                if conn != nil { drain() }
+                regulate(block)
+                return
+            }
             // Refill at the validated origin boundary, before a large single
             // callback fills the local write queue. The very first probe still
             // needs the player to consume 64 KiB (the warm check in schedule).
@@ -444,11 +499,18 @@ private final class RelayDownload: @unchecked Sendable {
         }
         if error != nil || block.bytes.count != span.count {
             guard owner.meter.read().refused == nil else { finish(); return }
+            guard owner.canRefill(self) else { close(); return }
             // A reset before the first payload is common on reused connections.
             // Retry the missing bytes once without discarding healthy parallel work.
             let offset = span.lowerBound + block.bytes.count
             guard offset < span.upperBound, !block.retried,
-                  let index = blocks.firstIndex(where: { $0 === block }) else { fallback(); return }
+                  let index = blocks.firstIndex(where: { $0 === block }) else {
+                // Transport errors are not evidence that the origin ignores
+                // Range. End this reader without permanently disabling the
+                // seek cache, pacing and parallelism for the whole track.
+                close()
+                return
+            }
             owner.meter.update { $0.retries += 1 }
             var req = original
             req.setValue("bytes=\(offset)-\(span.upperBound - 1)", forHTTPHeaderField: "Range")
@@ -475,6 +537,29 @@ private final class RelayDownload: @unchecked Sendable {
         drain()
     }
 
+    // Retain at most one partial cache page plus the local writer's budget.
+    // Only bytes of a validated response already accepted by the reader can
+    // enter the seek cache. Never store an unverified tail after cancellation.
+    private func regulate(_ block: Block) {
+        guard coalescing, !closed, blocks.first === block, var span = block.span else { return }
+        let page = RelayWindow.mib
+        while cursor - span.lowerBound >= page {
+            window.store(Data(block.bytes.prefix(page)), at: span.lowerBound)
+            block.bytes = Data(block.bytes.dropFirst(page))
+            span = span.lowerBound + page..<span.upperBound
+            block.span = span
+        }
+        guard !block.complete else { return }
+        let queued = span.lowerBound + block.bytes.count - cursor + inFlight
+        if queued >= highWater && !suspended {
+            suspended = true
+            block.task.suspend()
+        } else if queued < highWater / 2 && suspended {
+            suspended = false
+            block.task.resume()
+        }
+    }
+
     private func drain() {
         guard conn != nil, !closed else { return }
         while let block = blocks.first, let span = block.span {
@@ -484,13 +569,14 @@ private final class RelayDownload: @unchecked Sendable {
             if offset < block.bytes.count {
                 let upper = min(block.bytes.count, offset + highWater - inFlight)
                 write(block.bytes.subdata(in: offset..<upper))
-                if upper < block.bytes.count { return }
+                if coalescing { regulate(block) }
+                if let rest = block.span, cursor < rest.lowerBound + block.bytes.count { return }
             }
             if !block.complete {
                 block.task.priority = URLSessionTask.highPriority
                 break
             }
-            window.store(block.bytes, at: span.lowerBound)
+            if let rest = block.span { window.store(block.bytes, at: rest.lowerBound) }
             blocks.removeFirst()
         }
         if cursor == end && blocks.isEmpty { finish() }
@@ -500,6 +586,7 @@ private final class RelayDownload: @unchecked Sendable {
     /// At most one downgrade. Never concatenate an unverified full response to
     /// an already delivered prefix, or retry an explicit server refusal.
     private func fallback() {
+        guard owner.canRefill(self) else { close(); return }
         cancelBlocks()
         parallel = false
         window.disable()
@@ -550,10 +637,13 @@ private final class RelayDownload: @unchecked Sendable {
             if error != nil { self.readerClosed(); return }
             self.inFlight -= count
             if self.inFlight < self.highWater / 2 {
-                if self.suspended {
+                if self.suspended && !self.parallel {
                     self.suspended = false
                     self.blocks.first?.task.resume()
-                } else if self.parallel { self.drain() }
+                } else if self.parallel {
+                    self.drain()
+                    if let block = self.blocks.first { self.regulate(block) }
+                }
             }
         })
     }
