@@ -16,19 +16,25 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Private, disposable translation journal. All disk access takes place on the translation worker. */
 final class CaptionCache {
     private static final long FILE_LIMIT = 8 * 1024 * 1024;
     private static final long DIRECTORY_LIMIT = 32 * 1024 * 1024;
+    private static final Pattern SPACES = Pattern.compile("\\s+");
     private final File file;
     private final List<CaptionCue> cues;
     private final String[] keys;
+    private final MessageDigest digest;
+    private final boolean proof;
 
-    private CaptionCache(File file, List<CaptionCue> cues, String[] keys) {
+    private CaptionCache(File file, List<CaptionCue> cues, MessageDigest digest, boolean proof) {
         this.file = file;
         this.cues = cues;
-        this.keys = keys;
+        this.keys = new String[cues.size()];
+        this.digest = digest;
+        this.proof = proof;
     }
 
     private static String hex(byte[] hash) {
@@ -40,28 +46,45 @@ final class CaptionCache {
 
     static CaptionCache open(File directory, String video, String track, TranslationSettings settings,
                              List<CaptionCue> cues) {
+        return open(directory, video, track, settings, cues, false);
+    }
+
+    static CaptionCache open(File directory, String video, String track, TranslationSettings settings,
+                             List<CaptionCue> cues, boolean proof) {
         try {
             // One journal per account, video, source track and translation configuration.
             // A timestamp correction elsewhere in the video must not invalidate this line.
             MessageDigest identity = MessageDigest.getInstance("SHA-256");
-            for (String s : new String[] {"full-context-v1", settings.accountId, video, track, settings.endpoint,
+            for (String s : new String[] {proof ? "rhythm-review-v1" : "full-context-v1", settings.accountId, video, track, settings.endpoint,
                     settings.model, settings.targetLanguage}) add(identity, s);
             String journal = hex(identity.digest());
-            String[] keys = new String[cues.size()];
-            int index = 0;
-            for (CaptionCue cue : cues) {
-                add(identity, cue.text.trim().replaceAll("\\s+", " "));
-                keys[index++] = hex(identity.digest());
-            }
             if (directory.isDirectory() || directory.mkdirs()) {
                 File file = new File(directory, journal + ".cues");
                 prune(directory, file);
-                return new CaptionCache(file, cues, keys);
+                return new CaptionCache(file, cues, identity, proof);
             }
         } catch (NoSuchAlgorithmException | SecurityException ignored) {
             // In-memory translation remains available if the disk cache cannot be opened.
         }
-        return new CaptionCache(null, cues, null);
+        return new CaptionCache(null, cues, null, proof);
+    }
+
+    // 冷启动没有日志时免去全片哈希；部分命中只索引已有初稿的精校记录。
+    private String key(int i, String draft) {
+        if (keys[i] == null) {
+            CaptionCue cue = cues.get(i);
+            add(digest, SPACES.matcher(cue.text.trim()).replaceAll(" "));
+            if (proof) {
+                add(digest, draft);
+                add(digest, String.valueOf(cue.endMs - cue.startMs));
+                add(digest, cue.left == null ? "" : cue.left.text);
+                for (int j = i-2; j <= i+2; j++) {
+                    add(digest, j < 0 || j >= cues.size() ? "" : cues.get(j).text);
+                }
+            }
+            keys[i] = hex(digest.digest());
+        }
+        return keys[i];
     }
 
     private static void add(MessageDigest hash, String value) {
@@ -89,13 +112,17 @@ final class CaptionCache {
         }
     }
 
-    String[] read(int count) {
-        String[] saved = new String[count];
-        if (file == null) return saved;
+    String[] read(int count) { return read(null); }
+
+    String[] read(String[] drafts) {
+        String[] saved = new String[keys.length];
+        if (file == null || !file.isFile()) return saved;
         Map<String, List<Integer>> lookup = new HashMap<>();
         for (int i = 0; i < keys.length; i++) {
-            List<Integer> positions = lookup.get(keys[i]);
-            if (positions == null) lookup.put(keys[i], positions = new java.util.ArrayList<>());
+            if (proof && drafts[i] == null) continue;
+            String key = key(i, proof ? drafts[i] : null);
+            List<Integer> positions = lookup.get(key);
+            if (positions == null) lookup.put(key, positions = new java.util.ArrayList<>());
             positions.add(i);
         }
         readFile(file, saved, lookup);
@@ -144,15 +171,21 @@ final class CaptionCache {
         }
     }
 
-    synchronized void append(int index, String translated) {
-        if (file == null) return;
-        JSONArray row = new JSONArray().put(keys[index]).put(cues.get(index).startMs).put(translated);
-        byte[] bytes = ("\n" + row).getBytes(StandardCharsets.UTF_8);
-        if (file.length() + bytes.length > FILE_LIMIT) return;
-        try (FileOutputStream output = new FileOutputStream(file, true)) {
-            output.write(bytes);
-        } catch (IOException ignored) {
+    boolean append(int index, String translated) { return append(index, translated, null); }
+
+    synchronized boolean append(int index, String translated, String draft) {
+        if (file == null) return false;
+        try {
+            JSONArray row = new JSONArray().put(key(index, draft)).put(cues.get(index).startMs).put(translated);
+            byte[] bytes = ("\n" + row).getBytes(StandardCharsets.UTF_8);
+            if (file.length() + bytes.length > FILE_LIMIT) return false;
+            try (FileOutputStream output = new FileOutputStream(file, true)) {
+                output.write(bytes);
+            }
+            return true;
+        } catch (IOException | SecurityException ignored) {
             // The track already has the translated lines in memory.
+            return false;
         }
     }
 }

@@ -12,14 +12,23 @@ final class CaptionText {
             + "(?:\\s+(?:plays?|playing|starts?|stops?|continues?|fades?(?: out| in)?|ends?|swells?|in the background))?\\s*[.!]?[\\])）】〉]"
             + "|[\\[(（【〈]\\s*(?:背景|轻柔的?|轻快的?|舒缓的?|欢快的?|优美的?|观众|现场|片头|片尾|純|纯)?(?:音乐|音樂|乐曲|配乐|配樂|掌声|掌聲|鼓掌|笑声|笑聲|大笑|欢呼声?|歡呼聲?|静音|无声|音效|听不清|杂音)(?:声|聲|响起|響起|播放中?|渐弱|继续)?\\s*[。！]?[\\])）】〉]");
     private static final Pattern SPACES = Pattern.compile("[\\s\\u00a0\\u200b]+");
+    private static final Pattern PUNCTUATION = Pattern.compile("[-–—>\\s.,。…!?！？:：]*");
     private static final Pattern STOP = Pattern.compile("(?<![.。])[.。](?=[’”）\\x22']*$)");
     private static final Pattern INITIALS = Pattern.compile(".*(?:[A-Za-z]\\.){2,}$");
 
     static String speech(String source) {
         if (source == null || source.isEmpty()) return "";
+        boolean clean = true, spoken = false;
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if ("[(（【〈♪♫".indexOf(c) >= 0 || c < ' ' || c == '\u00a0' || c == '\u200b'
+                    || c == ' ' && i > 0 && source.charAt(i-1) == ' ') { clean = false; break; }
+            if (Character.isLetterOrDigit(c)) spoken = true;
+        }
+        if (clean && spoken) return source.trim();
         String text = SOUND.matcher(source).replaceAll(" ").replace('♪', ' ').replace('♫', ' ');
         text = SPACES.matcher(text).replaceAll(" ").trim();
-        return text.matches("[-–—>\\s.,。…!?！？:：]*") ? "" : text;
+        return PUNCTUATION.matcher(text).matches() ? "" : text;
     }
 
     static String display(String source) {

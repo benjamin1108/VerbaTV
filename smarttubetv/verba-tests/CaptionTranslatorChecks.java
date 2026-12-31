@@ -4,9 +4,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.net.URL;
@@ -28,8 +31,9 @@ public final class CaptionTranslatorChecks {
     private static final TranslationSettings SETTINGS = new TranslationSettings("https://example.test/v1",
             "fixture-key", "test-model", "简体中文", TranslationSettings.BILINGUAL);
     private static final List<Fixture> calls = new CopyOnWriteArrayList<>();
+    private static final List<Fixture> reviews = new CopyOnWriteArrayList<>();
     private static volatile int status = 200;
-    private static volatile boolean block, truncate;
+    private static volatile boolean block, truncate, rejectOne, rejectEight;
     private static File cache;
 
     private static final class Fixture extends HttpsURLConnection {
@@ -38,6 +42,7 @@ public final class CaptionTranslatorChecks {
         final CountDownLatch finished = new CountDownLatch(1);
         final long started = System.nanoTime();
         String input, target;
+        boolean review;
 
         Fixture(URL url) { super(url); }
         public void connect() {}
@@ -53,7 +58,8 @@ public final class CaptionTranslatorChecks {
                 JSONObject body = new JSONObject(sent.toString("UTF-8"));
                 input = body.getJSONArray("messages").getJSONObject(1).getString("content");
                 target = input.substring(input.lastIndexOf(':') + 1).trim();
-                calls.add(this);
+                review = input.contains("Review ONLY these IDs");
+                (review ? reviews : calls).add(this);
                 return status;
             } catch (Exception e) { throw new IOException(e); }
         }
@@ -65,6 +71,12 @@ public final class CaptionTranslatorChecks {
                     for (int i = Integer.parseInt(pair[0]); i <= Integer.parseInt(pair[pair.length - 1]); i++) ids.add(i);
                 }
                 int id = ids.get(0);
+                if (review) {
+                    JSONArray rows = new JSONArray();
+                    for (int i : ids) rows.put(new JSONArray().put(i).put(rejectEight && i < 8 ? "错误" : i == 0 ? "="
+                            : rejectOne && i == 1 ? "数字丢失" : "精校" + i));
+                    return bytes(delta(new JSONObject().put("cues", rows).toString()) + "data: [DONE]\n\n");
+                }
                 String prefix = delta("{\"cues\":[[" + id + ",\"译") + delta(id + "\"]");
                 if (truncate) return bytes(prefix + delta(",[1,\"半条") + "data: [DONE]\n\n");
                 StringBuilder rest = new StringBuilder();
@@ -121,7 +133,7 @@ public final class CaptionTranslatorChecks {
             t.setTrack("hour", "en", cues, SETTINGS, 3600000);
             waitFor(t, 900000, f -> f.translation.equals("译180"));
             t.displayAt(900000);
-            check(t.debugInfo().current.equals("单轮译文 · 在线") && t.debugInfo().percent.equals("0%"), "Live cue");
+            check(t.debugInfo().current.equals("初翻 · 在线") && t.debugInfo().percent.equals("0%"), "Live draft");
             Fixture first = calls.get(0);
             check(first.target.equals("180-719 0-179") && first.input.contains("Dialogue 719")
                     && first.input.contains("\"Dialogue 0\""), "One hour, full context, playhead first");
@@ -131,13 +143,100 @@ public final class CaptionTranslatorChecks {
             check(first.finished.await(2, TimeUnit.SECONDS) && calls.size() == 1, "One request for 60 minutes");
             t.setTrack("hour", "en", cues, SETTINGS, 3600000);
             waitFor(t, 0, f -> f.translatedCount == 720);
-            t.displayAt(0);
-            check(t.debugInfo().current.contains("本地缓存") && t.debugInfo().percent.equals("100%")
-                    && t.debugInfo().detail.equals("完成"), "Cached cue and progress");
+            waitFor(t, 0, f -> !t.displayAt(0).translation.isEmpty());
+            check(t.debugInfo().current.contains("本地缓存") && !t.debugInfo().percent.equals("100%"),
+                    "Cached drafts do not count as completed reviews");
             check(t.update(3599000).translation.equals("译719") && calls.size() == 1, "Complete journal, no rebilling");
         }
         calls.clear();
         block = false;
+    }
+
+    private static void proof() throws Exception {
+        reviews.clear();
+        List<CaptionCue> cues = track(4);
+        CaptionCache drafts = CaptionCache.open(cache, "review", "en", SETTINGS, cues);
+        for (int i = 0; i < cues.size(); i++) drafts.append(i, "译" + i);
+        rejectOne = true;
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            t.setTrack("review", "en", cues, SETTINGS, 20000);
+            waitFor(t, 0, f -> t.debugInfo().percent.equals("75%"));
+            check(t.displayAt(5000).translation.equals("译1") && t.debugInfo().current.startsWith("初翻"),
+                    "Reject an incorrect number, retain the draft");
+            check(reviews.size() == 1 && reviews.get(0).input.contains("\"译1\"")
+                    && reviews.get(0).input.contains("Dialogue 1"), "Review must see both source and draft");
+            rejectOne = false;
+            waitFor(t, 5000, f -> t.debugInfo().percent.equals("100%"));
+            check(t.displayAt(5000).translation.equals("译1") && t.debugInfo().current.startsWith("初翻"),
+                    "A new proof must not change a paused screen");
+            check(reviews.size() == 2 && reviews.get(1).target.equals("1"), "Retry only the failed row");
+            check(t.displayAt(10000).translation.equals("精校2") && t.debugInfo().current.equals("精校 · 本地缓存"),
+                    "Next screen uses proof");
+            check(t.displayAt(5000).translation.equals("精校1"), "Rewind picks up late proof");
+            check(t.displayAt(0).translation.equals("译0") && t.debugInfo().current.startsWith("精校"),
+                    "Explicitly approved draft");
+            check(reviews.get(1).finished.await(2, TimeUnit.SECONDS), "Journal flushed");
+            t.setTrack("review", "en", cues, SETTINGS, 20000);
+            waitFor(t, 5000, f -> t.debugInfo().percent.equals("100%"));
+            check(t.displayAt(5000).translation.equals("精校1") && t.debugInfo().current.equals("精校 · 本地缓存")
+                    && calls.isEmpty() && reviews.size() == 2, "No duplicate billing for cached proofs");
+        }
+    }
+
+    private static void terminal() throws Exception {
+        calls.clear();
+        reviews.clear();
+        File audit = new File(cache,"trace");
+        CaptionAudit.use(audit);
+        List<CaptionCue> cues = track(208);
+        CaptionCache drafts = CaptionCache.open(cache,"terminal","en",SETTINGS,cues);
+        CaptionCache proofs = CaptionCache.open(cache,"terminal","en",SETTINGS,cues,true);
+        for (int i = 0; i < cues.size(); i++) {
+            drafts.append(i, "译"+i);
+            if (i >= 8) proofs.append(i, "精校"+i, "译"+i);
+        }
+        rejectEight = true;
+        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+            t.setTrack("terminal","en",cues,SETTINGS,1040000,cues);
+            waitFor(t,0,f -> t.debugInfo().percent.equals("96%") && !reviews.isEmpty());
+            waitFor(t,0,f -> {
+                check(!t.debugInfo().warning, "Row rejection must not show a network retry warning");
+                return t.debugInfo().percent.equals("100%");
+            });
+            t.displayAt(0);
+            check(t.debugInfo().current.equals("初翻 · 本地缓存")
+                    && t.debugInfo().detail.equals("精校 200 句 · 初翻 8 句"), "Terminal fallback counts");
+            t.displayAt(50000);
+            check(t.debugInfo().current.equals("精校 · 本地缓存") && calls.isEmpty()
+                    && reviews.get(1).input.contains("numbers"), "Saved proofs and retry reasons");
+            File[] files = audit.listFiles((d,name) -> name.endsWith(".jsonl"));
+            check(files != null && files.length == 1, "One trace per track");
+            int failed = 0;
+            for (int n=0; n<100 && failed < 24; n++) {
+                Thread.sleep(10);
+                failed = 0;
+                try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(files[0]), "UTF-8"))) {
+                    check(new JSONObject(in.readLine()).getJSONArray("cues").length()==208, "Source snapshot");
+                    check(new JSONObject(in.readLine()).getString("stage").equals("cache"), "Cache snapshot");
+                    String line;
+                    while ((line=in.readLine()) != null) {
+                        JSONObject event = new JSONObject(line);
+                        check(event.getInt("http")==200 && !line.contains(SETTINGS.apiKey), "HTTP status, no credentials");
+                        JSONArray rows = event.getJSONArray("rows");
+                        for (int i=0; i<rows.length(); i++) {
+                            check(rows.getJSONArray(i).getString(4).equals("numbers"), "Record rejection reason");
+                            failed++;
+                        }
+                        if (failed == 24) check(event.getLong("retryMs")==0, "Stop after three attempts");
+                    }
+                }
+            }
+            check(failed==24 && reviews.size()==3, "Eight adjacent failures must finish in three batches");
+        } finally {
+            rejectEight = false;
+            CaptionAudit.use(null);
+            reviews.clear();
+        }
     }
 
     private static void concurrent() throws Exception {
@@ -183,8 +282,10 @@ public final class CaptionTranslatorChecks {
             block = true;
             t.setTrack("seek", "en", track(30), SETTINGS, 150000);
             waitFor(t, 0, f -> f.translatedCount == 1);
+            long seek = System.nanoTime();
             waitFor(t, 100000, f -> f.translation.equals("译20"));
-            check(calls.get(0).finished.getCount() == 0 && calls.get(1).target.equals("20-29 1-19"),
+            check(System.nanoTime() - seek < TimeUnit.MILLISECONDS.toNanos(1400), "Do not wait for stagger on seek");
+            check(calls.get(0).finished.await(2, TimeUnit.SECONDS) && calls.get(1).target.equals("20-23"),
                     "Seek cancels stale stream and keeps prior results");
             t.pause();
             check(calls.get(1).finished.await(2, TimeUnit.SECONDS), "Hide disconnects");
@@ -192,7 +293,9 @@ public final class CaptionTranslatorChecks {
             block = false;
             t.resume();
             waitFor(t, 100000, f -> f.translatedCount == 30);
-            check(calls.get(2).target.equals("21-29 1-19"), "Resume missing IDs only");
+            check(calls.size() == 4 && calls.get(2).target.equals("21-29") && calls.get(3).target.equals("1-19")
+                    && calls.get(2).input.contains("\"Dialogue 0\""),
+                    "Resume just the missing tail with full context, then backfill missing earlier IDs separately");
             calls.clear();
             status = 401;
             t.setTrack("failure", "en", track(3), SETTINGS, 3600001);
@@ -206,9 +309,10 @@ public final class CaptionTranslatorChecks {
             waitFor(t, 0, f -> !f.status.isEmpty());
             Thread.sleep(2100);
             check(t.debugInfo().warning && t.debugInfo().detail.contains("429"), "Retry countdown");
-            t.update(0);
+            t.update(1800000);
             Thread.sleep(100);
-            check(calls.size() == 1 && calls.get(0).target.equals("0"), "60m + 1ms splits; 429 pauses all segments");
+            check(calls.size() == 1 && calls.get(0).target.equals("0")
+                    && !calls.get(0).input.contains("Checklist"), "Single ID needs no anchor; 429 pauses all segments");
         }
     }
 
@@ -225,6 +329,8 @@ public final class CaptionTranslatorChecks {
             check(calls.isEmpty(), "No key, no network");
         }
         hour();
+        proof();
+        terminal();
         concurrent();
         recovery();
         System.out.println("Full transcript, stream delivery, parallel journal, seeking, cancellation and retry checks passed.");

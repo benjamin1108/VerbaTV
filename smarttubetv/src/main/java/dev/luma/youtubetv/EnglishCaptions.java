@@ -28,10 +28,19 @@ final class EnglishCaptions {
     static final class Result {
         final List<CaptionCue> cues;
         final String kind, error;
+        final int removedRollups;
         Result(List<CaptionCue> cues, String kind, String error) {
+            this(cues, kind, error, 0);
+        }
+        Result(List<CaptionCue> cues, String kind, String error, int removedRollups) {
             this.cues = cues;
             this.kind = kind;
             this.error = error;
+            this.removedRollups = removedRollups;
+        }
+        String cacheKind() {
+            // 初翻读取全片上下文，旧轨中即使个别行相同，也可能沿用错位的翻译。
+            return removedRollups == 0 ? kind : kind + "-speech-v1";
         }
     }
 

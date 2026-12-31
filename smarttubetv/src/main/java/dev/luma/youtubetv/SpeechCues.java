@@ -9,6 +9,8 @@ import java.util.regex.Pattern;
 final class SpeechCues {
     private static final int MAX_CHARS = 78, MAX_MS = 6200;
     private static final Pattern SPACE = Pattern.compile("[\\s\\u00a0\\u200b]+");
+    private static final Pattern PUNCT = Pattern.compile(" +([,.:;?!%])");
+    private static final Pattern CONTRACTION = Pattern.compile("(?i) (['’](?:s|m|d|t|re|ve|ll)\\b|n['’]t\\b)");
     private static final Pattern TITLE = Pattern.compile(
             "(?i)(?:[a-z]\\.){1,5}|(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|fig|approx|inc)\\.", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOUND = Pattern.compile("^(?:\\[[^\\]]+\\]|\\([^)]*\\)|♪+)$");
@@ -21,35 +23,70 @@ final class SpeechCues {
     private static final class Word {
         final long start, end;
         final String text;
-        Word(long start, long end, String text) {
+        final int origin;
+        final boolean estimated;
+        Word(long start, long end, String text, int origin, boolean estimated) {
             this.start = start;
             this.end = end;
             this.text = text;
+            this.origin = origin;
+            this.estimated = estimated;
         }
     }
 
     static EnglishCaptions.Result prepare(EnglishCaptions.Result raw) {
-        if ("manual".equals(raw.kind)) {
+        return prepare(raw, false);
+    }
+
+    // 播放路径在滚动去重之后、旧分句之前取出锚点，保留 JSON3 / VTT 的实测时间。
+    static EnglishCaptions.Result anchors(EnglishCaptions.Result raw) {
+        return prepare(raw, true);
+    }
+
+    // 自动字幕的极短回显可能横跨句号；只认紧邻、逐字相同且从词首开始的完整尾串。
+    private static boolean repeatsTail(StringBuilder recent, String text) {
+        int start = recent.length() - text.length();
+        if (start < 0 || start > 0 && recent.charAt(start-1) != ' ') return false;
+        for (int i = 0; i < text.length(); i++)
+            if (recent.charAt(start+i) != text.charAt(i)) return false;
+        return true;
+    }
+
+    private static EnglishCaptions.Result prepare(EnglishCaptions.Result raw, boolean anchors) {
+        if (!anchors && "manual".equals(raw.kind)) {
             // 人工字幕不重新断句，只把不足 600 ms 的碎片与紧邻的同一段对白一起读。
             List<CaptionCue> lines = readable(raw.cues, 600);
             return lines.size() == raw.cues.size() ? raw : new EnglishCaptions.Result(lines, raw.kind, raw.error);
         }
-        if (!"asr".equals(raw.kind) || raw.cues.isEmpty()) return raw;
+        boolean asr = "asr".equals(raw.kind);
+        if ((!asr && !anchors) || raw.cues.isEmpty()) return raw;
         List<CaptionCue> output = new ArrayList<>();
         ArrayList<Word> sentence = new ArrayList<>();
         String previous = "";
+        StringBuilder recent = new StringBuilder();
+        int removed = 0;
         long lastEnd = -1;
-        for (CaptionCue cue : raw.cues) {
+        for (int origin = 0; origin < raw.cues.size(); origin++) {
+            CaptionCue cue = raw.cues.get(origin);
             if (Thread.currentThread().isInterrupted()) return raw;
             String text = clean(cue.text);
             if (text.isEmpty()) continue;
             String fullWindow = text;
             boolean speaker = startsTurn(text);
-            boolean sound = SOUND.matcher(text).matches();
+            boolean sound = "[(♪".indexOf(text.charAt(0)) >= 0 && SOUND.matcher(text).matches()
+                    && (!anchors || CaptionText.speech(text).isEmpty());
             long gap = cue.startMs - lastEnd;
-            if (speaker || sound || gap >= 740) flush(sentence, output);
+            if (speaker || sound || gap >= 740) flush(sentence, output, anchors, asr);
+            if (asr) {
+                if (speaker || sound || gap < -100 || gap > 100) recent.setLength(0);
+                if (!speaker && !sound && cue.endMs - cue.startMs <= 80 && text.indexOf(' ') > 0
+                        && repeatsTail(recent, text)) {
+                    removed++;
+                    continue;
+                }
+            }
             // VTT and TTML often restate the entire previous window before showing new words.
-            if (!speaker && !sound && gap <= 100 && !previous.isEmpty()) {
+            if (asr && !speaker && !sound && gap <= 100 && !previous.isEmpty()) {
                 String lower = text.toLowerCase(Locale.US);
                 String old = previous.toLowerCase(Locale.US);
                 int overlap = previous.length() >= 7 && text.length() >= 9 ? partialOverlap(previous, text) : 0;
@@ -70,6 +107,10 @@ final class SpeechCues {
                 output.add(new CaptionCue(cue.startMs, cue.endMs, text));
                 continue;
             }
+            if (asr) {
+                recent.append(' ').append(text);
+                if (recent.length() > 512) recent.delete(0, recent.length() - 256);
+            }
             // Preserve each timed speech fragment. Interpolate only inside fragments without word times.
             long duration = cue.endMs - cue.startMs;
             int offset = 0;
@@ -80,13 +121,16 @@ final class SpeechCues {
                 offset = Math.min(text.length(), offset + token.length() + 1);
                 long end = cue.startMs + Math.round(duration * ((double) offset / text.length()));
                 if (token.isEmpty()) continue;
-                sentence.add(new Word(start, end, token));
-                if ((END.matcher(token).matches() && !TITLE.matcher(token).matches())
-                        || sentence.size() >= 120) flush(sentence, output);
+                if (anchors && !asr) {
+                    output.add(new CaptionCue(start, end, token, origin, origin, i != 0, false, null, null));
+                    continue;
+                }
+                sentence.add(new Word(start, end, token, origin, i != 0));
+                if (endsSentence(token) || sentence.size() >= 120) flush(sentence, output, anchors, asr);
             }
         }
-        flush(sentence, output);
-        return new EnglishCaptions.Result(readable(output, 950), raw.kind, raw.error);
+        flush(sentence, output, anchors, asr);
+        return new EnglishCaptions.Result(anchors ? output : readable(output, 950), raw.kind, raw.error, removed);
     }
 
     // Some ASR windows slide by a few words. Compare against the entire prior window,
@@ -126,10 +170,12 @@ final class SpeechCues {
     }
 
     static boolean startsTurn(String text) {
-        return TURN.matcher(text).lookingAt();
+        return !text.isEmpty() && (">-–—".indexOf(text.charAt(0)) >= 0 || text.indexOf(':') >= 0)
+                && TURN.matcher(text).lookingAt();
     }
 
     static boolean endsSentence(String text) {
+        if (text.isEmpty() || ".?!…\"’”')]".indexOf(text.charAt(text.length()-1)) < 0) return false;
         String word = text.substring(text.lastIndexOf(' ') + 1);
         return END.matcher(word).matches() && !TITLE.matcher(word).matches();
     }
@@ -172,17 +218,36 @@ final class SpeechCues {
     }
 
     static String clean(String s) {
-        return SPACE.matcher(s).replaceAll(" ").trim()
-                .replaceAll(" +([,.:;?!%])", "$1")
-                .replaceAll("(?i) (['’](?:s|m|d|t|re|ve|ll)\\b|n['’]t\\b)", "$1");
+        // 常见的英文词组已经分好空格，避免在电视上给每个词组运行三次正则替换。
+        boolean normalized = true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < ' ' || c == '\u00a0' || c == '\u200b' || i > 0 && s.charAt(i-1) == ' '
+                    && (" ,.:;?!%'’".indexOf(c) >= 0 || (c == 'n' || c == 'N') && i+1 < s.length()
+                    && "'’".indexOf(s.charAt(i+1)) >= 0)) {
+                normalized = false;
+                break;
+            }
+        }
+        if (normalized) return s.trim();
+        String text = SPACE.matcher(s).replaceAll(" ").trim();
+        return CONTRACTION.matcher(PUNCT.matcher(text).replaceAll("$1")).replaceAll("$1");
     }
 
     // Prefer a complete sentence. For longer speech choose all breaks together so the final
     // caption does not consist of a single stranded word or a fast flash.
-    private static void flush(List<Word> words, List<CaptionCue> output) {
-        dedupeWords(words);
+    private static void flush(List<Word> words, List<CaptionCue> output, boolean anchors, boolean asr) {
+        if (asr) dedupeWords(words);
         int n = words.size();
         if (n == 0) return;
+        if (anchors) {
+            for (Word word : words) {
+                output.add(new CaptionCue(word.start, word.end, word.text, word.origin, word.origin,
+                        word.estimated, false, null, null));
+            }
+            words.clear();
+            return;
+        }
         int[] next = new int[n];
         double[] cost = new double[n + 1];
         for (int i = n - 1; i >= 0; i--) {

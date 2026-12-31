@@ -19,6 +19,7 @@ import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaSubtitle;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.ExoMediaSourceFactory;
+import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
@@ -55,6 +56,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private final CaptionTranslator translator;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Runnable tick = this::render;
+    private final CaptionRhythm.Layout captionLayout = this::layoutPenalty;
     private Future<?> request;
     private String videoId;
     private MediaItemFormatInfo source;
@@ -125,7 +127,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         } else {
             CaptionTranslator.DebugInfo info = active && sessionVisible ? translator.debugInfo()
                     : new CaptionTranslator.DebugInfo("AI 字幕", "", active ? "已隐藏" : inactiveReason, false);
-            String progress = info.percent.isEmpty() ? "" : "全片 " + info.percent + "  ·  ";
+            String prefix = "100%".equals(info.percent) ? "完成 " : "处理 ";
+            String progress = info.percent.isEmpty() ? "" : prefix + info.percent + " · ";
             String text = info.current + "\n" + progress + info.detail;
             if (!TextUtils.equals(text, debugView.getText())) {
                 SpannableStringBuilder label = new SpannableStringBuilder(text);
@@ -133,7 +136,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 int flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
                 label.setSpan(new RelativeSizeSpan(11f / 12), start, text.length(), flags);
                 if (!progress.isEmpty()) {
-                    int number = start + "全片 ".length();
+                    int number = start + prefix.length();
                     label.setSpan(new ForegroundColorSpan(0xFFB1EEE5), number, number + info.percent.length(), flags);
                 }
                 if (info.warning) label.setSpan(new ForegroundColorSpan(0xFFFFDB8F),
@@ -283,9 +286,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                 return;
             }
             try {
-                EnglishCaptions.Result track = existingTrack != null
-                        ? existingTrack
-                        : CaptionText.prepare(EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch));
+                EnglishCaptions.Result raw = existingTrack == null
+                        ? EnglishCaptions.loadTracks(asTracks(info.getSubtitles()), this::fetch) : null;
+                EnglishCaptions.Result track = existingTrack != null ? existingTrack : CaptionRhythm.prepare(raw);
+                long age = System.currentTimeMillis() - BuildConfig.TIMESTAMP;
+                boolean trace = !BuildConfig.CAPTION_TRACE_VIDEO.isEmpty() && BuildConfig.CAPTION_TRACE_VIDEO.equals(vid)
+                        && age >= 0 && age < 24 * 60 * 60 * 1000L;
+                List<CaptionCue> traceSource = trace ? (raw != null ? raw.cues : java.util.Collections.emptyList()) : null;
                 if (Thread.currentThread().isInterrupted()) return;
                 if (track.cues.isEmpty()) {
                     if (!track.error.isEmpty()) notice(epoch, track.error);
@@ -319,8 +326,9 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                         sessionVisible = true;
                         firstTranslation = false;
                         status = "";
-                        translator.setTrack(vid, track.kind, track.cues, settings, player.getDurationMs());
-                        Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size());
+                        translator.setTrack(vid, track.cacheKind(), track.cues, settings, player.getDurationMs(), traceSource);
+                        Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size()
+                                + ", removedRollups=" + track.removedRollups);
                     } else if (!active || modeChanged) {
                         sessionVisible = true;
                     }
@@ -396,7 +404,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         if (!resumed || source == null || !active || !sessionVisible || style == null) return;
         long now = player.getPositionMs();
         if (now >= 0) {
-            CaptionTranslator.Frame frame = translator.displayAt(now);
+            CaptionTranslator.Frame frame = translator.displayAt(now, player.getSpeed(), captionLayout);
             boolean hasTranslation = !frame.translation.isEmpty();
             setText(english, bilingual || !hasTranslation ? frame.source : "");
             setText(translated, frame.translation);
@@ -423,6 +431,20 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
             overlay.setVisibility(View.GONE);
         }
         ui.postDelayed(tick, 100);
+    }
+
+    private double layoutPenalty(String source, String text) {
+        if (!(overlay.getParent() instanceof View)) return 0;
+        View parent = (View) overlay.getParent();
+        android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) overlay.getLayoutParams();
+        int width = parent.getWidth() - lp.leftMargin - lp.rightMargin - overlay.getPaddingLeft() - overlay.getPaddingRight();
+        if (width <= 0) return 0;
+        int zh = (int) Math.ceil(translated.getPaint().measureText(text) / width);
+        int en = bilingual ? (int) Math.ceil(english.getPaint().measureText(source) / width) : 0;
+        int height = zh * translated.getLineHeight() + en * english.getLineHeight()
+                + overlay.getPaddingTop() + overlay.getPaddingBottom() + (bilingual ? english.getPaddingTop() : 0);
+        return (zh > 2 || en > 2 || height > parent.getHeight() * .26 ? 160 : 0)
+                + (zh > 1 ? 16 : 0) + (en > 1 ? 10 : 0);
     }
 
     private void setText(TextView view, String value) {
