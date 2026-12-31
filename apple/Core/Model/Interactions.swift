@@ -4,7 +4,7 @@ extension VerbaModel {
     func creator(for clip: Clip) async -> Clip? {
         guard clip.hasVideoID, clip.channelID.isEmpty else { return clip }
         let owner = profile.owner
-        guard let root = try? await api.post("next", ["videoId": clip.id]),
+        guard let root = try? await api.next(clip.id, live: clip.isLive),
               !Task.isCancelled, owner == profile.owner,
               let resolved = FeedParser.withCreator(clip, from: root) else { return nil }
         var rows = sections

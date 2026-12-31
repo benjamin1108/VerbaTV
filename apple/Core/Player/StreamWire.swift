@@ -204,6 +204,28 @@ struct StreamRequest {
     let video: MediaTrack
     let audio: MediaTrack
     let config: Data
+    var client: PlaybackClient = .ios
+
+    enum PlaybackClient {
+        case ios, appleDirect, tvAccount
+        var userAgent: String {
+            switch self {
+            case .ios: return YouTube.agent
+            case .appleDirect: return YouTube.visionAgent
+            case .tvAccount: return YouTube.tvAgent
+            }
+        }
+
+        var context: Data {
+            if self == .tvAccount { return field(16, 7) + field(17, YouTube.tvVersion) }
+            let direct = self == .appleDirect
+            let device = field(12, "Apple") + field(13, direct ? YouTube.visionDevice : YouTube.device)
+            let version = field(16, direct ? 101 : 5) + field(17, direct ? YouTube.visionVersion : YouTube.version)
+            let platform = field(18, direct ? YouTube.visionName : "iPhone") + field(19, direct ? YouTube.visionOS : YouTube.os)
+            return device + version + platform
+        }
+    }
+
     func encode(position: Int, cookie: Data?, context session: Data = Data(), buffered: [Data] = [],
                 rate: Double = 1, bandwidth: Int? = nil) -> Data {
         var state = field(28, position) + field(21, video.height) + field(16, video.height)
@@ -212,9 +234,7 @@ struct StreamRequest {
         state += encodeNumber(35 * 8 + 5) + withUnsafeBytes(of: speed.bitPattern.littleEndian) { Data($0) }
         state += field(22, 0) + field(46, 0)
         if !audio.audioID.isEmpty { state += field(69, audio.audioID) }
-        let device = field(12, "Apple") + field(13, YouTube.device)
-        let platform = field(16, 5) + field(17, YouTube.version) + field(18, "iPhone") + field(19, YouTube.os)
-        var context = field(1, device + platform)
+        var context = field(1, client.context)
         if let cookie { context += field(3, cookie) }
         context += session
         var packet = field(1, state)

@@ -12,6 +12,12 @@ struct Movie {
     let route: Route
     let highDefinition: HighDefinition
     let userAgent: String
+    private let playbackOwner: String
+    let accountConfirmed: Bool
+    var playbackClient: StreamRequest.PlaybackClient {
+        if playbackOwner != "guest" { return .tvAccount }
+        return userAgent == YouTube.visionAgent ? .appleDirect : .ios
+    }
     let directFormats: [MediaTrack]
     var hasDirectAdaptive: Bool {
         !live && directFormats.contains { !$0.isAudio } && directFormats.contains { $0.isAudio }
@@ -52,7 +58,9 @@ struct Movie {
         }
     }
 
-    init(_ root: JSON, userAgent: String = YouTube.agent) throws {
+    init(_ root: JSON, userAgent: String = YouTube.agent, playbackOwner: String = "guest") throws {
+        self.playbackOwner = playbackOwner
+        accountConfirmed = playbackOwner != "guest" && PlaybackAccount.recognized(root) == true
         self.userAgent = userAgent
         let status = root.object("playabilityStatus")
         guard status.str("status") == "OK" else {
@@ -155,7 +163,7 @@ struct Movie {
     func renewal(for spec: StreamRequest, service: YouTube) -> PlaybackRenewal? {
         let id = details.str("videoId")
         let duration = details.str("lengthSeconds")
-        guard route == .sabr, !live, !id.isEmpty, (Int(duration) ?? 0) > 0 else { return nil }
+        guard service.owner == playbackOwner, route == .sabr, !live, !id.isEmpty, (Int(duration) ?? 0) > 0 else { return nil }
         return PlaybackRenewal {
             let updated = try await service.player(id)
             return updated.compatibleSession(videoID: id, duration: duration, spec: spec)
@@ -163,7 +171,7 @@ struct Movie {
     }
 
     func compatibleSession(videoID: String, duration: String, spec: StreamRequest) -> PlaybackRenewal.Session? {
-        guard route == .sabr, !live, !videoID.isEmpty, details.str("videoId") == videoID,
+        guard route == .sabr, !live, playbackClient == spec.client, !videoID.isEmpty, details.str("videoId") == videoID,
               details.str("lengthSeconds") == duration, let remote, let config, !config.isEmpty else { return nil }
         for previous in [spec.video, spec.audio] {
             guard formats.contains(where: {
@@ -177,13 +185,18 @@ struct Movie {
     func stream(height: Int, audio: String?, diagnostics: PlaybackDiagnostics? = nil,
                 service: YouTube? = nil, fetch: SegmentStore.Fetch? = nil) throws -> LocalStream {
         guard !live else { throw StreamFault.live }
+        if playbackOwner != "guest" {
+            guard accountConfirmed, service?.owner == playbackOwner else {
+                throw VerbaError("播放账号已变化，请重新打开视频。")
+            }
+        }
         let cap = height == 0 ? 1080 : height
         let selected = heights.first { $0 <= cap } ?? heights.last
         guard let selected,
               let video = formats.filter({ $0.height == selected }).max(by: { $0.rate < $1.rate }),
               let sound = tracks.first(where: { $0.language == audio }) ?? tracks.first(where: \.preferred) ?? tracks.first,
               sound.itag != video.itag else { throw StreamFault.missing }
-        let spec = StreamRequest(video: video, audio: sound, config: config ?? Data())
+        let spec = StreamRequest(video: video, audio: sound, config: config ?? Data(), client: playbackClient)
         if route == .indexed, let image = video.indexed, let track = sound.indexed {
             return try LocalStream(SegmentStore(spec: spec, indexedVideo: image, indexedAudio: track, diagnostics: diagnostics))
         }

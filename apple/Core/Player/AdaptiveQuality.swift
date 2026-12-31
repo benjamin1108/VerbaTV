@@ -10,7 +10,7 @@ extension Movie {
         }.sorted { $0.rate < $1.rate }
         guard let choice = options.last(where: { $0.rate + current.audio.rate <= budget }) ?? options.first
         else { return nil }
-        return StreamRequest(video: choice, audio: current.audio, config: current.config)
+        return StreamRequest(video: choice, audio: current.audio, config: current.config, client: current.client)
     }
 }
 
@@ -40,7 +40,7 @@ final class AdaptiveQuality {
     }
 
     #if canImport(Libmpv) && (os(tvOS) || os(iOS))
-    func prepare(movie: Movie, source: LocalStream, budget: Int, speed: Double, concurrency: Int,
+    func prepare(movie: Movie, service: YouTube, source: LocalStream, budget: Int, speed: Double, concurrency: Int,
                  clock: @escaping () -> Double,
                  commit: @escaping (LocalStream, MPVSession, DirectMediaPair) -> Bool) {
         guard pending == nil, ProcessInfo.processInfo.systemUptime >= nextCheck,
@@ -64,7 +64,8 @@ final class AdaptiveQuality {
             defer { Task { await source.store.endHandoff(owner) } }
             guard generation == token, !Task.isCancelled else { return }
             do {
-                let alternate = try LocalStream(SegmentStore(spec: lower, url: urlString))
+                let renewal = movie.renewal(for: lower, service: service)
+                let alternate = try LocalStream(SegmentStore(spec: lower, url: urlString, renewal: renewal))
                 candidate = alternate
                 await alternate.store.setPlaybackRate(speed)
                 await alternate.store.configureConcurrency(concurrency)

@@ -396,6 +396,7 @@ struct Checks {
         try highDefinitionSelection()
         try await indexedMedia()
         try await playbackDiagnostics()
+        try await playbackAccountChecks()
         try await home()
         feedShapes()
         await browseSession()

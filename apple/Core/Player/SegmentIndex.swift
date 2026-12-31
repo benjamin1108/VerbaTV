@@ -346,7 +346,7 @@ actor SegmentStore {
             var signal: Int?
             func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
             do {
-                let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config)
+                let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config, client: spec.client)
                 let req = try makeRequest(destination, instant: seconds, time: time, current: current, context: playbackState.encoded)
                 diagnostics?.record(.segment, position: seconds)
                 let data = try await measuredRead(req)
@@ -829,7 +829,7 @@ extension SegmentStore {
         req.httpShouldHandleCookies = false
         req.httpMethod = "POST"
         req.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
-        req.setValue(YouTube.agent, forHTTPHeaderField: "User-Agent")
+        req.setValue(current.client.userAgent, forHTTPHeaderField: "User-Agent")
         let ranges = [spec.video, spec.audio].compactMap { track in
             indexes[track.itag]?.cachedRange(for: track, around: instant) { seq in
                 cache["\(track.itag)-\(seq)"] != nil
@@ -892,7 +892,7 @@ extension SegmentStore {
             return true
         }
         guard indexed == nil else { return false }
-        let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config)
+        let current = StreamRequest(video: spec.video, audio: spec.audio, config: replacementConfig ?? spec.config, client: spec.client)
         let context = playbackState.encoded
         var work = [(URLRequest,Set<String>)]()
         for (n, target) in targets {

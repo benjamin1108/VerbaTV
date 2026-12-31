@@ -308,7 +308,7 @@ final class VerbaModel: ObservableObject {
         var result = [String]()
         var cursor: String?
         for _ in 0..<3 {
-            let page = try await service.comments(clip.id, continuation: cursor)
+            let page = try await service.comments(clip.id, continuation: cursor, live: clip.isLive)
             result += page.lines
             if page.next?.isEmpty != false || cursor == page.next { break }
             cursor = page.next
