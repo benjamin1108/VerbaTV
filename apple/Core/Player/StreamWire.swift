@@ -91,6 +91,25 @@ func field(_ id: Int, _ value: Int) -> Data { encodeNumber(id * 8) + encodeNumbe
 func field(_ id: Int, _ data: Data) -> Data { encodeNumber(id * 8 + 2) + encodeNumber(data.count) + data }
 func field(_ id: Int, _ value: String) -> Data { field(id, Data(value.utf8)) }
 
+/// Normalize the sample entry once for decoder selection and diagnostics.
+/// Keep the full codec string on the track for profile and HDR decisions.
+enum DirectVideoCodec: String {
+    case h264 = "H.264"
+    case hevc = "HEVC"
+    case vp9 = "VP9"
+    case av1 = "AV1"
+
+    init?(_ codec: String) {
+        switch codec.split(separator: ".").first {
+        case "avc1": self = .h264
+        case "hvc1", "hev1": self = .hevc
+        case "vp9", "vp09": self = .vp9
+        case "av01": self = .av1
+        default: return nil
+        }
+    }
+}
+
 struct MediaTrack: Hashable {
     let itag: Int
     let height: Int
@@ -104,6 +123,7 @@ struct MediaTrack: Hashable {
     let preferred: Bool
     let format: Data
     let codec: String
+    let videoCodec: DirectVideoCodec?
     var isAudio: Bool { height == 0 }
     var isSABRCompatible: Bool {
         codec.hasPrefix("avc1.") || codec.hasPrefix("mp4a.")
@@ -112,7 +132,15 @@ struct MediaTrack: Hashable {
     init?(_ row: JSON) {
         let mime = row.str("mimeType")
         let codecName = mime.components(separatedBy: "\"").dropFirst().first ?? ""
-        let videoSupported =
+        videoCodec = DirectVideoCodec(codecName)
+        #if os(tvOS) || os(macOS)
+        // These sample entries are only supported on the direct MPV path.
+        let extended = (mime.hasPrefix("video/mp4") && videoCodec == .hevc)
+            || ((mime.hasPrefix("video/mp4") || mime.hasPrefix("video/webm")) && codecName.hasPrefix("vp09."))
+        #else
+        let extended = false
+        #endif
+        let videoSupported = extended ||
             (mime.hasPrefix("video/mp4") && (codecName.hasPrefix("avc1.") || codecName.hasPrefix("av01.")))
             || (mime.hasPrefix("video/webm") && codecName.hasPrefix("vp9"))
         let audioSupported =
@@ -141,6 +169,7 @@ struct MediaTrack: Hashable {
         } else {
             directURL = nil
         }
+        if extended && (directURL == nil || height <= 0 || codecName.contains(",")) { return nil }
         let info = row.object("audioTrack")
         language = info.str("displayName").isEmpty ? "原声" : info.str("displayName")
         audioID = info.str("id")

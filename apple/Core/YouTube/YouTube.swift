@@ -233,6 +233,11 @@ struct Movie {
         // Keep the selected resolution. Prefer codecs the actual device can
         // accelerate, then use the existing HDR, frame rate and bitrate ranking.
         let candidates = directVideos.filter { $0.height == selectedHeight }
+        #if os(tvOS) && !targetEnvironment(simulator)
+        // Registration is per process. Do this before ranking and before MPV
+        // opens a single-candidate stream (max never invokes its comparator then).
+        if candidates.contains(where: { $0.videoCodec == .vp9 }) { _ = Self.registerVP9 }
+        #endif
         let chosenVideo = candidates.max { lhs, rhs in
             let leftHW = accelerated(lhs)
             let rightHW = accelerated(rhs)
@@ -263,25 +268,38 @@ struct Movie {
         )
     }
 
+    #if os(tvOS) && !targetEnvironment(simulator)
+    private static let registerVP9: Void = {
+        if #available(tvOS 26.2, *) {
+            VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
+        }
+    }()
+    #endif
+
     private static func accelerated(_ track: MediaTrack) -> Bool {
         #if (os(iOS) || os(tvOS)) && !targetEnvironment(simulator)
-        if track.codec.hasPrefix("avc1.") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) }
-        if track.codec.hasPrefix("vp9") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9) }
-        if track.codec.hasPrefix("av01.") { return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) }
-        #endif
+        switch track.videoCodec {
+        case .h264: return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+        case .hevc: return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        case .vp9: return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)
+        case .av1: return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+        case nil: return false
+        }
+        #else
         return false
+        #endif
     }
 
     private static func videoCodecRank(_ track: MediaTrack, targetHeight: Int) -> Int {
         if targetHeight > 1080 {
             if track.codec == "vp9.2" { return 4 }
-            if track.codec.hasPrefix("vp9") { return 3 }
-            if track.codec.hasPrefix("avc1.") { return 2 }
+            if track.videoCodec == .vp9 || track.videoCodec == .hevc { return 3 }
+            if track.videoCodec == .h264 { return 2 }
             return 1
         } else {
-            if track.codec.hasPrefix("avc1.") { return 4 }
+            if track.videoCodec == .h264 { return 4 }
             if track.codec == "vp9.2" { return 3 }
-            if track.codec.hasPrefix("vp9") { return 2 }
+            if track.videoCodec == .vp9 || track.videoCodec == .hevc { return 2 }
             return 1
         }
     }

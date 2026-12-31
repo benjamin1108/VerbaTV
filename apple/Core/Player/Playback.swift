@@ -174,7 +174,7 @@ import UIKit
                         audio: localURLs.audio,
                         userAgent: pair.userAgent,
                         height: pair.height,
-                        hdr: pair.hdr, width: pair.width
+                        hdr: pair.hdr, width: pair.width, bitrate: pair.bitrate, codec: pair.codec, fps: pair.fps
                     )
                     try attachMPV(relayedPair)
                     return
@@ -230,7 +230,7 @@ import UIKit
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     private func attachMPV(_ pair: DirectMediaPair) throws {
         let aspect = pair.width > 0 && pair.height > 0 ? CGFloat(pair.width) / CGFloat(pair.height) : 16.0 / 9.0
-        let engine = try MPVSession(hdr: pair.hdr, userAgent: pair.userAgent, aspect: aspect)
+        let engine = try MPVSession(pair: pair, aspect: aspect)
         mpv = engine
         isMuted = av.isMuted
         initialSeek = false

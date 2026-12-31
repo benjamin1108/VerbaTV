@@ -38,12 +38,7 @@ struct TVMediaTracks: Encodable {
         bitrate = pair.bitrate
         self.videoItag = videoItag
         self.audioItag = audioItag
-        switch pair.codec.split(separator: ".").first {
-        case "avc1": codec = "H.264"
-        case "vp9": codec = "VP9"
-        case "av01": codec = "AV1"
-        default: codec = "其他"
-        }
+        codec = DirectVideoCodec(pair.codec)?.rawValue ?? "其他"
     }
 }
 

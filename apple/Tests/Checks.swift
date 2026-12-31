@@ -248,6 +248,64 @@ struct Checks {
         print("PASS stream framing, explicit server refusal, renderer deduplication, 4K HDR direct pair selection")
     }
 
+    #if os(tvOS) || os(macOS)
+    static func tv4KSelection() throws {
+        let origin = "https://rr1---sn-test.googlevideo.com/videoplayback?itag="
+        let audio: JSON = ["itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                           "url": origin + "140", "bitrate": 128_000]
+        func video(_ tag: Int, _ container: String, _ codec: String, _ rate: Int, height: Int = 2160) -> JSON {
+            ["itag": tag, "height": height, "fps": 30, "bitrate": rate,
+             "mimeType": "video/\(container); codecs=\"\(codec)\"", "url": origin + String(tag)]
+        }
+        func movie(_ videos: [JSON]) throws -> Movie {
+            try Movie(["playabilityStatus": ["status": "OK"], "streamingData": ["adaptiveFormats": videos + [audio]]])
+        }
+        let vp9 = video(313, "webm", "vp9", 24_000_000)
+        let av1 = video(401, "mp4", "av01.0.12M.08", 12_000_000)
+        let h264 = video(137, "mp4", "avc1.640028", 4_000_000, height: 1080)
+        let ladder = try movie([vp9, av1, h264])
+        for tag in [313, 401] {
+            let pair = ladder.directPair(height: 2160, audio: nil) { $0.itag == tag }
+            require(pair?.video.absoluteString == origin + String(tag), "prefer accelerated 2160p track \(tag)")
+        }
+        for cap in [0, 2160] {
+            let pair = ladder.directPair(height: cap, audio: nil) { $0.itag == 137 }
+            require(pair?.height == 2160, "do not trade 4K for hardware-decoded 1080p")
+        }
+        let only = try movie([vp9]).directPair(height: 2160, audio: nil) { _ in false }
+        require(only?.video.absoluteString == origin + "313", "keep the only 4K stream when software decoding is needed")
+
+        // Synthetic IDs for alternate sample entries, independent of the provider's itag assignments.
+        for (container, codec, label) in [
+            ("mp4", "hvc1.1.6.L153.B0", "HEVC"), ("mp4", "hev1.2.4.L153.B0", "HEVC"),
+            ("webm", "vp09.00.50.08", "VP9"), ("mp4", "vp09.00.50.08", "VP9"),
+        ] {
+            let candidate = video(9001, container, codec, 10_000_000)
+            let options = try movie([vp9, av1, candidate, h264])
+            guard let chosen = options.directPair(height: 0, audio: nil, accelerated: { $0.itag == 9001 }) else {
+                fatalError("Missing 4K pair for \(codec)")
+            }
+            require(chosen.video.absoluteString == origin + "9001" && chosen.height == 2160,
+                    "accelerated \(codec) wins over higher bitrate software 4K")
+            require(chosen.audio?.absoluteString == origin + "140", "keep the independent AAC track")
+            require(PlaybackStats(chosen).format.contains(label), "show \(label) in playback information")
+            require(MediaTrack(candidate)?.isSABRCompatible == false, "extended direct formats stay out of SABR")
+
+            let muxed = video(9002, container, codec + ", mp4a.40.2", 10_000_000)
+            require(MediaTrack(muxed) == nil, "reject combined tracks in the split video path")
+            var invalid = candidate
+            invalid["height"] = nil
+            require(MediaTrack(invalid) == nil, "do not misclassify video with missing height as audio")
+            for address in ["", "https://example.org/video", "http://rr1.googlevideo.com/video"] {
+                invalid = candidate
+                invalid["url"] = address
+                require(MediaTrack(invalid) == nil, "extended \(codec) needs a valid direct media URL")
+            }
+        }
+        print("PASS Apple TV 4K hardware preference, resolution retention, HEVC and VP9 direct track validation")
+    }
+    #endif
+
     static func main() async throws {
         try parsing()
         try compareWithAndroid()
@@ -255,6 +313,9 @@ struct Checks {
         try batch()
         try await jobs()
         try wire()
+        #if os(tvOS) || os(macOS)
+        try tv4KSelection()
+        #endif
         try await relay()
         try chapterNavigation()
         try await chapterRecovery()

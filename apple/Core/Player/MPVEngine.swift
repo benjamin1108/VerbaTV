@@ -67,7 +67,9 @@ final class MPVSession: @unchecked Sendable {
 
     var onWake: (@Sendable () -> Void)?
 
-    @MainActor init(hdr: Bool, userAgent: String, aspect: CGFloat) throws {
+    @MainActor init(pair: DirectMediaPair, aspect: CGFloat) throws {
+        let hdr = pair.hdr
+        let userAgent = pair.userAgent
         // MoltenVK can keep the first viewport for the lifetime of the decoder.
         // Allocate at the largest fitted size up front, then let Core Animation
         // place that stable drawable in a compact or fullscreen player.
@@ -96,7 +98,22 @@ final class MPVSession: @unchecked Sendable {
         _ = mpv_set_option_string(ctx, "vo", "gpu-next")
         _ = mpv_set_option_string(ctx, "gpu-api", "vulkan")
         _ = mpv_set_option_string(ctx, "gpu-context", "moltenvk")
+        #if os(tvOS)
+        // Import VideoToolbox surfaces directly into gpu-next when possible.
+        // Keep copy-back for devices that cannot import the pixel format.
+        _ = mpv_set_option_string(ctx, "hwdec", "videotoolbox,videotoolbox-copy")
+        // Avoid expensive filtering of 4K high-frame-rate surfaces. Leave
+        // peak detection, color mapping and the original stream untouched.
+        if pair.height >= 2160 && pair.fps >= 50 {
+            for filter in ["scale", "cscale", "dscale"] {
+                _ = mpv_set_option_string(ctx, filter, "bilinear")
+            }
+            _ = mpv_set_option_string(ctx, "deband", "no")
+            _ = mpv_set_option_string(ctx, "sigmoid-upscaling", "no")
+        }
+        #else
         _ = mpv_set_option_string(ctx, "hwdec", "videotoolbox-copy")
+        #endif
         _ = mpv_set_option_string(ctx, "hwdec-codecs", "h264,hevc,vp9,av1")
         _ = mpv_set_option_string(ctx, "video-rotate", "no")
         _ = mpv_set_option_string(ctx, "keep-open", "yes")

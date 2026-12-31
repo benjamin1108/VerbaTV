@@ -14,7 +14,12 @@ struct PlaybackStats: Equatable {
         if engine == "AVPlayer" { return "系统管理" }
         switch decoder {
         case "no": return "软解"
+        #if os(tvOS)
+        case "videotoolbox": return "硬解 · VideoToolbox 直连"
+        case "videotoolbox-copy": return "硬解 · VideoToolbox 回拷"
+        #else
         case "videotoolbox", "videotoolbox-copy": return "硬解 · VideoToolbox"
+        #endif
         case "": return "待确认"
         default: return decoder
         }
@@ -36,8 +41,7 @@ struct PlaybackStats: Equatable {
         engine = "MPV"
         quality = "\(pair.height)p" + (pair.hdr ? " HDR" : "")
         if pair.bitrate > 0 { quality += " · 标称 " + Self.rate(Double(pair.bitrate)) }
-        let codec = pair.codec.split(separator: ".").first.map(String.init)?.uppercased() ?? ""
-        format = (codec == "AVC1" ? "H.264" : codec == "AV01" ? "AV1" : codec)
+        format = DirectVideoCodec(pair.codec)?.rawValue ?? ""
         if pair.fps > 0 { format += " · \(pair.fps) fps" }
         usingRelay = true
     }
