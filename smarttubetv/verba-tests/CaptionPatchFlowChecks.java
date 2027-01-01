@@ -364,6 +364,42 @@ public final class CaptionPatchFlowChecks {
         }finally{release.countDown();}
     }
 
+    private static void delayedCache(File dir,boolean pause) throws Exception {
+        TranslationSettings s=profile(DASHSCOPE_CN,true);
+        CountDownLatch entered=new CountDownLatch(1),allowCache=new CountDownLatch(1);
+        File delayed=new File(dir,"slower-storage-"+pause) {
+            @Override public boolean isDirectory() {
+                entered.countDown();
+                try { if(!allowCache.await(4,TimeUnit.SECONDS))throw new AssertionError("disk fixture"); }
+                catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
+                return super.isDirectory();
+            }
+        };
+        calls.clear();kind="landing";arrived=new CountDownLatch(1);release=new CountDownLatch(1);
+        List<CaptionCue> cues=java.util.Arrays.asList(new CaptionCue(0,2400,"Start now."),
+                new CaptionCue(2400,5100,"Keep going."));
+        try(CaptionTranslator t=new CaptionTranslator(delayed)){
+            t.setTrack("open-"+pause,"manual",cues,s,5200);
+            check(entered.await(2,TimeUnit.SECONDS),"cache reader not entered");
+            check(t.displayAt(0).source.isEmpty(),"locked before storage returned");
+            if(pause)t.pause();
+            Thread.sleep(180);
+            allowCache.countDown();
+            if(pause){
+                Thread.sleep(250);
+                check(calls.isEmpty(),"prefetched after pause");
+                return;
+            }
+            check(arrived.await(450,TimeUnit.MILLISECONDS),"idle after cache miss until next player poll");
+            check(t.displayAt(210).source.isEmpty(),"disk consumed the first draft's entire deadline");
+            Thread.sleep(615);
+            check(t.displayAt(830).source.isEmpty(),"locked while first packet could still be read comfortably");
+            release.countDown();
+            for(int i=0;i<150&&t.debugInfo().translated<2;i++)Thread.sleep(4);
+            check(t.displayAt(905).translation.equals("出发吧。"),"no first bilingual screen after slow cache");
+        }finally{allowCache.countDown();release.countDown();}
+    }
+
     public static void main(String[] args)throws Exception{
         URL.setURLStreamHandlerFactory(protocol->!"https".equals(protocol)?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL u){return new Request(u);}
@@ -371,6 +407,7 @@ public final class CaptionPatchFlowChecks {
         TranslationAccount.selected=TranslationSettings.Identity.signed("Fixture","one@example.invalid",null,null);
         File dir=java.nio.file.Files.createTempDirectory(new File(args[0]).toPath(),"flow").toFile();
         opening(dir,false);opening(dir,true);
+        delayedCache(dir,false);delayedCache(dir,true);
         fullOpening(dir,2400,1,false);fullOpening(dir,2400,1,true);
         fullOpening(dir,1100,1,false);fullOpening(dir,2400,2,false);
         thinkingBudget(dir);
