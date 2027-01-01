@@ -77,8 +77,16 @@ final class SpeechCues {
             List<CaptionCue> lines = readable(raw.cues, 600);
             return lines.size() == raw.cues.size() ? raw : new EnglishCaptions.Result(lines, raw.kind, raw.error);
         }
-        boolean asr = "asr".equals(raw.kind);
+        boolean asr = raw.rollingSource();
         if ((!asr && !anchors) || raw.cues.isEmpty()) return raw;
+        // Legacy rolling-fragment callers do not carry a file envelope. Do not
+        // run their compatibility rules on parsed captions or the player timeline.
+        boolean fragments = asr && !anchors;
+        if (fragments) {
+            for (CaptionCue event : raw.cues) {
+                if (event.event != CaptionCue.Event.FRAGMENT) { fragments = false; break; }
+            }
+        }
         List<CaptionCue> output = new ArrayList<>();
         ArrayList<Word> sentence = new ArrayList<>();
         String previous = "";
@@ -101,18 +109,22 @@ final class SpeechCues {
                 if (gap < -100 || gap > 100) recent.setLength(0);
                 // Inspect a repeated turn label before resetting the speaker boundary. Only
                 // the parser can prove the previous body, blank hold and next header agree.
-                if ((!speaker || cue.carriedWindow) && !sound && cue.endMs - cue.startMs <= 80
-                        && (cue.carriedWindow || text.indexOf(' ') > 0)
+                boolean hold = cue.event == CaptionCue.Event.HOLD || cue.carriedWindow;
+                if (!sound && cue.endMs > cue.startMs && cue.endMs - cue.startMs <= 80
+                        && (!speaker || cue.carriedWindow) && (cue.carriedWindow || text.indexOf(' ') > 0)
+                        && (hold || cue.event == CaptionCue.Event.FRAGMENT && origin >= 2
+                        && !clean(raw.cues.get(origin-1).text).equals(text) && coversTurns(raw.cues,origin,text))
                         && (repeatsTail(recent, text) || cue.carriedWindow && coversTurns(raw.cues, origin, text))) {
                     removed++;
                     continue;
                 }
                 if (speaker) recent.setLength(0);
             }
-            if (speaker || sound || gap >= 740) flush(sentence, output, anchors, asr);
+            if (speaker || sound || gap >= 740) flush(sentence, output, anchors, fragments);
             // Only the legacy, untimed reflow API guesses sliding windows from prose.
             // Playback has word anchors. Text overlap alone cannot disprove a spoken repetition.
-            if (!anchors && asr && !speaker && !sound && gap <= 100 && !previous.isEmpty()) {
+            if (fragments && !speaker && !sound
+                    && gap >= 0 && gap <= 100 && !previous.isEmpty()) {
                 String lower = text.toLowerCase(Locale.US);
                 String old = previous.toLowerCase(Locale.US);
                 int overlap = previous.length() >= 7 && text.length() >= 9 ? partialOverlap(previous, text) : 0;
@@ -137,25 +149,39 @@ final class SpeechCues {
                 output.add(new CaptionCue(cue.startMs, cue.endMs, text));
                 continue;
             }
+            // A timestamp on a following authored event outranks interpolation. Keep
+            // the original interval as one unit, including overlapping speaker turns.
+            if (anchors && !asr && ((origin+1 < raw.cues.size() && raw.cues.get(origin+1).startMs < cue.endMs)
+                    || (origin > 0 && raw.cues.get(origin-1).endMs > cue.startMs))) {
+                output.add(new CaptionCue(cue.startMs,cue.endMs,text,origin,origin,false,true,null,null));
+                continue;
+            }
             // Preserve each timed speech fragment. Interpolate only inside fragments without word times.
             long duration = cue.endMs - cue.startMs;
             int offset = 0;
             String[] pieces = text.split(" ");
-            for (int i = 0; i < pieces.length; i++) {
+            // A silent turn glyph is attached to the first spoken word. Assigning a
+            // share of a long hold to the glyph would delay the first readable frame.
+            boolean turnGlyph = anchors && speaker && pieces.length > 1 &&
+                    (pieces[0].equals(">>") || pieces[0].length()==1 && "-–—".contains(pieces[0]));
+            int first = turnGlyph ? 1 : 0;
+            int letters = text.length() - (turnGlyph ? pieces[0].length()+1 : 0);
+            for (int i = first; i < pieces.length; i++) {
                 String token = pieces[i];
-                long start = cue.startMs + Math.round(duration * ((double) offset / text.length()));
-                offset = Math.min(text.length(), offset + token.length() + 1);
-                long end = cue.startMs + Math.round(duration * ((double) offset / text.length()));
+                long start = cue.startMs + Math.round(duration * ((double) offset / letters));
+                offset = Math.min(letters, offset + token.length() + 1);
+                long end = cue.startMs + Math.round(duration * ((double) offset / letters));
+                if (turnGlyph && i==first) token=pieces[0]+" "+token;
                 if (token.isEmpty()) continue;
                 if (anchors && !asr) {
-                    output.add(new CaptionCue(start, end, token, origin, origin, i != 0, false, null, null));
+                    output.add(new CaptionCue(start, end, token, origin, origin, i != first, false, null, null));
                     continue;
                 }
-                sentence.add(new Word(start, end, token, origin, i != 0));
-                if (endsSentence(token) || sentence.size() >= 120) flush(sentence, output, anchors, asr);
+                sentence.add(new Word(start, end, token, origin, i != first));
+                if (endsSentence(token) || sentence.size() >= 120) flush(sentence, output, anchors, fragments);
             }
         }
-        flush(sentence, output, anchors, asr);
+        flush(sentence, output, anchors, fragments);
         return new EnglishCaptions.Result(anchors ? output : readable(output, 950), raw.kind, raw.error, removed);
     }
 
@@ -176,7 +202,7 @@ final class SpeechCues {
         return 0;
     }
 
-    // JSON3 or VTT can split the same rolling window across individually timed words.
+    // Older rolling-fragment feeds can deliver one fragment per word.
     private static void dedupeWords(List<Word> words) {
         for (int i = 5; i + 5 < words.size(); i++) {
             if (words.get(i).start - words.get(i-1).end > 100) continue;
@@ -187,7 +213,7 @@ final class SpeechCues {
                 // Don't compress short emphatic repetitions such as "no no no".
                 java.util.Set<String> unique = new java.util.HashSet<>();
                 for (int k = 0; k < n; k++) unique.add(words.get(i+k).text.toLowerCase(Locale.US));
-                if (unique.size() < 4) continue;
+                if (unique.size() < 4 || i == n || words.get(i).origin == words.get(i-1).origin) continue;
                 words.subList(i, i+n).clear();
                 i--;
                 break;
@@ -262,8 +288,8 @@ final class SpeechCues {
 
     // Prefer a complete sentence. For longer speech choose all breaks together so the final
     // caption does not consist of a single stranded word or a fast flash.
-    private static void flush(List<Word> words, List<CaptionCue> output, boolean anchors, boolean asr) {
-        if (!anchors && asr) dedupeWords(words);
+    private static void flush(List<Word> words, List<CaptionCue> output, boolean anchors, boolean fragments) {
+        if (fragments) dedupeWords(words);
         int n = words.size();
         if (n == 0) return;
         if (anchors) {

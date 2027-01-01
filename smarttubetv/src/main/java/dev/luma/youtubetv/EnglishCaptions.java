@@ -38,6 +38,9 @@ final class EnglishCaptions {
             this.error = error;
             this.removedRollups = removedRollups;
         }
+        boolean rollingSource() {
+            return "asr".equals(kind) || "asr-translated".equals(kind);
+        }
         String cacheKind() {
             // 初翻读取全片上下文，旧轨中即使个别行相同，也可能沿用错位的翻译。
             return removedRollups == 0 ? kind : kind + "-speech-v1";
@@ -54,6 +57,15 @@ final class EnglishCaptions {
 
     static Result load(JSONObject response, Fetch fetch) { return loadTracks(tracks(response), fetch); }
 
+    // Use declared provenance only. A native auto-track ID is a fallback for
+    // missing kind. A contradictory, malformed or translated track is not eligible.
+    private static boolean automatic(JSONObject item, String vss) {
+        String type = item.isNull("kind") ? "" : item.optString("kind","").trim();
+        if (!type.isEmpty() && !"asr".equalsIgnoreCase(type)) return false;
+        if (vss.isEmpty()) return !type.isEmpty();
+        return vss.matches("a\\.en(?:[-_](?:[a-z]{2}|[a-z]{4}|[0-9]{3}))?(?:\\..+)?");
+    }
+
     static Result loadTracks(JSONArray tracks, Fetch fetch) {
         boolean failed = false, manualFailed = false;
         Set<String> tried = new HashSet<>();
@@ -63,7 +75,7 @@ final class EnglishCaptions {
                 JSONObject item = tracks.optJSONObject(i);
                 if (item == null) continue;
                 String vss = item.optString("vssId", "").toLowerCase(Locale.ROOT);
-                boolean asr = "asr".equalsIgnoreCase(item.optString("kind")) || vss.startsWith("a.");
+                boolean asr = automatic(item, vss);
                 String lang = item.optString("languageCode", "");
                 if (lang.isEmpty()) {
                     String[] parts = vss.split("\\.", -1);
@@ -152,16 +164,21 @@ final class EnglishCaptions {
             CaptionCue first = lines.get(i);
             long end = first.endMs;
             StringBuilder text = new StringBuilder(first.text);
-            while (i + 1 < lines.size() && lines.get(i + 1).startMs == first.startMs) {
+            // Independent captions can share a start but have different speakers or ends.
+            // The ASR word stream may pack equal clocks. Keep every unreconciled word.
+            while (asr && i + 1 < lines.size() && lines.get(i + 1).startMs == first.startMs) {
                 CaptionCue sameTime = lines.get(++i);
                 end = Math.max(end, sameTime.endMs);
-                if (!sameTime.text.equals(lines.get(i - 1).text)) text.append('\n').append(sameTime.text);
+                text.append('\n').append(sameTime.text);
             }
             long next = i + 1 < lines.size() ? lines.get(i + 1).startMs : MAX_TIME;
-            if (end <= first.startMs) end = Math.min(first.startMs + 4000, next);
+            if (end <= first.startMs) {
+                if (next <= first.startMs) next = first.startMs + 4000;
+                end = Math.min(first.startMs + 4000, next);
+            }
             if (asr) end = Math.min(end, next);
             result.add(end == first.endMs && text.length() == first.text.length() ? first
-                    : new CaptionCue(first.startMs, end, text.toString()));
+                    : CaptionCue.timed(first.startMs, end, text.toString()));
         }
         return result;
     }
@@ -169,12 +186,16 @@ final class EnglishCaptions {
     private static void parseJson(String data, List<CaptionCue> lines, boolean asr) throws IOException {
         try {
             JSONArray events = new JSONObject(data).getJSONArray("events");
+            int priorFrom = 0;
+            long priorWindow = -1;
             for (int i = 0; i < events.length(); i++) {
                 JSONObject event = events.optJSONObject(i);
                 JSONArray segs = event == null ? null : event.optJSONArray("segs");
                 if (segs == null) continue;
                 long start = event.optLong("tStartMs", -1), duration = event.optLong("dDurationMs", 0);
                 if (start < 0 || start >= MAX_TIME) continue;
+                long window = event.optLong("wWinId", -1);
+                int from = lines.size();
                 long at = start;
                 StringBuilder text = new StringBuilder();
                 for (int j = 0; j < segs.length(); j++) {
@@ -184,15 +205,58 @@ final class EnglishCaptions {
                     long offset = seg.optLong("tOffsetMs", -1);
                     if (asr && offset > at - start && offset < duration && duration < MAX_TIME
                             && !piece.trim().isEmpty() && !text.toString().trim().isEmpty()) {
-                        add(lines, at, start + offset - at, text.toString());
+                        add(lines, at, start + offset - at, text.toString(), at > start);
                         text.setLength(0);
                         at = start + offset;
                     }
                     text.append(piece);
                 }
-                add(lines, at, duration - (at - start), text.toString());
+                add(lines, at, duration - (at - start), text.toString(), at > start);
+                if (lines.size() == from) continue;
+                boolean update = asr && window >= 0 && priorWindow == window && !event.optBoolean("aAppend")
+                        && event.optInt("aAppend", 0) == 0;
+                priorFrom = update ? reconcileWindow(lines, priorFrom, from) : from;
+                priorWindow = window;
             }
         } catch (JSONException e) { throw new IOException("英文字幕 JSON 格式有误"); }
+    }
+
+    // A JSON3 window can republish several previously timed words as one segment.
+    // Find the longest suffix whose *first word clock* agrees, then require every
+    // additional explicit clock to refer to the same word position. Never trim a
+    // partially matched segment or move the beginning of a new word by estimation.
+    private static int reconcileWindow(List<CaptionCue> rows, int prior, int from) {
+        if (prior >= from || from+1 >= rows.size()) return from;
+        long first = rows.get(from).startMs, last = rows.get(from-1).startMs;
+        if (first >= last) return from;
+        int begin = from-1;
+        while (begin > prior && rows.get(begin).startMs > first && from-begin < 128) begin--;
+        if (rows.get(begin).startMs != first || from-begin < 2) return from;
+        int fresh = from;
+        while (fresh < rows.size() && rows.get(fresh).startMs <= last) fresh++;
+        if (fresh == rows.size()) return from;
+        StringBuilder suffix = new StringBuilder(), prefix = new StringBuilder();
+        int old = begin;
+        for (int i=from; i<fresh; i++) {
+            CaptionCue next = rows.get(i);
+            while (old < from && rows.get(old).startMs < next.startMs) {
+                if (!appendMatch(suffix, rows.get(old++))) return from;
+            }
+            if (old >= from || next.startMs != rows.get(old).startMs || suffix.length() != prefix.length()
+                    || !appendMatch(prefix,next)) return from;
+        }
+        while (old < from) if (!appendMatch(suffix, rows.get(old++))) return from;
+        if (!suffix.toString().contentEquals(prefix)) return from;
+        rows.subList(from,fresh).clear();
+        return begin;
+    }
+
+    private static boolean appendMatch(StringBuilder out, CaptionCue cue) {
+        String word = SpeechCues.clean(cue.text);
+        if (word.isEmpty() || word.length()+out.length() > 4096 || SpeechCues.startsTurn(word)) return false;
+        if (out.length() > 0) out.append(' ');
+        out.append(word);
+        return true;
     }
 
     private static void parseXml(String data, List<CaptionCue> lines) throws IOException {
@@ -291,11 +355,14 @@ final class EnglishCaptions {
         }
     }
 
+    private static final Pattern VOICE = Pattern.compile("<(?:/)?v(?:[.\\s>])", Pattern.CASE_INSENSITIVE);
+
     private static void parseVtt(String data, List<CaptionCue> lines, boolean asr) {
         VttBlocks block = new VttBlocks(data);
         String previousLine = "";
         long previousEnd = -1;
         int possibleCarry = -1;
+        boolean previousBlankBottom = false, previousVoice = false, previousTimed = false;
         while (block.read()) {
             long start = block.start, end = block.end;
             if (end <= start || end >= MAX_TIME) {
@@ -306,7 +373,7 @@ final class EnglishCaptions {
             StringBuilder text = new StringBuilder();
             String lastLine = "";
             boolean adjacent = previousEnd >= 0 && Math.abs(start - previousEnd) <= 100;
-            boolean restated = false;
+            boolean restated = false, voice = false, timed = false;
             int before = lines.size(), nonEmpty = 0;
             for (int i=block.from; i<block.until; i++) {
                 String row = block.rows[i];
@@ -314,9 +381,19 @@ final class EnglishCaptions {
                 nonEmpty++;
                 String line = MARKUP.matcher(row).replaceAll("").trim();
                 // An independently timed line is speech, even if a speaker repeats it verbatim.
-                boolean sameTop = asr && i == block.from && adjacent && !line.isEmpty() && line.equals(previousLine)
-                        && !WORD_TIME.matcher(row).find();
-                if (sameTop && i + 1 < block.until && !block.rows[i+1].trim().isEmpty()) {
+                voice = VOICE.matcher(row).find();
+                timed = WORD_TIME.matcher(row).find();
+                boolean untimedTop = asr && i == block.from && adjacent && !line.isEmpty() && !timed
+                        && !voice && !previousVoice;
+                boolean sameTop = untimedTop && line.equals(previousLine);
+                // Some retained upper rows are shortened. A verified hold, exact whole-word
+                // suffix, adjacent clock and independently timed lower row are all required.
+                boolean clippedTop = untimedTop && possibleCarry >= 0 && start == previousEnd
+                        && i+1 < block.until && WORD_TIME.matcher(block.rows[i+1]).find()
+                        && !SpeechCues.startsTurn(line) && line.indexOf(' ') > 0 && previousLine.endsWith(" "+line);
+                boolean updatedLower = i+1 < block.until && !block.rows[i+1].trim().isEmpty()
+                        && (previousBlankBottom || WORD_TIME.matcher(block.rows[i+1]).find());
+                if ((sameTop || clippedTop) && updatedLower) {
                     if (possibleCarry >= 0 && start == previousEnd)
                         lines.set(possibleCarry, CaptionCue.carried(lines.get(possibleCarry)));
                     continue;
@@ -330,7 +407,7 @@ final class EnglishCaptions {
                         text.append(row, cursor, times.start());
                         long stamp = vttTime(times.group(1));
                         if (stamp > start && stamp < end && !MARKUP.matcher(text).replaceAll("").trim().isEmpty()) {
-                            add(lines, start, stamp - start, text.toString());
+                            add(lines, start, stamp - start, text.toString(), start > block.start);
                             start = stamp;
                             text.setLength(0);
                         }
@@ -342,11 +419,16 @@ final class EnglishCaptions {
             }
             previousLine = lastLine;
             previousEnd = end;
-            add(lines, start, end - start, text.toString());
+            add(lines, start, end - start, text.toString(), start > block.start);
             // For short answers or a turn marker we need corroboration on both sides:
             // previous body, matching hold with a blank lower row, then the next carried header.
-            possibleCarry = restated && nonEmpty == 1 && block.until >= block.from+2
-                    && end - block.start <= 80 && lines.size() == before + 1 ? before : -1;
+            previousBlankBottom = nonEmpty == 1 && block.until >= block.from+2
+                    && block.rows[block.until-1].trim().isEmpty();
+            possibleCarry = restated && previousBlankBottom && end - block.start <= 80
+                    && lines.size() == before + 1 ? before : -1;
+            if (possibleCarry >= 0 && previousTimed) lines.set(before, CaptionCue.hold(lines.get(before)));
+            previousVoice = voice;
+            previousTimed = timed;
         }
     }
 
@@ -358,6 +440,10 @@ final class EnglishCaptions {
     }
 
     private static void add(List<CaptionCue> lines, long start, long duration, String raw) {
+        add(lines, start, duration, raw, false);
+    }
+
+    private static void add(List<CaptionCue> lines, long start, long duration, String raw, boolean interior) {
         if (start < 0 || start >= MAX_TIME || raw.trim().isEmpty()) return;
         Matcher entities = ENTITIES.matcher(MARKUP.matcher(raw).replaceAll(""));
         StringBuffer text = new StringBuffer();
@@ -380,7 +466,9 @@ final class EnglishCaptions {
         }
         entities.appendTail(text);
         String clean = text.toString().trim();
-        if (!clean.isEmpty()) lines.add(new CaptionCue(start,
-                duration > 0 && duration < MAX_TIME ? start + duration : start, clean));
+        if (!clean.isEmpty()) {
+            long end = duration > 0 && duration < MAX_TIME ? start + duration : start;
+            lines.add(interior ? CaptionCue.interior(start,end,clean) : CaptionCue.timed(start,end,clean));
+        }
     }
 }

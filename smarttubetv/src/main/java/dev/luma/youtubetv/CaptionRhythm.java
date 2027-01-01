@@ -15,6 +15,8 @@ final class CaptionRhythm {
     private static final Set<String> BOUND = words("a an the to of for from with and or but if as at by in on is was are were "
             + "my our your their this that will have has can not no never mr. ms. mrs. dr. prof. $ € £ ¥ + -");
     private static final Set<String> CLAUSE = words("and or so but if because when which while then before after although unless");
+    private static final Pattern MODAL = Pattern.compile(
+            "(?i).*\\b(?:can|could|may|might|shall|should|will|would|must|ought)(?:n['’]t| not)?$");
     private static final Set<String> ANSWER = words("yes no okay ok yeah nope right sure thanks");
     private static final Pattern TECH = Pattern.compile("\\d|[A-Z]{2,}|[%％]");
     private static final Pattern UNIT = Pattern.compile("(?i)[kmgpt]?[bhw]z?|[kmgpt]?bps|[kmgpt]?b|[kcm]?m|ms|s|kg|%|percent|dollars?|million|billion|seconds?|minutes?|hours?|days?|years?|degrees?");
@@ -35,7 +37,7 @@ final class CaptionRhythm {
         EnglishCaptions.Result anchors = SpeechCues.anchors(raw);
         List<CaptionCue> words = anchors.cues;
         List<CaptionCue> out = new ArrayList<>();
-        boolean manual = "manual".equals(raw.kind), asr = "asr".equals(raw.kind), hard = true;
+        boolean asr = raw.rollingSource(), manual = !asr, hard = true;
         int start = 0;
         for (int i = 0; i < words.size(); i++) {
             CaptionCue word = words.get(i);
@@ -72,6 +74,14 @@ final class CaptionRhythm {
         for (int index=0; index<out.size(); index++) {
             CaptionCue b = out.get(index);
             CaptionCue a = write > 0 ? out.get(write-1) : null;
+            // The distance between consecutive ASR word starts can include a long pause.
+            // A one-word tail that already exceeds a whole screen cannot fit the ordinary
+            // planner. Keep it with its phrase without inventing a word end in the silence.
+            if (a != null && attachesTail(a,b,raw)) {
+                out.set(write-1, new CaptionCue(a.startMs,b.endMs,SpeechCues.clean(a.text+" "+b.text),
+                        a.sourceFrom,b.sourceTo,a.estimated,a.breakBefore,null,null,b.speechEndMs));
+                continue;
+            }
             if (a != null && a.speechEndMs - a.startMs < 600 && b.speechEndMs - a.startMs <= MAX_MS
                     && a.text.length() + 1 + b.text.length() <= 78
                     && a.sourceTo + 2 == b.sourceFrom && b.sourceTo + 1 < raw.size()
@@ -91,8 +101,22 @@ final class CaptionRhythm {
         out.subList(write, out.size()).clear();
     }
 
+    private static boolean attachesTail(CaptionCue a, CaptionCue b, List<CaptionCue> raw) {
+        if (b.speechEndMs - b.startMs <= MAX_MS || b.estimated || b.breakBefore || b.sourceFrom!=b.sourceTo
+                || a.sourceTo+1 != b.sourceFrom || !raw.get(b.sourceFrom).interiorWord
+                || a.speechEndMs != b.startMs || a.speechEndMs-a.startMs > MAX_MS || a.text.indexOf(' ') < 0
+                || b.text.indexOf(' ') >= 0 || a.text.length()+b.text.length()+1 > 78
+                || SpeechCues.endsSentence(a.text) || SpeechCues.startsTurn(b.text)) return false;
+        String word = b.text.toLowerCase(Locale.US).replaceAll("[^a-z0-9]","");
+        if (word.isEmpty() || answer(word) || CLAUSE.contains(word)) return false;
+        // A modal followed by an auxiliary can end an elliptical comparison. In
+        // contrast, an article or preposition normally belongs to the following clause.
+        return !BOUND.contains(word) || "have".equals(word) && MODAL.matcher(a.text).matches();
+    }
+
     private static boolean boundary(CaptionCue a, CaptionCue b, List<CaptionCue> raw, boolean manual) {
         if (a.sourceFrom == b.sourceFrom) return false;
+        if (manual && (a.breakBefore || b.breakBefore)) return true;
         long gap = b.startMs - a.endMs;
         String next = raw.get(b.sourceFrom).text;
         // 自动轨常跨多个事件才说完一个短语。句内衔接沿用 ASR 的停顿界限，句间补白仍限 160 ms。

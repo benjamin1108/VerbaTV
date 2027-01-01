@@ -37,7 +37,8 @@ public final class ReplayTracks {
 
     private static JSONObject replay(byte[] bytes, String kind) throws Exception {
         String source = new String(bytes, StandardCharsets.UTF_8);
-        EnglishCaptions.Result raw = new EnglishCaptions.Result(EnglishCaptions.parse(source, !kind.equals("manual")),kind,"");
+        EnglishCaptions.Result raw = new EnglishCaptions.Result(EnglishCaptions.parse(source,
+                "asr".equals(kind) || "asr-translated".equals(kind)),kind,"");
         EnglishCaptions.Result words = SpeechCues.anchors(raw);
         EnglishCaptions.Result prepared = CaptionRhythm.prepare(raw);
         BitSet available = new BitSet();
@@ -79,14 +80,13 @@ public final class ReplayTracks {
             if (line.isEmpty()) continue;
             String[] row = line.split("\\t", -1);
             if (row.length<5 || !row[0].matches("(?:[a-zA-Z0-9_-]{11}|[a-f0-9]{32})") ||
-                    !row[2].matches("asr|manual|translated")) throw new IllegalArgumentException("Invalid row");
+                    !row[2].matches("asr|manual|translated|asr-translated|unknown")) throw new IllegalArgumentException("Invalid row");
             Path f = manifest.getParent().resolve(row[1]).toRealPath();
             if (!f.startsWith(manifest.getParent()) || Files.size(f) > 8*1024*1024) throw new IllegalArgumentException("Path");
             byte[] bytes = Files.readAllBytes(f);
             if (!digest(bytes).equals(row[4])) throw new IllegalArgumentException("Unexpected input hash");
-            // Archive translation_en contains overlapping automatic display windows but
-            // no source words. Clip interpolation at the next window, never authorize
-            // downloading translated tracks or guess that two identical lines are echoes.
+            // Ordinary translations retain their own source clocks. Only explicitly
+            // verified ASR origins can enter the structural window decoder.
             JSONObject result = replay(bytes, row[2]);
             result.getJSONObject("stats").put("id",row[0]).put("kind",row[2]).put("hash",row[4]);
             Files.writeString(output.resolve(row[0]+".json"),result.toString());

@@ -87,6 +87,12 @@ final class CaptionWindow {
             skipUntil = raw.endMs;
             return held = null;
         }
+        // Independent speakers can begin at precisely the same millisecond. The
+        // lookup picks the last ID. Keep the earlier voice until its own boundary.
+        if (raw.breakBefore && group == null && rawIndex > 0 && cues.get(rawIndex-1).startMs == raw.startMs) {
+            Line together = simultaneous(rawIndex,position,drafts,cached,proofs);
+            if (together != null) return held = together;
+        }
         // A late AB arriving during A cannot consume B or replay A. Finish the draft up to
         // the next shared boundary. Never let the local planner split a model-approved group.
         boolean reviewed = group != null && group.first == group.last;
@@ -112,5 +118,29 @@ final class CaptionWindow {
             }
         }
         return held = CaptionRhythm.plan(parts, position, speed, layout);
+    }
+
+    private Line simultaneous(int last, long position, String[] drafts, BitSet cached, CaptionReview.Group[] proofs) {
+        CaptionCue current = cues.get(last);
+        long end = current.endMs;
+        int first = last;
+        while (first > 0) {
+            CaptionCue other = cues.get(first-1);
+            if (other.startMs != current.startMs || other.endMs <= position || proofs[first-1] != null) break;
+            end = Math.min(end,other.endMs);
+            first--;
+        }
+        if (first == last) return null;
+        StringBuilder english = new StringBuilder(), target = new StringBuilder();
+        boolean complete = true;
+        for (int i=first; i<=last; i++) {
+            if (i != first) { english.append('\n'); target.append('\n'); }
+            english.append(cues.get(i).text);
+            if (drafts[i] != null) target.append(drafts[i]);
+            else complete = false;
+        }
+        boolean hit = cached.nextClearBit(first) > last;
+        return new Line(first,last,new CaptionCue(current.startMs,end,english.toString()),
+                complete ? target.toString() : "",false,hit,false,false);
     }
 }
