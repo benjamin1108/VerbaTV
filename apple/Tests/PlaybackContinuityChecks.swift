@@ -8,11 +8,13 @@ private actor ContinuitySource {
     static let denied = Data([58, 2, 8, 3])
     private var replies: [Data]
     private let blocked: Int?
+    private let refusalOnCancel: Int?
     private(set) var cancelled = 0
     private(set) var positions = [Int]()
     private(set) var selectedWithoutRanges = false
 
-    init(_ replies: [Data], blocked: Int? = nil) {
+    init(_ replies: [Data], blocked: Int? = nil, refusalOnCancel: Int? = nil) {
+        self.refusalOnCancel = refusalOnCancel
         self.replies = replies
         self.blocked = blocked
     }
@@ -61,7 +63,13 @@ private actor ContinuitySource {
         let reply = replies.removeFirst()
         if positions.count == blocked {
             do { try await Task.sleep(for: .milliseconds(450)) }
-            catch { cancelled += 1; throw error }
+            catch {
+                cancelled += 1
+                // Model a real HTTP response captured by RangeSession before
+                // its completion callback runs on a cancelled reader.
+                if let status = refusalOnCancel { throw HTTPFailure(status: status) }
+                throw error
+            }
         }
         return reply
     }
@@ -76,6 +84,31 @@ private actor ContinuitySource {
 }
 
 extension Checks {
+    static func cancellationWithDenial() async throws {
+        typealias S = ContinuitySource
+        for status in [403, 401] {
+            let initial = S.pending + S.initial()
+            let unexpected = S.media(1, 2) + S.media(2, 2) + S.media(2, 3)
+            let source = S([initial, Data(), unexpected], blocked: 2, refusalOnCancel: status)
+            let store = source.store()
+            try await store.prepare()
+            let obsolete = Task { try await store.prepareChapter(at: 11) }
+            try await source.waitForFetch()
+            obsolete.cancel()
+            do { try await obsolete.value; throw VerbaError("obsolete seek committed") }
+            catch is CancellationError {}
+            let received: Int?
+            do { _ = try await store.deliver("1-2.m4s"); received = nil }
+            catch let failure as HTTPFailure { received = failure.status }
+            let count = await source.positions.count
+            await store.stop()
+            guard received == status, count == 2 else {
+                throw VerbaError("Cancelled seek lost HTTP \(status), requests including init = \(count)")
+            }
+        }
+        print("PASS cancelled seek retains a received 401/403 without reloading the refused fragment")
+    }
+
     static func continuity() async throws {
         typealias S = ContinuitySource
         let first = S.pending + S.initial()
@@ -130,6 +163,7 @@ extension Checks {
         require(try await store.deliver("2-2.m4s") == Data([22]), "current media survives a cancelled seek")
         await store.stop()
 
+        try await cancellationWithDenial()
         let shared = S([first, second], blocked: 2)
         let coalesced = shared.store()
         try await coalesced.prepare()

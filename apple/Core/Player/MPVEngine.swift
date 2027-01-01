@@ -12,6 +12,7 @@ struct DirectMediaPair: Equatable {
     var codec = ""
     var fps = 0
     var audioLanguage: String?
+    var useTVFastFilters: Bool { height >= 2160 && (fps >= 50 || hdr) }
 }
 
 #if canImport(Libmpv) && (os(iOS) || os(tvOS))
@@ -68,9 +69,22 @@ final class MPVSession: @unchecked Sendable {
 
     private var audioRate: Int64 = 0
     private var outputMuted = false
+    #if VERBA_PLAYER_QA && os(tvOS)
+    private var reviewSync: Double?
+    var reviewAVSync: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return reviewSync
+    }
+    #endif
     var onWake: (@Sendable () -> Void)?
 
     @MainActor init(pair: DirectMediaPair, aspect: CGFloat) throws {
+        #if os(tvOS) && !targetEnvironment(simulator)
+        // Also register for HLS or file routes whose format selection did
+        // not go through directPair(). Registration is once per process.
+        _ = Movie.registerVP9
+        #endif
         let hdr = pair.hdr
         let userAgent = pair.userAgent
         // MoltenVK can keep the first viewport for the lifetime of the decoder.
@@ -105,9 +119,16 @@ final class MPVSession: @unchecked Sendable {
         // Import VideoToolbox surfaces directly into gpu-next when possible.
         // Keep copy-back for devices that cannot import the pixel format.
         _ = mpv_set_option_string(ctx, "hwdec", "videotoolbox,videotoolbox-copy")
-        // Avoid expensive filtering of 4K high-frame-rate surfaces. Leave
-        // peak detection, color mapping and the original stream untouched.
-        if pair.height >= 2160 && pair.fps >= 50 {
+        // 10-bit HDR at 24/30 fps also has substantial sustained GPU cost.
+        // Reuse the high-frame-rate filters without changing the stream,
+        // peak detection, tone mapping or the output drawable resolution.
+        #if VERBA_PLAYER_QA
+        let baseline = ProcessInfo.processInfo.arguments.contains("--verba-render-control")
+        let fast = baseline ? pair.height >= 2160 && pair.fps >= 50 : pair.useTVFastFilters
+        #else
+        let fast = pair.useTVFastFilters
+        #endif
+        if fast {
             for filter in ["scale", "cscale", "dscale"] {
                 _ = mpv_set_option_string(ctx, filter, "bilinear")
             }
@@ -150,6 +171,9 @@ final class MPVSession: @unchecked Sendable {
         }
         #endif
 
+        #if VERBA_PLAYER_QA && os(tvOS)
+        mpv_observe_property(ctx, 0, "avsync", MPV_FORMAT_DOUBLE)
+        #endif
         mpv_observe_property(ctx, 0, "time-pos", MPV_FORMAT_DOUBLE)
         mpv_observe_property(ctx, 0, "duration", MPV_FORMAT_DOUBLE)
         mpv_observe_property(ctx, 0, "demuxer-cache-duration", MPV_FORMAT_DOUBLE)
@@ -387,6 +411,11 @@ final class MPVSession: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         switch (name, format) {
+        #if VERBA_PLAYER_QA && os(tvOS)
+        case ("avsync", MPV_FORMAT_DOUBLE):
+            let sync = data.assumingMemoryBound(to: Double.self).pointee
+            reviewSync = sync.isFinite ? sync : nil
+        #endif
         case ("time-pos", MPV_FORMAT_DOUBLE):
             let val = data.assumingMemoryBound(to: Double.self).pointee
             if val.isFinite && val >= 0 {

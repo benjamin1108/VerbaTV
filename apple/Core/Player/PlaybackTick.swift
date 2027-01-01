@@ -65,6 +65,34 @@ extension Playback {
                 previousSample = sample
                 lastStatsTime = now
                 if stats != updated { stats = updated }
+                #if VERBA_PLAYER_QA && os(tvOS)
+                TVMediaFailure.saveSessionTelemetry([
+                    "accountConfirmed": movie?.accountConfirmed == true,
+                    "videoItag": tvTracks?.videoItag ?? 0,
+                    "audioItag": tvTracks?.audioItag ?? 0,
+                    "targetHeight": tvTracks?.height ?? 0,
+                    "hdr": tvTracks?.hdr == true,
+                    "width": Int(snap.size.width),
+                    "height": Int(snap.size.height),
+                    "decoder": snap.decoder,
+                    "position": snap.position.isFinite ? snap.position : -1,
+                    "duration": snap.duration.isFinite ? snap.duration : -1,
+                    "buffered": seconds.isFinite ? seconds : 0,
+                    "decodeDrops": snap.decodeDrops,
+                    "outputDrops": snap.outputDrops,
+                    "videoRequests": sample.videoRequests,
+                    "audioRequests": sample.audioRequests,
+                    "videoBytes": sample.videoBytes,
+                    "audioBytes": sample.audioBytes,
+                    "cachedBytes": sample.cachedBytes,
+                    "video403": sample.video403,
+                    "audio403": sample.audio403,
+                    "retries": sample.retries,
+                    "fallbacks": sample.fallbacks,
+                    "peak": sample.peak,
+                    "limit": sample.limit,
+                ])
+                #endif
             }
             if let stream, now - lastReserveUpdate >= 0.24 {
                 lastReserveUpdate = now

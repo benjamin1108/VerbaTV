@@ -391,6 +391,9 @@ private final class RelayDownload: @unchecked Sendable {
         guard let block = blocks.first(where: { $0.task === task }) else { return false }
         if http.statusCode >= 400 {
             owner.meter.update {
+                if http.statusCode == 403 {
+                    if video { $0.video403 += 1 } else { $0.audio403 += 1 }
+                }
                 // An unsupported metadata probe or a read past EOF does
                 // not invalidate subsequent media requests on this stream.
                 if $0.refused == nil, http.statusCode != 416,

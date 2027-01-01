@@ -172,7 +172,8 @@ import UIKit
         stall = started
         let session = generation
         let yt = service
-        diagnostics.record(.request, signedIn: profile.owner != "guest", position: resume)
+        // A selected profile is not a server acknowledgement.
+        diagnostics.record(.request, position: resume)
         lastTransportState = nil
         prepare = Task { [weak self] in
             guard let self else { return }
@@ -180,7 +181,8 @@ import UIKit
                 #if STREAM_LAB
                 let media = try await Lab.movie(yt, id: clip.id)
                 #else
-                let media = try await yt.player(clip.id)
+                let media = try await yt.player(clip.id, live: clip.isLive, diagnostics: diagnostics)
+                if !media.live { try media.requireAccount(service, videoID: clip.id) }
                 #endif
                 try Task.checkCancellation()
                 diagnostics.record(.response)
@@ -237,7 +239,7 @@ import UIKit
         let yt = service
         recommendations = Task { [weak self, clip] in
             do {
-                let result = try await yt.watchNext(clip.id)
+                let result = try await yt.watchNext(clip.id, live: self?.movie?.live ?? clip.isLive)
                 guard let self, !Task.isCancelled, generation == session else { return }
                 related = result.related
                 if !result.chapters.isEmpty {
@@ -355,7 +357,21 @@ import UIKit
         stream?.stop()
         stream = nil
         if let http = cause as? HTTPFailure, [401, 403].contains(http.status) {
-            error = "当前媒体请求未获授权（HTTP \(http.status)）。"
+            if http.playbackAuthorization {
+                error = "当前账号未获播放授权（HTTP \(http.status)）。"
+            } else if movie?.accountConfirmed == true {
+                #if os(tvOS)
+                if let tracks = tvTracks, tvFailureDetail.isEmpty {
+                    let stage = firstFrame ? "播放中" : "起播前"
+                    tvFailureDetail = "\(tracks.height)p · \(tracks.codec) · \(stage)分段请求被拒"
+                }
+                #endif
+                error = "播放信息已确认登录，媒体服务器拒绝了请求（HTTP \(http.status)）。"
+            } else if !clip.isLive && profile.owner != "guest" {
+                error = "当前账号未获播放授权（HTTP \(http.status)）。"
+            } else {
+                error = "当前媒体请求未获授权（HTTP \(http.status)）。"
+            }
         } else {
             error = cause is VerbaError || cause is StreamFault || cause is HTTPFailure
                 ? cause.localizedDescription : "播放中断，请检查网络后重试。"
@@ -702,6 +718,7 @@ import UIKit
         loadCaptions()
     }
     func applyProfile(_ p: Profile) {
+        guard p.owner == profile.owner else { return }
         profile = p
         selectedTrack = nil
         loadCaptions()
@@ -769,7 +786,7 @@ import UIKit
               !initialSeek, !committingSeek, let budget = snapshot.budget, let movie, !movie.live,
               let engine = mpv, position + 5 < duration else { return }
         let epoch = seekEpoch
-        adaptation.prepare(movie: movie, source: source, budget: budget, speed: preferences.speed,
+        adaptation.prepare(movie: movie, service: service, source: source, budget: budget, speed: preferences.speed,
                            concurrency: preferences.videoConcurrency, clock: { [weak engine] in
             engine?.snapshot().position ?? .nan
         }) { [weak self, weak engine] alternate, ready, pair in

@@ -10,7 +10,7 @@ extension Movie {
         }.sorted { $0.rate < $1.rate }
         guard let choice = options.last(where: { $0.rate + current.audio.rate <= budget }) ?? options.first
         else { return nil }
-        return StreamRequest(video: choice, audio: current.audio, config: current.config)
+        return StreamRequest(video: choice, audio: current.audio, config: current.config, client: current.client)
     }
 }
 
@@ -40,12 +40,12 @@ final class AdaptiveQuality {
     }
 
     #if canImport(Libmpv) && (os(tvOS) || os(iOS))
-    func prepare(movie: Movie, source: LocalStream, budget: Int, speed: Double, concurrency: Int,
+    func prepare(movie: Movie, service: YouTube, source: LocalStream, budget: Int, speed: Double, concurrency: Int,
                  clock: @escaping () -> Double,
                  commit: @escaping (LocalStream, MPVSession, DirectMediaPair) -> Bool) {
         guard pending == nil, ProcessInfo.processInfo.systemUptime >= nextCheck,
-              movie.route == .sabr, let urlString = movie.remote?.absoluteString,
-              let lower = movie.lowerVariant(than: source.store.spec, budget: budget) else { return }
+              movie.authorized(for: service), movie.route == .sabr, source.store.spec.client == movie.playbackClient,
+              let choice = movie.lowerVariant(than: source.store.spec, budget: budget) else { return }
         nextCheck = ProcessInfo.processInfo.systemUptime + 30
         let token = generation
         pending = Task { [weak self] in
@@ -60,11 +60,13 @@ final class AdaptiveQuality {
                 }
             }
             let owner = UUID()
-            guard generation == token, await source.store.beginHandoff(owner) else { return }
+            guard generation == token, let grant = await source.store.beginHandoff(owner) else { return }
             defer { Task { await source.store.endHandoff(owner) } }
-            guard generation == token, !Task.isCancelled else { return }
+            guard generation == token, !Task.isCancelled, let lower = grant.binding(choice) else { return }
             do {
-                let alternate = try LocalStream(SegmentStore(spec: lower, url: urlString))
+                let renewal = movie.renewal(for: lower, service: service)
+                let alternate = try LocalStream(SegmentStore(spec: lower, url: grant.endpoint.absoluteString,
+                    diagnostics: source.store.diagnostics, renewal: renewal, videoFormats: grant.videoFormats))
                 candidate = alternate
                 await alternate.store.setPlaybackRate(speed)
                 await alternate.store.configureConcurrency(concurrency)
@@ -80,6 +82,10 @@ final class AdaptiveQuality {
                     try await Task.sleep(for: .milliseconds(15))
                     guard generation == token else { return }
                     let state = ready.snapshot()
+                    if await alternate.store.deliveryDenied {
+                        await source.store.declineHandoff(owner)
+                        return
+                    }
                     guard !state.failed, !state.eof else { return }
                     guard state.firstFrame, !state.seeking, state.size.width > 0, state.audioRate > 0 else { continue }
                     let position = clock()
@@ -87,14 +93,18 @@ final class AdaptiveQuality {
                         realigned = true
                         ready.seek(to: position + 0.6*speed)
                     } else if HandoffTiming.aligned(from: position, to: state.position),
-                              await source.store.canAdapt, generation == token,
+                              await source.store.acceptsHandoff(owner, session: grant), generation == token,
                               commit(alternate, ready, pair) {
                         standby = nil
                         candidate = nil
                         return
                     }
                 }
-            } catch { return }
+            } catch {
+                if error as? StreamFault == .refused || [401, 403, 429].contains((error as? HTTPFailure)?.status ?? 0) {
+                    await source.store.declineHandoff(owner)
+                }
+            }
         }
     }
     #endif

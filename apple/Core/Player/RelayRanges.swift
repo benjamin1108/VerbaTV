@@ -164,6 +164,8 @@ struct RelaySample {
     #endif
     var videoRequests = 0
     var audioRequests = 0
+    var video403 = 0
+    var audio403 = 0
     var refused: Int? {
         guard let failure, [401, 403, 429].contains(failure) else { return nil }
         return failure
