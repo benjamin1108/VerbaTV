@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// Left-aligned native iOS dark editorial welcome view (eliminates stretched portrait TV artwork background).
 struct MobileGuest: View {
     @EnvironmentObject private var model: VerbaModel
     @EnvironmentObject private var browse: BrowseState
@@ -8,63 +9,131 @@ struct MobileGuest: View {
 
     var body: some View {
         GeometryReader { area in
-            let wide = area.size.width > 690 && area.size.height > 460
-            let compact = area.size.height < 480
-            let portrait = area.size.height > area.size.width
-            ZStack(alignment: wide ? .leading : .bottomLeading) {
-                GeometryReader { full in
-                    let w = full.size.width
-                    let h = full.size.height
-                    let artWidth = max(w, h * 16 / 9)
-                    VerbaArtwork().frame(width: artWidth, height: h)
-                        .offset(x: (w - artWidth) * (portrait ? 0.775 : 0.55))
-                }.ignoresSafeArea().clipped()
-                LinearGradient(colors: [Color.ink.opacity(wide ? 0.96 : 0.32), Color.ink.opacity(wide ? 0.58 : 0.1), .clear],
-                               startPoint: .leading, endPoint: .trailing).ignoresSafeArea()
-                LinearGradient(colors: [Color.ink.opacity(wide ? 0.68 : 1), Color.ink.opacity(wide ? 0.02 : 0.52), .clear, .ink.opacity(0.47)],
-                               startPoint: .bottom, endPoint: .top).ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: compact ? 10 : 16) {
-                        Text("想看点什么？").font(.system(size: wide ? 52 : compact ? 31 : 36, weight: .bold))
-                        Text(browse.route.requiresAccount ? "登录后可以查看你的订阅和媒体库。" : "可以直接搜索公开视频，或登录查看你的订阅。")
-                            .font(.system(size: wide ? 21 : 16)).foregroundStyle(Color(rgb: 0xC3D2DE))
-                            .fixedSize(horizontal: false, vertical: true)
-                        actions(wide: wide, compact: compact)
-                        if let message {
-                            HStack {
-                                Text(message).font(.footnote).foregroundStyle(Color.secondaryText)
-                                Button("重试") { browse.refresh() }.foregroundStyle(Color.seaGlass).frame(minHeight: 44)
-                            }
+            let wide = area.size.width > 680
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Contained 16:9 cinema preview banner card instead of full-screen portrait stretched poster
+                    ZStack(alignment: .bottomLeading) {
+                        VerbaArtwork()
+                            .frame(height: wide ? 220 : 172)
+                            .frame(maxWidth: .infinity)
+                            .clipped()
+                        LinearGradient(
+                            colors: [Color.mobileCanvas.opacity(0.95), Color.mobileCanvas.opacity(0.35), .clear],
+                            startPoint: .bottom,
+                            endPoint: .top
+                        )
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("4K HDR 硬解 · 实时 AI 双语字幕 · 小窗与后台听音")
+                                .font(.system(size: 12, weight: .semibold))
                         }
+                        .foregroundStyle(Color.mobileAccent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.mobileCanvas.opacity(0.78), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.mobileAccent.opacity(0.3), lineWidth: 0.8))
+                        .padding(16)
                     }
-                    .padding(.horizontal, wide ? 52 : 22)
-                    .padding(.bottom, wide ? 0 : compact ? 14 : 32)
-                    .frame(maxWidth: .infinity, minHeight: max(0, area.size.height - (wide ? 0 : 72)),
-                           alignment: wide ? .leading : .bottomLeading)
-                }.scrollBounceBehavior(.basedOnSize)
-                .padding(.top, wide ? 0 : 72)
-            }.frame(width: area.size.width, height: area.size.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Color.mobileStroke, lineWidth: 0.8)
+                    )
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(browse.route.requiresAccount ? "登录以同步你的订阅与媒体库" : "开始探索高清双语视界")
+                            .font(.system(size: wide ? 28 : 23, weight: .bold))
+                            .foregroundStyle(Color.snow)
+
+                        Text(
+                            browse.route.requiresAccount
+                                ? "连接 Google 账号后即可在此查看订阅频道动态、播放列表与云端观看记录。"
+                                : "你可以直接搜索公开视频体验 AI 双语精校字幕，或登录账号同步个人订阅流。"
+                        )
+                        .font(.system(size: 14.5))
+                        .foregroundStyle(Color.mobileMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    actions(wide: wide)
+
+                    if let message {
+                        HStack(spacing: 10) {
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundStyle(Color.mobileMuted)
+                            Spacer()
+                            Button("重试") { browse.refresh() }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.mobileAccent)
+                                .frame(minHeight: 40)
+                        }
+                        .padding(12)
+                        .background(Color.mobileSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .padding(.horizontal, wide ? 36 : 18)
+                .padding(.top, 12)
+                .padding(.bottom, 96)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
-    @ViewBuilder private func actions(wide: Bool, compact: Bool) -> some View {
-        let row = wide || compact
-        let layout = row ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
+    @ViewBuilder
+    private func actions(wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 10))
         layout {
-            Button { browse.show(.search) } label: {
-                Label("搜索视频", systemImage: "magnifyingglass")
-                    .frame(maxWidth: row ? 154 : .infinity).frame(height: 50)
-            }.verbaButton(.primary, unit: 1)
-            HStack(spacing: 12) {
-                Button { panel = model.accounts.isEmpty ? .login : .accounts } label: {
-                    Text(model.accounts.isEmpty ? "登录账号" : "切换账号").frame(maxWidth: row ? 136 : .infinity).frame(height: 50)
+            Button {
+                panel = model.accounts.isEmpty ? .login : .accounts
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                    Text(model.accounts.isEmpty ? "登录账号" : "切换账号")
+                        .fontWeight(.semibold)
                 }
+                .font(.system(size: 15))
+                .foregroundStyle(Color.mobileCanvas)
+                .frame(maxWidth: wide ? 168 : .infinity)
+                .frame(height: 48)
+                .background(Color.mobileAccent, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            }
+            .buttonStyle(MobileTactileButtonStyle())
+
+            HStack(spacing: 10) {
+                Button { browse.show(.search) } label: {
+                    Label("搜索视频", systemImage: "magnifyingglass")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(Color.snow)
+                        .frame(maxWidth: wide ? 150 : .infinity)
+                        .frame(height: 48)
+                        .background(Color.mobileSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.mobileStroke, lineWidth: 0.8)
+                        )
+                }
+                .buttonStyle(MobileTactileButtonStyle())
+
                 Button { panel = .studio } label: {
                     Label("AI 双语字幕", systemImage: "sparkles")
-                        .frame(maxWidth: row ? 166 : .infinity).frame(height: 50)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(Color.mobileAccent)
+                        .frame(maxWidth: wide ? 168 : .infinity)
+                        .frame(height: 48)
+                        .background(Color.mobileAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.mobileAccent.opacity(0.32), lineWidth: 0.8)
+                        )
                 }
-            }.verbaButton(.chip, unit: 1)
-        }.padding(.top, compact ? 0 : 12)
+                .buttonStyle(MobileTactileButtonStyle())
+            }
+        }
     }
 }
 
@@ -72,24 +141,57 @@ struct MobileSpotlight: View {
     @EnvironmentObject private var model: VerbaModel
     let clip: Clip
     let width: CGFloat
+
     var body: some View {
-        ZStack(alignment: .leading) {
+        ZStack(alignment: .bottomLeading) {
             ClipArt(clip: clip, spotlight: true)
-                .frame(width: width * 0.66)
-                .overlay(LinearGradient(colors: [.ink, .ink.opacity(0.68), .clear, .clear],
-                                        startPoint: .leading, endPoint: .trailing))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            LinearGradient(colors: [.ink, .clear, .ink.opacity(0.56)], startPoint: .bottom, endPoint: .top)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "play.fill").font(.caption)
-                    Text(clip.isLive ? "观看直播" : "立即播放").font(.subheadline.weight(.semibold))
-                }.foregroundStyle(Color.seaGlass)
+                .frame(width: width)
+                .frame(maxHeight: .infinity)
+                .clipped()
+
+            LinearGradient(
+                colors: [
+                    Color.mobileCanvas.opacity(0.96),
+                    Color.mobileCanvas.opacity(0.62),
+                    Color.black.opacity(0.12)
+                ],
+                startPoint: .bottom,
+                endPoint: .top
+            )
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(clip.isLive ? "正在直播" : "精选推荐")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    if !clip.duration.isEmpty && !clip.isLive {
+                        Text("· " + clip.duration)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    }
+                }
+                .foregroundStyle(Color.mobileAccent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.52), in: Capsule())
+
                 Text(clip.title.simplified(model.prefs.language))
-                    .font(.system(size: width > 680 ? 29 : 19, weight: .bold)).lineLimit(2)
-                Text(clip.subtitle.simplified(model.prefs.language))
-                    .font(.subheadline).foregroundStyle(Color.secondaryText).lineLimit(1)
-            }.padding(.leading, width > 680 ? 32 : 16).frame(width: width * 0.58, alignment: .leading)
-        }.contentShape(Rectangle())
+                    .font(.system(size: width > 620 ? 22 : 17.5, weight: .bold))
+                    .foregroundStyle(Color.snow)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if !clip.subtitle.isEmpty {
+                    Text(clip.subtitle.simplified(model.prefs.language))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+            }
+            .padding(width > 620 ? 22 : 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color.mobileSurface)
+        .contentShape(Rectangle())
     }
 }

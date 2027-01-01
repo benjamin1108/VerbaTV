@@ -8,6 +8,19 @@ final class AVSurfaceView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     var firstFrame: NSKeyValueObservation?
+    weak var observedFirstFramePlayback: Playback?
+
+    func observeReadyForDisplay(for playback: Playback) {
+        guard observedFirstFramePlayback !== playback else { return }
+        firstFrame?.invalidate()
+        observedFirstFramePlayback = playback
+        firstFrame = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak playback] layer, _ in
+            DispatchQueue.main.async {
+                guard let playback, layer.player === playback.av, layer.isReadyForDisplay else { return }
+                playback.firstFrame = true
+            }
+        }
+    }
     #if os(iOS)
     let pipSampleLayer = AVSampleBufferDisplayLayer()
     private var pipLayerInstalled = false
@@ -177,6 +190,7 @@ final class PictureWindow: ObservableObject {
         let id = ObjectIdentifier(playback)
         guard observedPlaybackID != id else { return }
         observedPlaybackID = id
+        seededSize = .zero
         playbackSubscriptions.removeAll()
         removeLifecycleTokens()
 
@@ -661,16 +675,12 @@ struct PlaybackSurface: UIViewRepresentable {
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         surface.configure(playback.mpv, fill: fill, hideMetalForPiP: picture.active)
         #endif
-        surface.firstFrame = surface.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak playback] layer, _ in
-            DispatchQueue.main.async {
-                guard let playback, layer.player === playback.av, layer.isReadyForDisplay else { return }
-                playback.firstFrame = true
-            }
-        }
+        surface.observeReadyForDisplay(for: playback)
         return surface
     }
 
     func updateUIView(_ view: AVSurfaceView, context: Context) {
+        view.observeReadyForDisplay(for: playback)
         #if os(iOS)
         if playback.isBackgroundAudioOnly && playback.mpv == nil {
             if view.playerLayer.player != nil { view.playerLayer.player = nil }
@@ -721,6 +731,7 @@ struct PlayerLayers: View {
                     fill: fill,
                     backgroundMode: model.prefs.backgroundPlayback
                 )
+                #if os(tvOS)
                 if !playback.firstFrame {
                     OpeningScene(title: clip.title.simplified(model.prefs.language), channel: clip.channel.simplified(model.prefs.language))
                         .transition(.opacity)
@@ -729,7 +740,37 @@ struct PlayerLayers: View {
                     BufferIndicator(player: playback, live: clip.isLive, unit: u)
                         .offset(x: (playback.firstFrame ? 33 : 62)*u, y: (playback.firstFrame ? 26 : 325)*v)
                 }
-                if playback.firstFrame && !hideCaptions {
+                let captionsSuppressed = hideCaptions
+                #else
+                if !playback.firstFrame {
+                    ZStack {
+                        Color.black
+                        if playback.position <= 0.25 {
+                            ClipArt(clip: clip)
+                                .opacity(0.24)
+                                .blur(radius: 16)
+                                .clipped()
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+                if (playback.loading || !playback.firstFrame) && playback.error == nil {
+                    VStack {
+                        Spacer(minLength: 0)
+                        ProgressView()
+                            .tint(Color(rgb: 0x54DEC7))
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .opacity(playback.firstFrame ? 0.85 : 0.92)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                }
+                let captionsSuppressed = hideCaptions || playback.captionsMuted
+                #endif
+                if playback.firstFrame && !captionsSuppressed {
                     CaptionSurface(profile: model.profile, source: playback.source, target: playback.translation, controlsHeight: controlsHeight, preview: true)
                 }
                 if playback.showDiagnostics && overlayStats {

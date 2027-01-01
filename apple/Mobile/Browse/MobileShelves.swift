@@ -6,13 +6,14 @@ struct MobileShelves: View {
     let groups: [Shelf]
     let width: CGFloat
     let height: CGFloat
+    var bottomInset: CGFloat = 88
     @Binding var panel: MobilePanel?
     @Binding var expanded: String?
     @State private var chosenID: String?
     @State private var scrollRow: String?
     @State private var positioned = false
 
-    private var margin: CGFloat { width > 680 ? 32 : 16 }
+    private var margin: CGFloat { width > 680 ? 28 : 16 }
     private var home: Bool { browse.route == .home }
     private var subscription: Bool { browse.route.key == "subscriptions" }
     private var preview: Clip? {
@@ -24,7 +25,6 @@ struct MobileShelves: View {
     }
     private var selected: Shelf? { groups.first { $0.id == expanded } }
 
-    // Keep channel navigation reachable while the subscription grid grows.
     private var ordered: [Shelf] {
         guard subscription else { return groups }
         return groups.filter { $0.id == "subscriptions" } + groups.filter { $0.id != "subscriptions" }
@@ -33,14 +33,23 @@ struct MobileShelves: View {
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     if let clip = preview {
+                        let heroWidth = max(220, width - margin * 2)
+                        let heroHeight = min(max(heroWidth * 0.50, 188), 268)
                         Button { browse.open(clip, model: model) } label: {
-                            MobileSpotlight(clip: clip, width: width)
-                                .frame(width: width, height: min(max(width * 0.37, 196), max(210, height * 0.37)))
-                                .clipped().contentShape(Rectangle())
+                            MobileSpotlight(clip: clip, width: heroWidth)
+                                .frame(width: heroWidth, height: heroHeight)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                                )
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(MobileTactileButtonStyle(scale: 0.99))
+                        .padding(.horizontal, margin)
+                        .padding(.top, 4)
                         .accessibilityLabel("播放，" + clip.title)
                         .accessibilityIdentifier("home.featured")
                         .observeTitle(clip, model: model)
@@ -52,28 +61,51 @@ struct MobileShelves: View {
                         }
                         .id("featured")
                     }
+
                     if let message = model.feedNotice {
-                        HStack {
-                            Text(message).font(.subheadline).foregroundStyle(Color.secondaryText)
+                        HStack(spacing: 10) {
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.mobileMuted)
                             Spacer()
                             Button("重试") { browse.refresh() }
-                                .foregroundStyle(Color.seaGlass).frame(minWidth: 54, minHeight: 44)
-                        }.padding(.horizontal, margin)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.mobileAccent)
+                                .frame(minWidth: 54, minHeight: 44)
+                        }
+                        .padding(.horizontal, margin)
                     }
+
                     ForEach(ordered) { row in
                         let horizontal = home || (subscription && row.id == "subscriptions")
-                        VStack(alignment: .leading, spacing: 10) {
-                            if horizontal { heading(row) }
-                            else if !row.title.isEmpty && row.title != browse.route.title {
-                                Text(row.title.simplified(model.prefs.language)).font(.headline).padding(.horizontal, margin)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if horizontal {
+                                heading(row)
+                            } else if !row.title.isEmpty && row.title != browse.route.title {
+                                Text(row.title.simplified(model.prefs.language))
+                                    .font(.system(size: 18, weight: .bold))
+                                    .padding(.horizontal, margin)
                             }
-                            if row.id == "subscriptions" { channels(row) }
-                            else if horizontal { strip(row) }
-                            else { grid(row) }
-                        }.id(row.id)
+                            if row.id == "subscriptions" {
+                                channels(row)
+                            } else if horizontal {
+                                strip(row)
+                            } else {
+                                grid(row)
+                            }
+                        }
+                        .id(row.id)
                     }
-                    if model.isLoading { ProgressView().frame(maxWidth: .infinity) }
-                }.scrollTargetLayout().padding(.bottom, 32)
+
+                    if model.isLoading {
+                        ProgressView()
+                            .tint(Color.mobileAccent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.bottom, bottomInset)
             }
             .scrollPosition(id: $scrollRow, anchor: .top)
             .scrollDismissesKeyboard(.immediately)
@@ -81,10 +113,15 @@ struct MobileShelves: View {
             .refreshable { await browse.refreshFromPull(model) }
             .allowsHitTesting(selected == nil)
             .accessibilityHidden(selected != nil)
+
             if let row = selected {
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack { grid(row) }.padding(.bottom, 32)
+                        VStack(alignment: .leading, spacing: 16) {
+                            grid(row)
+                        }
+                        .padding(.top, 6)
+                        .padding(.bottom, bottomInset)
                     }
                     .accessibilityIdentifier("home.expanded")
                     .task(id: row.id) {
@@ -97,7 +134,7 @@ struct MobileShelves: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.ink)
+                .background(Color.mobileCanvas)
             }
         }
         .onAppear {
@@ -112,106 +149,173 @@ struct MobileShelves: View {
     private func heading(_ row: Shelf) -> some View {
         Button { expanded = row.id } label: {
             HStack {
-                Text(row.title.simplified(model.prefs.language)).font(.title3.weight(.bold))
-                    .foregroundStyle(Color.snow).lineLimit(1)
+                Text(row.title.simplified(model.prefs.language))
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(Color.snow)
+                    .lineLimit(1)
                 Spacer()
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Text("查看全部")
-                    Image(systemName: "chevron.right").font(.caption.bold())
-                }.font(.subheadline.weight(.medium)).foregroundStyle(Color.seaGlass)
-            }.padding(.horizontal, margin).frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("expand." + row.id)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color.mobileAccent)
+            }
+            .padding(.horizontal, margin)
+            .frame(minHeight: 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("expand." + row.id)
     }
 
     private func channels(_ row: Shelf) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: 12) {
+            LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(row.items) { clip in
                     Button { browse.open(clip, model: model) } label: {
                         VStack(spacing: 8) {
-                            ClipArt(clip: clip).frame(width: 66, height: 66).clipShape(Circle())
+                            ClipArt(clip: clip)
+                                .frame(width: 60, height: 60)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(Color.mobileStroke, lineWidth: 0.8))
                             Text(clip.title.simplified(model.prefs.language))
-                                .font(.subheadline.weight(.medium)).lineLimit(1)
-                        }.frame(width: 94).contentShape(Rectangle())
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Color.snow.opacity(0.92))
+                                .lineLimit(1)
+                        }
+                        .frame(width: 82)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MobileTactileButtonStyle())
                     .accessibilityIdentifier("clip." + clip.id)
                     .contextMenu {
                         Button("更多操作", systemImage: "ellipsis.circle") { panel = .menu(clip) }
-                        if let url = clip.shareURL { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
+                        if let url = clip.shareURL {
+                            ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+                        }
                     }
                     .onAppear {
                         guard model.canLoadMore(row.id), row.items.last?.id == clip.id else { return }
                         Task { await model.more(in: row.id) }
                     }
                 }
-                if row.next != nil { more(row).frame(width: 122, height: 94) }
-            }.padding(.horizontal, margin)
-        }.accessibilityIdentifier("shelf.subscriptions")
+                if row.next != nil { more(row).frame(width: 116, height: 84) }
+            }
+            .padding(.horizontal, margin)
+        }
+        .accessibilityIdentifier("shelf.subscriptions")
     }
 
     private func strip(_ row: Shelf) -> some View {
-        let cardWidth = width > 680 ? min(316, (width - margin * 2 - 30) / 2.65) : min(width * 0.76, 300)
         let featured = preview?.id
         let initialRow = groups.first { $0.items.contains { $0.id == featured } }
         let cards = row.items.count > 1 && row.id == initialRow?.id && row.id != "recent-local"
-            ? row.items.filter { $0.id != featured } : row.items
+            ? row.items.filter { $0.id != featured }
+            : row.items
+        let cardWidth: CGFloat = {
+            if width > 980 { return min(348, (width - margin * 2 - 32) / 2.75) }
+            if width > 640 { return min(332, (width - margin * 2 - 16) / 2.12) }
+            let fullRow = max(250, width - margin * 2)
+            return cards.count <= 1 ? fullRow : max(250, fullRow - 26)
+        }()
+
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(cards) { clip in
                     tile(clip, width: cardWidth, tall: false, row: row)
                 }
-                if row.next != nil { more(row).frame(width: 140, height: cardWidth * 0.55 + 52) }
-            }.scrollTargetLayout().padding(.horizontal, margin)
-        }.scrollTargetBehavior(.viewAligned)
+                if row.next != nil {
+                    more(row).frame(width: 132, height: cardWidth * 9.0 / 16.0)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, margin)
+        }
+        .scrollTargetBehavior(.viewAligned)
         .accessibilityIdentifier("shelf." + row.id)
     }
 
-    @ViewBuilder private func grid(_ row: Shelf) -> some View {
+    /// Full-width single-column 16:9 editorial feed on iPhone Portrait; 2–4 column adaptive gallery on iPad & Landscape!
+    @ViewBuilder
+    private func grid(_ row: Shelf) -> some View {
         let tall = browse.route.key == "shorts"
-        let count = max(1, Int((width - 2 * margin + 14) / (tall ? 161 : 258)))
-        let cardWidth = max(1, (width - 2 * margin - 14 * CGFloat(count - 1)) / CGFloat(count))
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: count), spacing: 18) {
-            ForEach(row.items) { clip in tile(clip, width: cardWidth, tall: tall, row: row).id(clip.id) }
-        }.padding(.horizontal, margin)
-        if row.next != nil { more(row).frame(maxWidth: .infinity) }
+        let available = max(180, width - 2 * margin)
+        let count: Int = {
+            if tall {
+                return max(2, Int((available + 12) / 168))
+            }
+            if width < 560 {
+                return 1
+            }
+            return max(2, Int((available + 16) / 296))
+        }()
+        let spacing: CGFloat = tall ? 12 : 16
+        let cardWidth = max(1, (available - spacing * CGFloat(count - 1)) / CGFloat(count))
+
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: count),
+            spacing: tall ? 18 : 22
+        ) {
+            ForEach(row.items) { clip in
+                tile(clip, width: cardWidth, tall: tall, row: row)
+                    .id(clip.id)
+            }
+        }
+        .padding(.horizontal, margin)
+
+        if row.next != nil {
+            more(row)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+        }
     }
 
-    @ViewBuilder private func more(_ row: Shelf) -> some View {
-        if model.loadingRows.contains(row.id) { ProgressView().frame(minHeight: 44) }
-        else {
+    @ViewBuilder
+    private func more(_ row: Shelf) -> some View {
+        if model.loadingRows.contains(row.id) {
+            ProgressView()
+                .tint(Color.mobileAccent)
+                .frame(minHeight: 44)
+        } else {
             Button("加载更多") { Task { await model.more(in: row.id) } }
-                .frame(minHeight: 44).buttonStyle(.bordered).disabled(!model.canLoadMore(row.id))
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: 44)
+                .buttonStyle(.bordered)
+                .disabled(!model.canLoadMore(row.id))
                 .accessibilityIdentifier("more." + row.id)
         }
     }
 
     private func tile(_ clip: Clip, width: CGFloat, tall: Bool, row: Shelf) -> some View {
-        Button { browse.open(clip, model: model) } label: {
-            ClipCard(clip: clip, language: model.prefs.language, progress: model.watched(clip),
-                     width: width, tall: tall, multiline: browse.options.multiline, unit: 1)
-                .contentShape(Rectangle())
+        MobileEditorialVideoCard(
+            clip: clip,
+            language: model.prefs.language,
+            progress: model.watched(clip),
+            width: width,
+            tall: tall,
+            showAvatar: !tall
+        ) {
+            browse.open(clip, model: model)
+        } onMoreTap: {
+            panel = .menu(clip)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("clip." + clip.id)
         .observeTitle(clip, model: model)
-        .overlay(alignment: .topTrailing) {
-            Button { panel = .menu(clip) } label: {
-                Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold))
-                    .frame(width: 32, height: 32).background(Color.ink.opacity(0.85), in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel("更多操作")
-        }
         .contextMenu {
             if home && browse.options.spotlight && clip.hasVideoID {
-                Button("在首页预览", systemImage: "photo") {
+                Button("设为顶部精选", systemImage: "photo") {
                     chosenID = clip.id
                     expanded = nil
                     withAnimation { scrollRow = "featured" }
                 }
             }
+            Button("稍后观看", systemImage: "clock") { model.toggleLater(clip) }
+            Button("加入播放队列", systemImage: "text.badge.plus") { model.enqueue(clip) }
             Button("更多操作", systemImage: "ellipsis.circle") { panel = .menu(clip) }
-            if let url = clip.shareURL { ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") } }
+            if let url = clip.shareURL {
+                ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+            }
         }
         .onAppear {
             guard model.canLoadMore(row.id), row.items.last?.id == clip.id else { return }

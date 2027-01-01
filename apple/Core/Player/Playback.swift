@@ -42,6 +42,7 @@ import UIKit
     @Published var isPiPActive = false
     @Published var isPiPPossible = false
     @Published var isBackgroundAudioOnly = false
+    @Published var captionsMuted = false
     var mobileLifecycleTokens = [NSObjectProtocol]()
     #endif
     var effectiveSpeed: Double {

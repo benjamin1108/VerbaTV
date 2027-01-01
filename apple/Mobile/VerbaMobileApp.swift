@@ -56,7 +56,6 @@ private struct MobileRoot: View {
                 if let clip = model.active, let playback = model.player {
                     MobilePlayer(clip: clip, playback: playback)
                         .overlay(alignment: .top) { AccountNotice(message: model.notice) }
-                        .id(ObjectIdentifier(playback))
                         .environmentObject(orientation)
                         .background(PlaybackWindowReader(orientation: orientation))
                         .preferredColorScheme(.dark)
@@ -83,7 +82,9 @@ struct MobilePresentation: ViewModifier {
                 deferred = nil
                 action?()
             }) { item in
-                MobileSheet(item: item, deferred: $deferred).presentationBackground(Color.ink)
+                MobileSheet(item: item, deferred: $deferred)
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Color.mobileCanvas)
             }
     }
 }
@@ -133,7 +134,7 @@ struct MobileSheet: View {
                 Button("好") { issue = nil; model.error = nil }
             } message: { Text(issue ?? "") }
             .scrollContentBackground(.hidden)
-            .background(Color.ink)
+            .background(Color.mobileCanvas)
         }
     }
 }
@@ -151,14 +152,14 @@ struct RoundAction: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: name).font(.system(size: 18, weight: .medium))
-                .foregroundStyle(highlighted ? Color.seaGlass : Color.snow)
-                .frame(width: 40, height: 40)
-                .background(Color(rgb: 0x1B3041, alpha: 0.86), in: Circle())
-                .overlay(Circle().strokeBorder(Color(rgb: 0x445B6C), lineWidth: 1))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+        MobileGlassIconButton(
+            icon: name,
+            label: label,
+            size: 36,
+            hitSize: 44,
+            iconSize: 16,
+            highlighted: highlighted,
+            action: action
+        )
     }
 }

@@ -31,12 +31,24 @@ struct MobilePlayer: View {
     private var showingControls: Bool { controls || voiceOver || draftPosition != nil || inspector != nil }
     private var hasTransientHUD: Bool { draftPosition != nil || stageHUD != nil || playback.isHoldingTemporarySpeed }
 
+    private var activeChapter: Chapter? {
+        guard !playback.chapters.isEmpty else { return nil }
+        return playback.chapters.last { $0.time <= position + 0.25 } ?? playback.chapters.first
+    }
+
+    private var subtitleBadgeText: String? {
+        if playback.captionsMuted { return nil }
+        if playback.selectedTrack != nil { return "CC" }
+        if model.profile.configured { return "双语" }
+        return nil
+    }
+
     var body: some View {
         GeometryReader { area in
             let w = area.size.width
             let h = area.size.height
             ZStack {
-                (fullscreen ? Color.black : Color.ink).ignoresSafeArea()
+                (fullscreen ? Color.black : Color.mobileCanvas).ignoresSafeArea()
                 if let error = playback.error {
                     failure(error)
                 } else if playback.official {
@@ -76,7 +88,7 @@ struct MobilePlayer: View {
             .environmentObject(model)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .presentationBackground(Color.ink)
+            .presentationBackground(Color.mobileCanvas)
         }
         .onAppear {
             oldIdle = UIApplication.shared.isIdleTimerDisabled
@@ -87,6 +99,12 @@ struct MobilePlayer: View {
             _ = playback.endTemporarySpeed()
             picture.teardownController()
             UIApplication.shared.isIdleTimerDisabled = oldIdle
+        }
+        // Persistent container across clip switches: reset only transient overlays, never tear down view tree or orientation!
+        .onChange(of: ObjectIdentifier(playback)) { _, _ in
+            draftPosition = nil
+            clearHUD()
+            resetClock()
         }
         .onChange(of: playback.playing) { _, _ in resetClock() }
         .onChange(of: panel?.id) { _, _ in resetClock() }
@@ -145,47 +163,57 @@ struct MobilePlayer: View {
         stageHUD = nil
     }
 
-    // The same video surface stays mounted while the scene rotates or the iPad window resizes.
+    // Persistent cinema layout: inline theater stage stays locked to 16:9 so videoSize resolution never shifts scroll content.
     private func native(width w: CGFloat, height h: CGFloat, safe: EdgeInsets) -> some View {
-        let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(390, w * 0.36) : 0
+        let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(396, w * 0.36) : 0
         let width = w - sidebar
         let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
-        let stageHeight = fullscreen ? h : min(width / min(2, aspect), max(0, h * 0.58))
+        let stageHeight = fullscreen ? h : min(width * 9.0 / 16.0, max(180, h * 0.56))
         let margin: CGFloat = width >= 600 ? 24 : 16
+
         return HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 0) {
                 stage(width: width, height: stageHeight, aspect: aspect, safe: fullscreen ? safe : EdgeInsets())
                 if !fullscreen {
-                    timeline(width: width)
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            // Dedicated inline telemetry shelf guarantees zero overlap with compact 16:9 stage controls.
+                        VStack(alignment: .leading, spacing: 14) {
                             if playback.showCaptionDebug {
                                 CaptionDebugOverlay(info: playback.captionDebug, unit: 1, inlineCard: true)
                             }
                             if playback.showDiagnostics {
                                 StreamStatsOverlay(playback: playback, size: CGSize(width: width, height: h), inline: true)
                             }
-                            WatchDetails(clip: clip, quality: playback.showDiagnostics ? "" : playback.qualitySummary,
-                                         wide: width >= 600, panel: $panel)
+                            WatchDetails(
+                                clip: clip,
+                                playback: playback,
+                                shareURL: url,
+                                wide: width >= 600,
+                                panel: $panel
+                            )
                             if sidebar == 0 {
-                                Divider().overlay(Color.edge)
+                                Divider().overlay(Color.mobileStroke)
                                 suggestions
                             }
                         }
                         .padding(.horizontal, margin)
-                        .padding(.top, (playback.showCaptionDebug || playback.showDiagnostics) ? 6 : 2)
-                        .padding(.bottom, 20)
+                        .padding(.top, 12)
+                        .padding(.bottom, 28)
                     }
                 }
             }
             .frame(width: width, height: h, alignment: .top)
+
             if sidebar > 0 {
+                Divider().overlay(Color.mobileStroke)
                 ScrollView {
-                    suggestions.padding(.horizontal, 16).padding(.bottom, 20)
+                    suggestions
+                        .padding(.horizontal, 18)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
                 }
                 .frame(width: sidebar)
+                .background(Color.mobileCanvas)
             }
         }
     }
@@ -207,10 +235,8 @@ struct MobilePlayer: View {
         let videoHeight = fill ? canvasHeight : min(canvasHeight, canvasWidth / aspect)
         let letterbox = (canvasHeight - videoHeight) / 2
         let captionControlsAvoidance: CGFloat = fullscreen
-            ? (showingControls ? max(0, 56 + safe.bottom - letterbox) : max(0, safe.bottom - letterbox))
-            : (showingControls ? 14 : 0)
-        // `area.size` (`w × h`) is already inside `area.safeAreaInsets`; pass zero additional insets
-        // to stage zones & gestures so Dynamic Island margins are never double-counted.
+            ? (showingControls ? max(0, 54 + safe.bottom - letterbox) : max(0, safe.bottom - letterbox))
+            : (showingControls ? 44 : 6)
         let stageLocalSafe = MobileEdgeInsets()
         let topCaptions = model.profile.style.placement == 4
             || (model.profile.style.avoidControls && captionControlsAvoidance > videoHeight / 4)
@@ -226,7 +252,7 @@ struct MobilePlayer: View {
         )
 
         return ZStack(alignment: .topLeading) {
-            // 1. Video & subtitle rendering layer (extends edge-to-edge across physical screen in fullscreen)
+            // 1. Video & subtitle rendering layer (locked inside pure black cinema canvas)
             PlayerLayers(
                 clip: clip,
                 playback: playback,
@@ -242,7 +268,7 @@ struct MobilePlayer: View {
             .offset(x: (safe.trailing - safe.leading) / 2, y: (safe.bottom - safe.top) / 2)
             .allowsHitTesting(false)
 
-            // 2. Stage background touch recognizer (taps, double-tap seek, 2x long-press, fullscreen brightness/volume)
+            // 2. Stage touch recognizer (single-tap chrome toggle, double-tap seek/pause, long-press 2x, fullscreen brightness/volume)
             PlayerStageGestureOverlay(
                 fullscreen: fullscreen,
                 controlsVisible: showingControls,
@@ -287,13 +313,13 @@ struct MobilePlayer: View {
             )
             .frame(width: w, height: h)
 
-            // 3. Center transport controls (only individual buttons intercept hits; hidden during active scrub/gesture HUD)
+            // 3. Liquid-glass center transport controls
             if showingControls && !hasTransientHUD {
                 transport(wide: w >= 560)
                     .frame(width: w, height: h)
             }
 
-            // 4. Non-overlapping telemetry & transient HUD shelf (non-interactive)
+            // 4. Non-overlapping telemetry & gesture HUD layer
             stageTelemetryAndHUD(zones: zones, width: w, height: h)
         }
         .frame(width: w, height: h)
@@ -305,16 +331,34 @@ struct MobilePlayer: View {
                 .accessibilityHidden(!visible)
         }
         .overlay(alignment: .bottom) {
-            if fullscreen {
-                let visible = showingControls && !playback.isHoldingTemporarySpeed
+            let visible = showingControls && !playback.isHoldingTemporarySpeed
+            ZStack(alignment: .bottom) {
                 timeline(width: w)
                     .background(
-                        LinearGradient(colors: [.clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
-                            .ignoresSafeArea()
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(fullscreen ? 0.82 : 0.74)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: fullscreen ? .bottom : [])
                     )
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)
+
+                // Hairline progress indicator along bottom edge when inline controls auto-hide
+                if !fullscreen && !visible && playback.duration.isFinite && playback.duration > 0 && !clip.isLive {
+                    GeometryReader { bar in
+                        let frac = min(1, max(0, position / max(1, playback.duration)))
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.16))
+                            Rectangle().fill(Color.mobileAccent)
+                                .frame(width: bar.size.width * frac)
+                        }
+                    }
+                    .frame(height: 2)
+                    .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -331,14 +375,23 @@ struct MobilePlayer: View {
                     .position(x: statsRect.midX, y: statsRect.midY)
             }
             if let draftPosition, let hudRect = zones.gestureHUD {
-                Text(draftPosition.mediaTime)
-                    .font(.headline.monospacedDigit().bold())
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                    .background(Color(rgb: 0x061019, alpha: 0.86), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-                    .allowsHitTesting(false)
-                    .position(x: hudRect.midX, y: hudRect.midY)
+                HStack(spacing: 8) {
+                    Text(draftPosition.mediaTime)
+                        .font(.subheadline.monospacedDigit().bold())
+                        .foregroundStyle(Color.snow)
+                    if let ch = playback.chapters.last(where: { $0.time <= draftPosition + 0.25 }) {
+                        Text(ch.title)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.mobileAccent)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color(rgb: 0x080E16, alpha: 0.88), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                .allowsHitTesting(false)
+                .position(x: hudRect.midX, y: hudRect.midY)
             } else if playback.isHoldingTemporarySpeed, let hudRect = zones.gestureHUD {
                 MobileGestureHUDView(hud: .speedHold(playback.effectiveSpeed))
                     .position(x: hudRect.midX, y: hudRect.midY)
@@ -351,110 +404,221 @@ struct MobilePlayer: View {
         .allowsHitTesting(false)
     }
 
+    /// Decluttered cinema top bar: Collapse/Title+Quality on leading, max 3 glass actions (PiP, Captions, Settings) on trailing.
     private func header(width: CGFloat) -> some View {
-        HStack(spacing: width >= 430 ? 4 : 0) {
-            control("xmark", "关闭播放器", action: model.closePlayer)
-            if fullscreen && width >= 520 {
-                Text(clip.title.simplified(model.prefs.language))
-                    .font(.headline)
-                    .lineLimit(1)
-                    .padding(.leading, 4)
+        HStack(spacing: 6) {
+            MobileGlassIconButton(
+                icon: "chevron.down",
+                label: "关闭播放器",
+                size: 34,
+                hitSize: 44,
+                iconSize: 15,
+                prominent: true
+            ) {
+                resetClock()
+                model.closePlayer()
             }
-            Spacer(minLength: 4)
-            if fullscreen {
-                control("rectangle.stack.fill", "相关推荐") { panel = .related }
-                if width >= 680 {
-                    control("sparkles", "AI 双语字幕") { panel = .studio }
+
+            if fullscreen && width >= 460 {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(clip.title.simplified(model.prefs.language))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(Color.snow)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if !clip.channel.isEmpty {
+                            Text(clip.channel.simplified(model.prefs.language))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color.white.opacity(0.72))
+                                .lineLimit(1)
+                        }
+                        if !playback.qualitySummary.isEmpty {
+                            Text(playback.qualitySummary)
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.mobileAccent)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1)
+                                .background(Color.mobileAccent.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
                 }
+                .padding(.leading, 2)
             }
-            if (picture.possible || picture.active) && width >= 370 {
-                control(picture.active ? "pip.exit" : "pip.enter", picture.active ? "退出画中画" : "画中画") {
+
+            Spacer(minLength: 6)
+
+            if (picture.possible || picture.active) && width >= 340 {
+                MobileGlassIconButton(
+                    icon: picture.active ? "pip.exit" : "pip.enter",
+                    label: picture.active ? "退出画中画" : "画中画",
+                    size: 34,
+                    hitSize: 44,
+                    iconSize: 14.5,
+                    highlighted: picture.active
+                ) {
+                    resetClock()
                     picture.toggle()
                 }
-                .foregroundStyle(picture.active ? Color.seaGlass : Color.snow)
                 .accessibilityValue(picture.active ? "运行中" : "可用")
             }
-            control(
-                playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                playback.isMuted ? "取消静音" : "静音"
-            ) {
-                playback.isMuted.toggle()
-            }
-            control("captions.bubble", "字幕与音轨") {
+
+            Button {
+                resetClock()
                 inspector = .tracks
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "captions.bubble")
+                        .font(.system(size: 14.5, weight: .medium))
+                    if let badge = subtitleBadgeText, width >= 360 {
+                        Text(badge)
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(subtitleBadgeText != nil ? Color.mobileAccent : Color.snow)
+                .padding(.horizontal, subtitleBadgeText != nil && width >= 360 ? 10 : 0)
+                .frame(minWidth: 34, minHeight: 34)
+                .background {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            Capsule().fill(subtitleBadgeText != nil ? Color.mobileAccent.opacity(0.16) : Color.black.opacity(0.28))
+                        )
+                }
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            subtitleBadgeText != nil ? Color.mobileAccent.opacity(0.42) : Color.white.opacity(0.13),
+                            lineWidth: 0.8
+                        )
+                )
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            captionDebugButton
-            control("gearshape.fill", "播放设置") {
+            .buttonStyle(MobileTactileButtonStyle())
+            .accessibilityLabel("字幕与音轨")
+
+            MobileGlassIconButton(
+                icon: "gearshape",
+                label: "播放设置",
+                size: 34,
+                hitSize: 44,
+                iconSize: 15
+            ) {
+                resetClock()
                 inspector = .settings
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .font(.system(size: 18, weight: .medium))
-        .foregroundStyle(Color.snow)
-        .shadow(color: .black.opacity(0.9), radius: 3, y: 1)
-        .background(LinearGradient(colors: [.black.opacity(0.76), .clear], startPoint: .top, endPoint: .bottom))
-    }
-
-    private var captionDebugButton: some View {
-        control("text.magnifyingglass", "字幕调试") {
-            playback.showCaptionDebug.toggle()
-        }
-        .foregroundStyle(playback.showCaptionDebug ? Color.seaGlass : Color.snow)
-        .accessibilityValue(playback.showCaptionDebug ? "开" : "关")
-        .accessibilityIdentifier("player.captionDebug")
-    }
-
-    private func control(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            resetClock()
-            action()
-        } label: {
-            Image(systemName: icon)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .padding(.horizontal, fullscreen ? 10 : 6)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+        .background(
+            LinearGradient(
+                colors: [.black.opacity(0.68), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 
     private func transport(wide: Bool) -> some View {
-        HStack(spacing: wide ? 32 : 24) {
-            if wide { control("backward.end.fill", "上一个", action: model.previous) }
-            control("gobackward", "后退 \(Int(step)) 秒") { playback.skip(-step) }
+        HStack(spacing: wide ? 28 : 22) {
+            if wide {
+                MobileGlassIconButton(
+                    icon: "backward.end.fill",
+                    label: "上一个",
+                    size: 40,
+                    hitSize: 46,
+                    iconSize: 16
+                ) {
+                    resetClock()
+                    model.previous()
+                }
+            }
+
+            MobileGlassIconButton(
+                icon: "gobackward.\(Int(step))",
+                label: "后退 \(Int(step)) 秒",
+                size: wide ? 44 : 38,
+                hitSize: 46,
+                iconSize: wide ? 19 : 17
+            ) {
+                resetClock()
+                playback.skip(-step)
+            }
+
             Button {
                 playback.toggle()
                 resetClock()
             } label: {
                 Image(systemName: playback.intended ? "pause.fill" : "play.fill")
-                    .font(.system(size: wide ? 27 : 23, weight: .semibold))
-                    .frame(width: wide ? 68 : 56, height: wide ? 68 : 56)
-                    .foregroundStyle(Color.ink)
-                    .background(Color.seaGlass, in: Circle())
+                    .font(.system(size: wide ? 24 : 20, weight: .semibold))
+                    .foregroundStyle(Color.snow)
+                    .offset(x: playback.intended ? 0 : 1.5)
+                    .frame(width: wide ? 62 : 50, height: wide ? 62 : 50)
+                    .background {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .overlay(Circle().fill(Color.black.opacity(0.32)))
+                    }
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.42), radius: 10, y: 3)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MobileTactileButtonStyle(scale: 0.94))
             .accessibilityLabel(playback.intended ? "暂停" : "播放")
-            control("goforward", "前进 \(Int(step)) 秒") { playback.skip(step) }
-            if wide { control("forward.end.fill", "下一个", action: model.next) }
+
+            MobileGlassIconButton(
+                icon: "goforward.\(Int(step))",
+                label: "前进 \(Int(step)) 秒",
+                size: wide ? 44 : 38,
+                hitSize: 46,
+                iconSize: wide ? 19 : 17
+            ) {
+                resetClock()
+                playback.skip(step)
+            }
+
+            if wide {
+                MobileGlassIconButton(
+                    icon: "forward.end.fill",
+                    label: "下一个",
+                    size: 40,
+                    hitSize: 46,
+                    iconSize: 16
+                ) {
+                    resetClock()
+                    model.next()
+                }
+            }
         }
-        .font(.system(size: wide ? 27 : 24, weight: .medium))
-        .shadow(color: .black.opacity(0.85), radius: 5, y: 1)
     }
 
     private var fullscreenButton: some View {
-        control(
-            fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            fullscreen ? "退出全屏" : "全屏"
-        ) {
+        Button {
+            resetClock()
             if fullscreen { orientation.exitFullscreen() } else { orientation.enterFullscreen() }
+        } label: {
+            Image(systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.snow)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .font(.system(size: 18, weight: .semibold))
+        .buttonStyle(MobileTactileButtonStyle())
+        .accessibilityLabel(fullscreen ? "退出全屏" : "全屏")
         .accessibilityHint(fullscreen ? "也可从左边缘向右滑动退出全屏" : "在视频上向上滑动也可进入横屏全屏")
     }
 
+    /// Integrated on-stage bottom scrubber & quick cinema controls (48pt inline, 52pt fullscreen).
     private func timeline(width: CGFloat) -> some View {
-        HStack(spacing: 4) {
-            Text(position.mediaTime).fixedSize()
+        HStack(spacing: fullscreen ? 8 : 5) {
+            Text(position.mediaTime)
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.snow)
+                .fixedSize()
+
             if playback.duration.isFinite && playback.duration > 0 && !clip.isLive {
                 PlaybackTimeline(
                     position: playback.position,
@@ -471,42 +635,111 @@ struct MobilePlayer: View {
             } else {
                 Spacer(minLength: 0)
             }
+
             Text(clip.isLive ? "直播" : playback.duration.mediaTime)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.68))
                 .fixedSize()
-                .foregroundStyle(Color.secondaryText)
+
             if !playback.chapters.isEmpty {
-                control("list.number", "章节") {
+                Button {
+                    resetClock()
                     inspector = .chapters
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if fullscreen, width >= 620, let chapter = activeChapter {
+                            Text(chapter.title)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: 110)
+                        }
+                    }
+                    .foregroundStyle(Color.snow.opacity(0.92))
+                    .padding(.horizontal, fullscreen && width >= 620 ? 9 : 0)
+                    .frame(minWidth: 36, minHeight: 28)
+                    .background(
+                        fullscreen && width >= 620 ? Color.white.opacity(0.12) : Color.clear,
+                        in: Capsule()
+                    )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(MobileTactileButtonStyle())
+                .accessibilityLabel("章节")
             }
+
+            if fullscreen && width >= 500 {
+                Button {
+                    resetClock()
+                    inspector = .settings
+                } label: {
+                    Text(SettingOptions.speed(model.prefs.speed))
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(abs(model.prefs.speed - 1.0) > 0.01 ? Color.mobileAccent : Color.snow)
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(MobileTactileButtonStyle())
+                .accessibilityLabel("播放速度 \(SettingOptions.speed(model.prefs.speed))")
+
+                Button {
+                    resetClock()
+                    panel = .related
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "rectangle.stack")
+                            .font(.system(size: 12, weight: .medium))
+                        if width >= 680 {
+                            Text("选集")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(Color.snow)
+                    .padding(.horizontal, width >= 680 ? 9 : 0)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MobileTactileButtonStyle())
+                .accessibilityLabel("相关推荐")
+            }
+
             fullscreenButton
         }
         .lineLimit(1)
-        .font(.footnote.monospacedDigit())
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .padding(.leading, width >= 600 ? 24 : 16)
-        .padding(.trailing, width >= 600 ? 14 : 6)
-        .frame(height: 52)
+        .padding(.leading, fullscreen ? 16 : 12)
+        .padding(.trailing, fullscreen ? 10 : 4)
+        .frame(height: fullscreen ? 52 : 48)
     }
 
     private func official(width: CGFloat, height: CGFloat) -> some View {
         let compact = fullscreen || height < 480
-        let captions = model.profile.configured || playback.selectedTrack != nil
+        let captions = (model.profile.configured || playback.selectedTrack != nil) && !playback.captionsMuted
         let captionSpace: CGFloat = captions ? min(136, max(68, height * 0.16)) : 0
-        let available = max(120, height - 64 - captionSpace - (compact ? 0 : 56))
+        let available = max(120, height - 60 - captionSpace - (compact ? 0 : 56))
         return VStack(spacing: 0) {
-            HStack(spacing: 2) {
-                control("xmark", "关闭播放器", action: model.closePlayer)
-                if width > 440 { Text("YouTube").font(.headline) }
+            HStack(spacing: 6) {
+                MobileGlassIconButton(icon: "chevron.down", label: "关闭播放器", size: 34, hitSize: 44) {
+                    model.closePlayer()
+                }
+                if width > 420 {
+                    Text("YouTube 兼容播放器")
+                        .font(.subheadline.weight(.semibold))
+                }
                 Spacer(minLength: 0)
-                control("rectangle.stack.fill", "相关推荐") { panel = .related }
-                control("text.badge.plus", "播放队列") { panel = .queue }
-                control("captions.bubble", "字幕与音轨") { inspector = .tracks }
-                if width >= 340 { captionDebugButton }
-                control("ellipsis", "更多操作") { panel = .menu(clip) }
+                MobileGlassIconButton(icon: "rectangle.stack", label: "相关推荐", size: 34, hitSize: 44) { panel = .related }
+                MobileGlassIconButton(icon: "captions.bubble", label: "字幕与音轨", size: 34, hitSize: 44) { inspector = .tracks }
+                MobileGlassIconButton(icon: "ellipsis", label: "更多操作", size: 34, hitSize: 44) { panel = .menu(clip) }
                 fullscreenButton
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
             .frame(height: 56)
             Spacer(minLength: 0)
             OfficialPlayer(playback: playback)
@@ -517,14 +750,19 @@ struct MobilePlayer: View {
                     .padding(.top, 4)
             }
             if let message = playback.notice {
-                Text(message).font(.footnote).foregroundStyle(Color.secondaryText).lineLimit(2).padding(.horizontal)
+                Text(message).font(.footnote).foregroundStyle(Color.mobileMuted).lineLimit(2).padding(.horizontal)
             }
             if captions {
                 CaptionSurface(profile: subtitleProfile, source: playback.source, target: playback.translation)
                     .frame(width: min(width, captionSpace * 7.5), height: captionSpace)
             }
             if !compact {
-                Text(clip.title).font(.headline).lineLimit(2).padding(.horizontal).frame(height: 56)
+                Text(clip.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .frame(height: 52)
             }
             Spacer(minLength: 0)
         }
@@ -538,18 +776,41 @@ struct MobilePlayer: View {
 
     private func failure(_ message: String) -> some View {
         ScrollView {
-            VStack(spacing: 20) {
-                Text("暂时无法播放").font(.title2.bold())
-                Text(message).foregroundStyle(Color.secondaryText).multilineTextAlignment(.center)
-                Button("重试", action: playback.retry).buttonStyle(.bordered).frame(minHeight: 44)
-                if clip.isLive || playback.movie?.live == true {
-                    Button("使用 YouTube 播放器", action: playback.openOfficialPlayer).buttonStyle(.bordered).frame(minHeight: 44)
+            VStack(alignment: .leading, spacing: 18) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(Color.warning)
+                Text("当前视频暂时无法播放")
+                    .font(.title3.bold())
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.mobileMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button("重新加载", action: playback.retry)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.mobileAccent)
+                        .foregroundStyle(Color.mobileCanvas)
+                        .frame(minHeight: 44)
+                    if clip.isLive || playback.movie?.live == true {
+                        Button("YouTube 播放器", action: playback.openOfficialPlayer)
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                    }
+                    Button("返回", action: model.closePlayer)
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
                 }
-                if let url { Link("在 YouTube 中打开", destination: url).buttonStyle(.bordered).frame(minHeight: 44) }
-                Button("返回", action: model.closePlayer).buttonStyle(.bordered).frame(minHeight: 44)
+                if let url {
+                    Link("在 YouTube 中打开此视频 ›", destination: url)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.mobileAccent)
+                        .frame(minHeight: 40)
+                }
             }
-            .padding(28)
-            .frame(maxWidth: .infinity)
+            .padding(24)
+            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -563,7 +824,7 @@ private struct CompactFullscreenStatsBadge: View {
         let stats = playback.stats
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(stats.status).foregroundStyle(Color.seaGlass).bold()
+                Text(stats.status).foregroundStyle(Color.mobileAccent).bold()
                 if !stats.quality.isEmpty { Text(stats.quality) }
             }
             Text([
@@ -573,7 +834,7 @@ private struct CompactFullscreenStatsBadge: View {
             ].compactMap { $0 }.joined(separator: " · "))
             if stats.usingRelay {
                 Text("下载 \(PlaybackStats.rate(stats.videoDownload)) · 音频 \(PlaybackStats.rate(stats.audioDownload))")
-                    .foregroundStyle(Color.secondaryText)
+                    .foregroundStyle(Color.mobileMuted)
             }
         }
         .font(.system(size: 11, weight: .medium).monospacedDigit())

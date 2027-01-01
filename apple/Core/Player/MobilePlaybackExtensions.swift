@@ -3,7 +3,38 @@ import AVFoundation
 import Foundation
 import UIKit
 
+enum MobileSubtitleDisplayMode: Equatable {
+    case aiBilingual
+    case nativeTrack
+    case hidden
+}
+
 extension Playback {
+    var mobileSubtitleMode: MobileSubtitleDisplayMode {
+        if captionsMuted { return .hidden }
+        if selectedTrack != nil { return .nativeTrack }
+        return .aiBilingual
+    }
+
+    func selectMobileSubtitleMode(_ mode: MobileSubtitleDisplayMode, fallbackTrack: String?) {
+        switch mode {
+        case .hidden:
+            captionsMuted = true
+        case .aiBilingual:
+            captionsMuted = false
+            if selectedTrack != nil {
+                selectTrack(nil)
+            }
+        case .nativeTrack:
+            captionsMuted = false
+            if selectedTrack == nil {
+                if let fallbackTrack {
+                    selectTrack(fallbackTrack)
+                }
+            }
+        }
+    }
+
     var isHoldingTemporarySpeed: Bool {
         temporarySpeedState.isActive
     }
