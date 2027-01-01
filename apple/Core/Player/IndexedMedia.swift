@@ -254,6 +254,12 @@ final class RangeSession: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     private let lock = NSLock()
     private var active = [Int: Transfer]()
 
+    #if VERBA_PLAYER_QA && os(tvOS)
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        TVMediaFailure.reviewTransport(task, metrics: metrics)
+    }
+    #endif
+
     func read(_ request: URLRequest, limit: Int,
               validate: @escaping @Sendable (HTTPURLResponse) throws -> Void) async throws -> Data {
         let task = Self.session.dataTask(with: request)

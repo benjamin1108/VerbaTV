@@ -10,7 +10,8 @@ final class DirectStreamRelay: @unchecked Sendable {
         let userAgent: String
 
         func request(method: String = "GET", range: String? = nil) -> URLRequest {
-            var request = URLRequest(url: target)
+            var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.httpShouldHandleCookies = false
             request.httpMethod = method
             if !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
             if let range, !range.isEmpty { request.setValue(range, forHTTPHeaderField: "Range") }

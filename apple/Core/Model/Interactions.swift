@@ -1,10 +1,16 @@
 import Foundation
 
 extension VerbaModel {
+    // For an active replay the player response supersedes a stale "live" card.
+    func isLivePlayback(_ clip: Clip) -> Bool {
+        if let player, player.clip.id == clip.id, let movie = player.movie { return movie.live }
+        return clip.isLive
+    }
+
     func creator(for clip: Clip) async -> Clip? {
         guard clip.hasVideoID, clip.channelID.isEmpty else { return clip }
         let owner = profile.owner
-        guard let root = try? await api.next(clip.id, live: clip.isLive),
+        guard let root = try? await api.next(clip.id, live: isLivePlayback(clip)),
               !Task.isCancelled, owner == profile.owner,
               let resolved = FeedParser.withCreator(clip, from: root) else { return nil }
         var rows = sections

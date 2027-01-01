@@ -182,6 +182,7 @@ import UIKit
                 let media = try await Lab.movie(yt, id: clip.id)
                 #else
                 let media = try await yt.player(clip.id, live: clip.isLive, diagnostics: diagnostics)
+                if !media.live { try media.requireAccount(service, videoID: clip.id) }
                 #endif
                 try Task.checkCancellation()
                 diagnostics.record(.response)
@@ -238,7 +239,7 @@ import UIKit
         let yt = service
         recommendations = Task { [weak self, clip] in
             do {
-                let result = try await yt.watchNext(clip.id, live: clip.isLive)
+                let result = try await yt.watchNext(clip.id, live: self?.movie?.live ?? clip.isLive)
                 guard let self, !Task.isCancelled, generation == session else { return }
                 related = result.related
                 if !result.chapters.isEmpty {
@@ -356,7 +357,15 @@ import UIKit
         stream?.stop()
         stream = nil
         if let http = cause as? HTTPFailure, [401, 403].contains(http.status) {
-            if movie?.accountConfirmed == true {
+            if http.playbackAuthorization {
+                error = "当前账号未获播放授权（HTTP \(http.status)）。"
+            } else if movie?.accountConfirmed == true {
+                #if os(tvOS)
+                if let tracks = tvTracks, tvFailureDetail.isEmpty {
+                    let stage = firstFrame ? "播放中" : "起播前"
+                    tvFailureDetail = "\(tracks.height)p · \(tracks.codec) · \(stage)分段请求被拒"
+                }
+                #endif
                 error = "播放信息已确认登录，媒体服务器拒绝了请求（HTTP \(http.status)）。"
             } else if !clip.isLive && profile.owner != "guest" {
                 error = "当前账号未获播放授权（HTTP \(http.status)）。"

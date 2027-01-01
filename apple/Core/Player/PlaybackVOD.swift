@@ -43,6 +43,11 @@ extension Playback {
             let server = try media.stream(height: preferences.quality, audio: selectedAudio, diagnostics: diagnostics,
                                           service: service, fetch: segmentFetch)
             let spec = server.store.spec
+            #if os(tvOS)
+            // A denial during preparation precedes the first MPV frame.
+            // Preserve the selected tracks without retaining any addresses.
+            tvTracks = TVMediaTracks(spec: spec)
+            #endif
             await server.store.setPlaybackRate(preferences.speed)
             await server.store.configureConcurrency(concurrency)
             provider = server

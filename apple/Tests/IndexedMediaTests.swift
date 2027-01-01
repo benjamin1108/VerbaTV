@@ -220,6 +220,7 @@ private actor IndexedPairSource {
             try await Task.sleep(for: .milliseconds(blocking && sequence > 0 ? 3000 : 5))
         } catch {
             cancellations += 1
+            if segment == denied { throw HTTPFailure(status: 403) }
             throw error
         }
         if segment == denied { return try fixture.reply(request, status: 403) }
@@ -281,6 +282,23 @@ extension Checks {
                 "no retry, route switch or poisoning current playback after speculative target refusal")
         await denied.stop()
 
+        let late = IndexedPairSource(denied: "video-2", blocking: true)
+        let lateStore = late.store()
+        try await lateStore.prepare()
+        let seek = Task { try await lateStore.prepareChapter(at: 6) }
+        for _ in 0..<500 {
+            if await late.calls.contains("video-2") { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        require(await late.calls.contains("video-2"), "indexed seek started")
+        seek.cancel()
+        do { try await seek.value; fatalError("obsolete indexed seek committed") }
+        catch is CancellationError {}
+        do { _ = try await lateStore.deliver("136-2.m4s"); fatalError("refused indexed range delivered") }
+        catch let failure as HTTPFailure { require(failure.status == 403, "indexed refusal is retained") }
+        require(await late.calls.filter { $0 == "video-2" }.count == 1, "do not reissue a cancelled, denied range")
+        await lateStore.stop()
+        print("PASS cancellation of indexed seek preserves the received refusal for that range")
         for stop in [false, true] {
             let pending = IndexedPairSource(blocking: true)
             let player = pending.store()

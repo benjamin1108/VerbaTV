@@ -13,6 +13,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 struct HTTPFailure: LocalizedError {
     var status: Int
     var retry: Int = 0
+    var playbackAuthorization = false
     var permanent: Bool { status < 500 && status != 408 && status != 429 }
     var errorDescription: String? {
         switch status {

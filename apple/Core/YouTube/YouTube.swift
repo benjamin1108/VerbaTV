@@ -78,7 +78,7 @@ struct YouTube {
     }
 
     // Build the provider request before adding any account credentials.
-    // The public playback path alone uses the visitor context.
+    // Only live lookup may use a visitor context.
     static func request(_ route: String, _ params: JSON, prefs: Preferences, media: Bool = false,
                         tv: Bool = false, visitor: String? = nil) throws -> URLRequest {
         let isVision = visitor != nil
@@ -132,13 +132,21 @@ struct YouTube {
     }
 
     func player(_ id: String, live: Bool = false, diagnostics: PlaybackDiagnostics? = nil) async throws -> Movie {
-        if !live && owner != "guest" {
-            let root = try await playbackAccount.load(.player, videoID: id, owner: owner, prefs: prefs,
-                                                      diagnostics: diagnostics)
-            let movie = try Movie(root, userAgent: Self.tvAgent, playbackOwner: owner)
-            guard movie.details.str("videoId") == id else { throw VerbaError("播放服务返回的视频不匹配。") }
-            return movie
+        if live {
+            let candidate = try await livePlayer(id)
+            if candidate.live { return candidate }
+            // A scheduled stream may have become a replay since the shelf
+            // loaded. Discard the live lookup, including its media URLs.
+            try Task.checkCancellation()
         }
+        let root = try await playbackAccount.load(.player, videoID: id, owner: owner, prefs: prefs,
+                                                   diagnostics: diagnostics)
+        let movie = try Movie(root, userAgent: Self.tvAgent, playbackOwner: owner)
+        guard movie.details.str("videoId") == id else { throw VerbaError("播放服务返回的视频不匹配。") }
+        return movie
+    }
+
+    private func livePlayer(_ id: String) async throws -> Movie {
         let params: JSON = ["videoId": id, "contentCheckOk": true, "racyCheckOk": true]
         if let visitor = try? await VisitorTokenStore.shared.token(language: prefs.language, region: prefs.region) {
             if let root = try? await post("player", params, visionVisitor: visitor),
@@ -160,7 +168,7 @@ struct YouTube {
         return try Movie(root, userAgent: Self.agent)
     }
     func next(_ id: String, continuation: String? = nil, live: Bool = false) async throws -> JSON {
-        if owner != "guest" && !live {
+        if !live {
             return try await playbackAccount.load(.next, videoID: id, owner: owner, prefs: prefs,
                                                   continuation: continuation)
         }

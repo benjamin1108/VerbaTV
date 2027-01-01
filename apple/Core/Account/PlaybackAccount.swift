@@ -38,10 +38,13 @@ struct PlaybackAccount: Sendable {
             root = try await fetch(request).json
         } catch let error as HTTPFailure where [401,403].contains(error.status) {
             diagnostics?.record(.accountDeclined, status: error.status)
-            throw error
+            throw HTTPFailure(status: error.status, retry: error.retry, playbackAuthorization: true)
         }
         try Task.checkCancellation()
         guard !root.isEmpty else { throw VerbaError("无法读取当前账号的播放响应。") }
+        #if VERBA_PLAYER_QA && os(tvOS)
+        if player { TVMediaFailure.reviewPlayer(root, id: videoID, request: request) }
+        #endif
         let recognized = Self.recognized(root)
         if recognized == false || root.object("playabilityStatus").str("status") == "LOGIN_REQUIRED" {
             diagnostics?.record(.accountDeclined)

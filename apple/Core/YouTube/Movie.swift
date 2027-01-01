@@ -158,14 +158,28 @@ struct Movie {
         return (muxed.first { $0.height <= (height > 0 ? height : 1080) } ?? muxed.last)?.url
     }
 
+    /// Check the same identity before exposing *any* signed VOD route,
+    /// including direct MPV and HLS. A live listing alone is not a grant.
+    func authorized(for service: YouTube) -> Bool {
+        !live && accountConfirmed && !playbackOwner.isEmpty && playbackOwner != "guest" && service.owner == playbackOwner
+    }
+
+    func requireAccount(_ service: YouTube, videoID: String) throws {
+        guard authorized(for: service), !videoID.isEmpty, details.str("videoId") == videoID else {
+            throw VerbaError("无法确认当前账号的视频授权，请重新打开视频。")
+        }
+    }
+
     /// Only an ordinary read through this playback's original service may
     /// supply a fresh configuration. No device, profile, or transport changes.
     func renewal(for spec: StreamRequest, service: YouTube) -> PlaybackRenewal? {
         let id = details.str("videoId")
         let duration = details.str("lengthSeconds")
-        guard service.owner == playbackOwner, route == .sabr, !live, !id.isEmpty, (Int(duration) ?? 0) > 0 else { return nil }
+        guard authorized(for: service), route == .sabr, !id.isEmpty, (Int(duration) ?? 0) > 0,
+              spec.client == playbackClient else { return nil }
         return PlaybackRenewal {
             let updated = try await service.player(id)
+            try updated.requireAccount(service, videoID: id)
             return updated.compatibleSession(videoID: id, duration: duration, spec: spec)
         }
     }
@@ -179,16 +193,16 @@ struct Movie {
                     $0.codec == previous.codec && $0.height == previous.height
             }) else { return nil }
         }
-        return .init(endpoint: remote, configuration: config)
+        return .init(endpoint: remote, configuration: config,
+                     videoFormats: Set(formats.filter { !$0.isAudio }.map(\.format)))
     }
 
     func stream(height: Int, audio: String?, diagnostics: PlaybackDiagnostics? = nil,
                 service: YouTube? = nil, fetch: SegmentStore.Fetch? = nil) throws -> LocalStream {
         guard !live else { throw StreamFault.live }
         if playbackOwner != "guest" {
-            guard accountConfirmed, service?.owner == playbackOwner else {
-                throw VerbaError("播放账号已变化，请重新打开视频。")
-            }
+            guard let service else { throw VerbaError("无法确认当前播放账号。") }
+            try requireAccount(service, videoID: details.str("videoId"))
         }
         let cap = height == 0 ? 1080 : height
         let selected = heights.first { $0 <= cap } ?? heights.last
@@ -255,7 +269,7 @@ struct Movie {
     }
 
     #if os(tvOS) && !targetEnvironment(simulator)
-    private static let registerVP9: Void = {
+    static let registerVP9: Void = {
         if #available(tvOS 26.2, *) {
             VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9)
         }

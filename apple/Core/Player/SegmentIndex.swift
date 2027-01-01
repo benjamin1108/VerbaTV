@@ -76,6 +76,8 @@ actor SegmentStore {
     private let renewal: PlaybackRenewal?
     private var verification = PlaybackVerification()
     private var replacementConfig: Data?
+    private var videoFormats: Set<Data>?
+    private var handoffDenied = false
     private var renewing = false
     var waitingForServer: Bool {
         !stopped && sessionFailure == nil && (renewing || (notBefore.map { $0 > .now } ?? false))
@@ -116,12 +118,26 @@ actor SegmentStore {
             && failures.isEmpty && !deliveryDenied && memory.prefetch >= 4 * MemoryAllowance.mib
     }
 
-    func beginHandoff(_ owner: UUID) -> Bool {
-        guard canAdapt, handoffOwner == nil else { return false }
+    private var activeSession: PlaybackRenewal.Session? {
+        guard canAdapt, !handoffDenied, !waitingForServer, indexed == nil,
+              let endpoint = IndexedMedia.mediaURL(remote) else { return nil }
+        return .init(endpoint: endpoint, configuration: replacementConfig ?? spec.config, videoFormats: videoFormats)
+    }
+
+    func beginHandoff(_ owner: UUID) -> PlaybackRenewal.Session? {
+        guard handoffOwner == nil, let session = activeSession else { return nil }
         handoffOwner = owner
         handoffUntil = ProcessInfo.processInfo.systemUptime + min(14, max(0, lastReserve / rate - 2))
         cancelRefill()
-        return true
+        return session
+    }
+
+    func acceptsHandoff(_ owner: UUID, session: PlaybackRenewal.Session) -> Bool {
+        handoffOwner == owner && activeSession == session
+    }
+
+    func declineHandoff(_ owner: UUID) {
+        if handoffOwner == owner { handoffDenied = true }
     }
 
     func endHandoff(_ owner: UUID) {
@@ -205,9 +221,15 @@ actor SegmentStore {
     }
 
     init(spec: StreamRequest, url: String, diagnostics: PlaybackDiagnostics? = nil,
-         renewal: PlaybackRenewal? = nil, fetch: Fetch? = nil) {
+         renewal: PlaybackRenewal? = nil, videoFormats: Set<Data>? = nil, fetch: Fetch? = nil) {
+        self.videoFormats = videoFormats
         self.fetch = fetch ?? { request in
             try await RangeSession.shared.read(request, limit: 48 * 1024 * 1024) { response in
+                #if VERBA_PLAYER_QA && os(tvOS)
+                if [401, 403, 429].contains(response.statusCode) {
+                    TVMediaFailure.reviewResponse(response, for: request)
+                }
+                #endif
                 try Self.validateResponse(response, diagnostics: diagnostics)
             }
         }
@@ -245,6 +267,16 @@ actor SegmentStore {
             }
         }
         return nil
+    }
+
+    // A seek can detach its last reader after the transport has already
+    // received a refusal. Keep the verdict on this range even though the
+    // caller is cancelled. A cancelled connection alone proves nothing.
+    private func cancelledTransfer(_ error: Error) -> Bool {
+        if stopped { return true }
+        if let http = error as? HTTPFailure, [401, 403, 429].contains(http.status) { return false }
+        if error as? StreamFault == .refused { return false }
+        return Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     private func remember(_ cause: Error, segments: Set<String>, speculative: Bool) {
@@ -414,7 +446,7 @@ actor SegmentStore {
                 diagnostics?.record(.segmentResponse, position: seconds, sabr: signal, bytes: bytes, elapsedMS: elapsed())
                 return
             } catch {
-                let cancelled = stopped || Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+                let cancelled = cancelledTransfer(error)
                 if !cancelled { remember(error, segments: segments, speculative: speculative) }
                 diagnostics?.record(cancelled ? .cancelled : .failure, position: seconds,
                                     status: (error as? HTTPFailure)?.status, sabr: signal, bytes: bytes,
@@ -454,6 +486,7 @@ actor SegmentStore {
         guard !stopped else { throw CancellationError() }
         remote = fresh.endpoint.absoluteString
         replacementConfig = fresh.configuration
+        videoFormats = fresh.videoFormats
         requestNumber = 0
         cookie = nil
         playbackState = PlaybackSessionState()
@@ -695,10 +728,10 @@ private extension SegmentStore {
         downloads[tag]?.waiters.insert(waiter)
         if !speculative { downloads[tag]?.forPlayer = true }
         return try await withTaskCancellationHandler {
-            let data = try await task.value
+            let result = await task.result
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            return data
+            return try result.get()
         } onCancel: {
             Task { await self.cancelWaiter(waiter, tag: tag) }
         }
@@ -730,7 +763,7 @@ private extension SegmentStore {
             diagnostics?.record(.segmentResponse, position: seconds, status: 206, bytes: data.count, elapsedMS: elapsed())
             return data
         } catch {
-            let cancelled = stopped || Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+            let cancelled = cancelledTransfer(error)
             if !cancelled { remember(error, segments: [key], speculative: downloads[tag]?.forPlayer != true) }
             diagnostics?.record(cancelled ? .cancelled : .failure, position: seconds,
                                 status: (error as? HTTPFailure)?.status, elapsedMS: elapsed(), error: error)
@@ -825,7 +858,7 @@ extension SegmentStore {
         guard let endpoint = IndexedMedia.mediaURL(destination + separator + "rn=\(requestNumber)")
         else { throw StreamFault.invalidHost }
         requestNumber += 1
-        var req = URLRequest(url: endpoint, timeoutInterval: 22)
+        var req = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 22)
         req.httpShouldHandleCookies = false
         req.httpMethod = "POST"
         req.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
@@ -837,6 +870,9 @@ extension SegmentStore {
         }
         req.httpBody = current.encode(position: time, cookie: cookie, context: context,
                                       buffered: ranges, rate: rate, bandwidth: network.bandwidth)
+        #if VERBA_PLAYER_QA && os(tvOS)
+        if requestNumber == 1 { TVMediaFailure.reviewFirstSegment(req, spec: current, destination: destination) }
+        #endif
         return req
     }
 

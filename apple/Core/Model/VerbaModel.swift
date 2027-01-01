@@ -69,7 +69,14 @@ final class VerbaModel: ObservableObject {
         #if os(tvOS)
         if (try? GoogleAuth.client()) != nil { LoginReceipt.ready.save() }
         #if VERBA_PLAYER_QA
-        DispatchQueue.main.async { self.reviewPlayerIfRequested() }
+        DispatchQueue.main.async {
+            if ProcessInfo.processInfo.arguments.contains("--verba-render-check") {
+                if !ProcessInfo.processInfo.arguments.contains("--verba-render-clean") { self.incognito = true }
+                self.reviewRenderer()
+            } else {
+                self.reviewPlayerIfRequested()
+            }
+        }
         #endif
         #endif
         let selected = Store.read("active", "guest")
@@ -305,10 +312,12 @@ final class VerbaModel: ObservableObject {
     }
     func comments(_ clip: Clip) async throws -> [String] {
         let service = api
+        let live = isLivePlayback(clip)
         var result = [String]()
         var cursor: String?
         for _ in 0..<3 {
-            let page = try await service.comments(clip.id, continuation: cursor, live: clip.isLive)
+            let page = try await service.comments(clip.id, continuation: cursor, live: live)
+            guard !Task.isCancelled, profile.owner == service.owner else { throw CancellationError() }
             result += page.lines
             if page.next?.isEmpty != false || cursor == page.next { break }
             cursor = page.next

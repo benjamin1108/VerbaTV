@@ -94,9 +94,18 @@ struct PlaybackVerification {
 /// A renewal may only replace the current VOD configuration, never its video,
 /// format identities, account, or delivery route. No credentials are copied.
 struct PlaybackRenewal: Sendable {
-    struct Session: Sendable {
+    struct Session: Sendable, Equatable {
         let endpoint: URL
         let configuration: Data
+        // A refreshed response may remove video formats that the first
+        // response offered. Carry the restriction into subsequent switches.
+        var videoFormats: Set<Data>?
+
+        func binding(_ candidate: StreamRequest) -> StreamRequest? {
+            guard !configuration.isEmpty, videoFormats?.contains(candidate.video.format) != false else { return nil }
+            return StreamRequest(video: candidate.video, audio: candidate.audio,
+                                 config: configuration, client: candidate.client)
+        }
     }
 
     private let load: @Sendable () async throws -> Session?

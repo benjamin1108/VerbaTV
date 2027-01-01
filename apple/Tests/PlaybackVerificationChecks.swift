@@ -142,6 +142,24 @@ extension Checks {
         require(pair.0 == Data([11]) && pair.1 == Data([22]), "coalesced delivery after pending renewal")
         require(await service.renewals == 1, "one shared renewal")
         require(await service.replacedOnce, "new config, no previous session data")
+        let switchID = UUID()
+        guard let grant = await player.beginHandoff(switchID) else { fatalError("handoff after renewal") }
+        require(grant.endpoint.path == "/renewed" && grant.binding(spec)?.config == Data([9]),
+                "quality handoff takes the current endpoint and configuration together")
+        require(await player.acceptsHandoff(switchID, session: grant), "current offer can be committed")
+        let stale = PlaybackRenewal.Session(endpoint: URL(string: endpoint)!, configuration: spec.config)
+        require(await !player.acceptsHandoff(switchID, session: stale), "stale offer cannot replace current playback")
+        var removedVideo = grant
+        removedVideo.videoFormats = []
+        require(removedVideo.binding(spec) == nil, "removed format is not replayed after renewal")
+        await player.endHandoff(switchID)
+        require(await !player.acceptsHandoff(switchID, session: grant), "no commit after the switch ends")
+        let declinedID = UUID()
+        require(await player.beginHandoff(declinedID) != nil, "acquire handoff for refusal test")
+        await player.declineHandoff(declinedID)
+        await player.endHandoff(declinedID)
+        require(await player.beginHandoff(UUID()) == nil, "no repeated automatic switch after a refusal")
+        print("PASS quality handoff stays on the renewed media session and stops on refusal")
         require(try await player.deliver("2-1.m4s") == Data([22]), "compatible buffered data retained")
         let again = await failed { _ = try await player.deliver("2-3.m4s") }
         require(again == .verificationPending, "no endless session refresh")

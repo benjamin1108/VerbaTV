@@ -31,6 +31,19 @@ private actor PlaybackProbe {
         return try response.data()
     }
 
+    private(set) var mediaCount = 0
+    func refuseMedia(_ request: URLRequest) throws -> Data {
+        mediaCount += 1
+        let body = try Fields(request.httpBody ?? Data())
+        guard request.value(forHTTPHeaderField: "Authorization") == nil,
+              request.httpMethod == "POST", body.data[5] == Data([1]),
+              request.httpShouldHandleCookies == false,
+              request.cachePolicy == .reloadIgnoringLocalCacheData else {
+            throw StreamFault.invalidConfig
+        }
+        throw HTTPFailure(status: 403)
+    }
+
     nonisolated var account: PlaybackAccount {
         PlaybackAccount(token: { await self.access($0) }, fetch: { try await self.fetch($0) })
     }
@@ -38,6 +51,21 @@ private actor PlaybackProbe {
 
 extension Checks {
     static func playbackAccountChecks() async throws {
+        try compareVODResolutions()
+        let unused = PlaybackAccount(token: { _ in fatalError("guest token lookup") },
+                                    fetch: { _ in fatalError("guest endpoint access") })
+        for owner in ["guest", ""] {
+            let unsigned = YouTube(owner: owner, playbackAccount: unused)
+            do {
+                _ = try await unsigned.player("public-test")
+                require(false, "no anonymous VOD resolution")
+            } catch is VerbaError {}
+            do {
+                _ = try await unsigned.next("public-test")
+                require(false, "no anonymous VOD continuation")
+            } catch is VerbaError {}
+        }
+        print("PASS guest and missing profile stop before VOD and related lookups")
         let probe = PlaybackProbe()
         let first = YouTube(owner: "one", playbackAccount: probe.account)
         let second = YouTube(owner: "two", playbackAccount: probe.account)
@@ -66,6 +94,32 @@ extension Checks {
         require(media.value(forHTTPHeaderField: "Authorization") == nil, "media never receives account credentials")
         print("PASS signed player and chapter requests, refreshed access, switched owner and media credential isolation")
 
+        try movie.requireAccount(first, videoID: "public-test")
+        for (service, id) in [(second, "public-test"), (first, "different"), (YouTube(), "public-test")] {
+            do {
+                try movie.requireAccount(service, videoID: id)
+                require(false, "VOD cannot change video or owner")
+            } catch is VerbaError {}
+        }
+        let listing: JSON = ["playabilityStatus": ["status": "OK"], "videoDetails": ["videoId": "public-test"]]
+        for unbound in [try Movie(listing), try Movie(listing, playbackOwner: "one")] {
+            do {
+                try unbound.requireAccount(first, videoID: "public-test")
+                require(false, "a replay cannot inherit a visitor or unconfirmed grant")
+            } catch is VerbaError {}
+        }
+        require(!media.httpShouldHandleCookies && media.cachePolicy == .reloadIgnoringLocalCacheData,
+                "direct media uses only the selected response without cached credentials")
+        let pair = DirectMediaPair(video: media.url!, audio: nil, userAgent: "test",
+                                   height: 2160, hdr: true, fps: 30)
+        require(pair.useTVFastFilters, "4K30 HDR uses the sustained output settings")
+        func filters(_ height: Int, _ fps: Int, _ hdr: Bool) -> Bool {
+            DirectMediaPair(video: media.url!, audio: nil, userAgent: "", height: height,
+                            hdr: hdr, fps: fps).useTVFastFilters
+        }
+        require(filters(2160, 60, false) && filters(2160, 50, true) && !filters(1080, 60, true)
+                && !filters(2160, 30, false), "preserve fast 4K60 path, avoid changing unrelated modes")
+        print("PASS account-bound VOD startup, replay checks and tvOS 4K filter selection")
         let source = try movie.stream(height: 720, audio: nil, service: first)
         defer { source.stop() }
         let spec = source.store.spec
@@ -92,6 +146,24 @@ extension Checks {
                 page.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-one-6", "signed comment paging")
         print("PASS same-account media context, playback renewal, chapter and comment continuity")
 
+        // Reproduce a confirmed player response followed by a denied first
+        // media request. No server traffic and no re-resolution on the denial.
+        let initial = PlaybackProbe()
+        let service = YouTube(owner: "one", playbackAccount: initial.account)
+        let accepted = try await service.player("public-test")
+        let relay = try accepted.stream(height: 0, audio: nil, service: service,
+                                        fetch: { try await initial.refuseMedia($0) })
+        defer { relay.stop() }
+        for _ in 0..<2 {
+            do { try await relay.store.prepare(); fatalError("denied startup succeeded") }
+            catch let error as HTTPFailure {
+                require(error.status == 403 && !error.playbackAuthorization, "media verdict retained after player OK")
+            }
+        }
+        let issued = await initial.mediaCount
+        let resolutions = await initial.requests.count
+        require(issued == 1 && resolutions == 1, "no repeat, alternate identity or guest fallback after a first 403")
+        print("PASS same-account successful metadata and terminal first media refusal, with no re-resolution")
         for code in [401,403,429] {
             let denied = PlaybackProbe(code)
             do {
@@ -100,6 +172,7 @@ extension Checks {
             } catch let failure as HTTPFailure {
                 let count = await denied.requests.count
                 require(failure.status == code && count == 1, "terminal decline without guest retry")
+                require(failure.playbackAuthorization == (code != 429), "account and segment refusals are distinguishable")
             }
         }
         for invalid in ["","bad\r\nvalue"] {
