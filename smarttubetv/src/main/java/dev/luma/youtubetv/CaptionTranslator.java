@@ -60,9 +60,14 @@ public final class CaptionTranslator implements AutoCloseable {
 
     synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
                                long durationMs, List<CaptionCue> traceSource, String title) {
+        setTrack(video, kind, cues, settings, durationMs, traceSource, title, null);
+    }
+
+    synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
+                               long durationMs, List<CaptionCue> traceSource, String title, String channel) {
         clear();
         if (closed || cues == null || settings == null) return;
-        Track t = track = new Track(cues, settings, durationMs, title, kind);
+        Track t = track = new Track(cues, settings, durationMs, title, kind, video, channel);
         if (!t.enabled || t.pending.isEmpty()) return;
         workers.execute(() -> {
             if (traceSource != null) t.trace = CaptionAudit.openTrace();
@@ -78,7 +83,7 @@ public final class CaptionTranslator implements AutoCloseable {
                 }
                 t.cache = cache;
             }
-            if (!settings.reviewEnabled) {
+            if (!settings.reviewEnabled || t.sparse) {
                 if (t.trace != null) {
                     t.trace.source(settings, traceSource);
                     t.trace.cache(settings, t.cues, saved, t.proofs);
@@ -131,15 +136,21 @@ public final class CaptionTranslator implements AutoCloseable {
             t.firstDeadline = now() + 150;
             t.landing = true;
             t.shown = null;
+            t.screens.reset();
         }
+        // Re-opening a fully cached video may race the disk lookup. Use only the existing
+        // landing grace period. A cache miss never delays a draft for a network response.
+        boolean readingReview = t.settings.reviewEnabled && t.active >= 0 && t.cached.get(t.active)
+                && (t.sparse ? t.pending.isEmpty() && !t.patchChecked && !t.reviewStopped : t.proofCache == null);
         if (t.enabled && t.active >= 0 && now() < t.firstDeadline && t.proofs[t.active] == null
-                && (latest.translation.isEmpty() || t.settings.reviewEnabled && t.proofCache == null && t.cached.get(t.active))
+                && (latest.translation.isEmpty() || readingReview)
                 && t.cues.get(t.active).endMs - positionMs > 400 && (!t.window.started() || t.landing)) return EMPTY;
         t.landing = false;
         CaptionWindow.Line line = t.window.at(positionMs, t.active, t.preceding, t.translations,
                 t.cached, t.proofs, t.proofCached, t.speed, layout);
+        if (t.sparse) line = t.screens.present(line, t.changes, t.translations, t.patchCached);
         if (line != null && line.reviewed && !line.text.isEmpty()) {
-            boolean merged = t.proofs[line.index].last > t.proofs[line.index].first;
+            boolean merged = !t.sparse && t.proofs[line.index].last > t.proofs[line.index].first;
             if (!t.reviewShown || merged && !t.mergeShown) {
                 LOG.info("stage=screen reviewed=true merged=" + merged + " cached=" + line.cached
                         + " first=" + line.index + " last=" + line.last + " positionMs=" + positionMs
@@ -167,7 +178,7 @@ public final class CaptionTranslator implements AutoCloseable {
         boolean seek = t.lastPosition >= 0 && (positionMs < t.lastPosition-150 || positionMs > t.lastPosition+1500);
         if (seek) {
             t.urgent = true;
-            if (t.review != null && !t.reviewIds.get(priority)) cancelReview(t);
+            if (!t.sparse && t.review != null && !t.reviewIds.get(priority)) cancelReview(t);
         }
         if (!paused && t.cache != null && !t.stopped && now() >= t.cooldown) {
             if (t.settings.superseded()) pause();
@@ -178,7 +189,8 @@ public final class CaptionTranslator implements AutoCloseable {
                     schedule(t, urgent ? missing : priority, urgent);
                 }
                 t.urgent = false;
-                if (t.settings.reviewEnabled) scheduleReview(t, priority, positionMs);
+                if (t.sparse) schedulePatch(t);
+                else if (t.settings.reviewEnabled) scheduleReview(t, priority, positionMs);
             }
         }
         t.lastPosition = positionMs;
@@ -313,6 +325,100 @@ public final class CaptionTranslator implements AutoCloseable {
         if (t.stopped) cancelAll(t);
         part.stopped = part.failures >= 5;
         part.retryAt = now() + delay;
+    }
+
+    // A complete bilingual snapshot is immutable once every draft writer has returned.
+    // Seeking changes only which line is displayed, not the input to this single review.
+    private void schedulePatch(Track t) {
+        if (!t.pending.isEmpty() || t.running != 0 || t.changes != null || t.reviewStopped) return;
+        if (t.tooLong > 0 || t.completed != t.cues.size()) {
+            t.reviewStopped = true;
+            t.rejected = t.completed;
+            t.reviewError = "初翻不完整，保留已有字幕";
+            return;
+        }
+        t.reviewWaitSince = now();
+        TranslationService client = t.review = new TranslationService();
+        t.running++;
+        workers.execute(() -> patch(t, client));
+    }
+
+    private void patch(Track t, TranslationService client) {
+        long started = now();
+        CaptionPatch.Result result = null;
+        boolean cached = false, saved = true;
+        String reason = "", message = "精校结果未通过校验，保留初翻";
+        CaptionPatchStore store = null;
+        try {
+            t.settings.requireCurrent();
+            CaptionPatch plan = CaptionPatch.create(t.cues, t.translations, t.settings.targetLanguage, t.title, t.channel);
+            store = new CaptionPatchStore(directory, t.video, t.kind, t.settings, plan);
+            result = store.load();
+            cached = result != null;
+            if (!cached) {
+                synchronized (this) {
+                    if (track != t || t.review != client) return;
+                    t.patchChecked = true;
+                    t.reviewRequests++;
+                    t.reviewTargets += t.cues.size();
+                }
+                if (t.trace != null) client.trace = new CaptionAudit.Exchange();
+                result = client.patch(t.settings, plan);
+                t.settings.requireCurrent();
+                synchronized (this) {
+                    if (track != t || t.review != client) return;
+                }
+                // The worker persists a complete, revision-bound record before
+                // publishing completion. Immediate re-entry must see the same revision.
+                saved = store.save(result);
+            }
+            t.settings.requireCurrent();
+        } catch (CaptionPatch.Invalid rejected) {
+            reason = rejected.reason;
+            if ("context".equals(reason)) message = "全片超过精校容量，保留初翻";
+        } catch (TranslationService.HttpError error) {
+            reason = "http_" + error.statusCode;
+            message = failureLabel("精校", error.statusCode) + "，保留初翻";
+        } catch (IOException | RuntimeException error) {
+            reason = error.getClass().getSimpleName();
+            message = "精校中断，保留初翻";
+        }
+        boolean cancelled;
+        synchronized (this) {
+            cancelled = track != t || t.review != client;
+            if (!cancelled) {
+                t.running--;
+                t.review = null;
+                t.reviewRequests += client.localizedCalls;
+                if (t.settings.superseded()) cancelled = true;
+                else if (result != null && reason.isEmpty()) {
+                    t.changes = result;
+                    t.patchCached = cached;
+                    t.patchChecked = true;
+                    t.reviewed = t.completed;
+                } else {
+                    t.reviewError = message;
+                    t.reviewStopped = true;
+                    t.rejected = t.completed;
+                    t.reviewFailures++;
+                }
+            }
+        }
+        if (cancelled) reason = "cancelled";
+        if (t.trace != null) {
+            if (client.trace == null) client.trace = new CaptionAudit.Exchange();
+            for (int i=0;i<client.earlier.size();i++) {
+                CaptionAudit.Exchange part = client.earlier.get(i);
+                long end = (i+1 < client.earlier.size() ? client.earlier.get(i+1) : client.trace).started;
+                t.trace.batch(t.settings,i==0?"diagnosis":"candidate",part,new BitSet(),part.retryReason,end-part.started,0);
+            }
+            t.trace.batch(t.settings, cached ? "patch-cache" : "patch", client.trace,
+                    new BitSet(), reason, Math.max(0,System.currentTimeMillis()-client.trace.started), 0);
+            t.trace.decision(t.settings,result,cached,saved,reason);
+        }
+        LOG.info("stage=patch count=" + t.cues.size() + " cached=" + cached
+                + " changes=" + (reason.isEmpty() ? result.count : 0) + " saved=" + saved
+                + " reason=" + reason + " elapsedMs=" + (now()-started));
     }
 
     private void scheduleReview(Track t, int priority, long position) {
@@ -497,7 +603,7 @@ public final class CaptionTranslator implements AutoCloseable {
         CaptionWindow.Line line = t.shown;
         if (line == null) return t.active < 0 ? "当前没有对白" : "正在加载字幕";
         if (line.text.isEmpty()) return "当前显示英文原文";
-        String stage = !line.reviewed ? "初翻" : t.proofs[line.index].local ? "局部精校" : "精校";
+        String stage = !line.reviewed ? "初翻" : !t.sparse && t.proofs[line.index].local ? "局部精校" : "精校";
         String source = line.mixed ? " · 部分来自缓存" : line.cached ? " · 来自缓存" : "";
         String density = CaptionRhythm.units(line.text) * 1000 * t.speed > 9 * (line.cue.endMs - line.cue.startMs)
                 ? " · 本句字数较多" : "";
@@ -512,6 +618,7 @@ public final class CaptionTranslator implements AutoCloseable {
         if (t.cache == null && !t.pending.isEmpty()) return new DebugInfo(current, "正在读取字幕缓存");
         if (!t.settings.reviewEnabled && t.pending.isEmpty())
             return new DebugInfo(t, current, t.tooLong == 0 ? "全片初翻完成" : t.tooLong + " 条过长，保留原文", false);
+        if (t.sparse && t.reviewStopped) return new DebugInfo(t, current, t.reviewError, true);
         if (t.processed() == t.cues.size()) {
             String summary = t.rejected == 0 && t.tooLong == 0 ? "全片精校完成" :
                     (t.rejected > 0 ? t.rejected + " 条保留初翻" : "")
@@ -541,6 +648,10 @@ public final class CaptionTranslator implements AutoCloseable {
             return new DebugInfo(t, current, waiting("初翻", draftWait), false);
         if (!t.settings.reviewEnabled)
             return new DebugInfo(t, current, draftWait >= 15000 ? waiting("初翻", draftWait) : "正在翻译后续字幕", false);
+        if (t.sparse) {
+            String label = t.review == null ? "正在翻译后续字幕" : waiting("全片精校", time - t.reviewWaitSince);
+            return new DebugInfo(t, current, label, false);
+        }
         if (t.proofCache == null) return new DebugInfo(t, current, "正在读取精校缓存", false);
         String stage = t.reviewLocal ? "局部精校" : "精校";
         long wait = t.review == null ? -1 : time - t.reviewWaitSince;
@@ -586,7 +697,7 @@ public final class CaptionTranslator implements AutoCloseable {
 
     static final class DebugInfo {
         final String current, detail;
-        final int total, translated, reviewed, processed;
+        final int total, translated, reviewed, processed, changes;
         final boolean warning, reviewEnabled;
 
         DebugInfo(String current, String detail) {
@@ -602,11 +713,14 @@ public final class CaptionTranslator implements AutoCloseable {
             translated = t == null ? 0 : t.completed;
             reviewed = t == null ? 0 : t.reviewed;
             processed = t == null ? 0 : t.processed();
+            changes = t == null || !t.sparse ? -1 : t.changes == null ? 0 : t.changes.count;
         }
 
         String progress() {
             if (total == 0) return "";
             if (!reviewEnabled) return "已翻译 " + translated + "/" + total + " 条　仅初翻";
+            if (changes >= 0) return "已翻译 " + translated + "/" + total + " 条　已核对 "
+                    + reviewed + " 条　修订 " + changes + " 条";
             long percent = 100L * reviewed / total;
             return "已翻译 " + translated + "/" + total + " 条　已精校 " + reviewed + " 条"
                     + (percent == 0 ? "" : "（" + percent + "%）");
@@ -640,6 +754,14 @@ public final class CaptionTranslator implements AutoCloseable {
         closer.shutdown();
     }
 
+    // Background replay clients may drain a closed session before reusing their request
+    // ledger. close() itself stays non-blocking for Android's UI thread.
+    boolean awaitStopped(long limit, TimeUnit unit) throws InterruptedException {
+        long timeout = unit.toNanos(limit), begin = System.nanoTime();
+        return workers.awaitTermination(timeout, TimeUnit.NANOSECONDS)
+                && closer.awaitTermination(Math.max(0, timeout - (System.nanoTime()-begin)), TimeUnit.NANOSECONDS);
+    }
+
     private static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
 
     private static final class Segment {
@@ -661,7 +783,11 @@ public final class CaptionTranslator implements AutoCloseable {
         final List<CaptionCue> cues = new ArrayList<>();
         final List<Segment> segments = new ArrayList<>();
         final TranslationSettings settings;
-        final boolean enabled, longContext;
+        final boolean enabled, longContext, sparse;
+        final String video, title, channel, kind;
+        final CaptionPatch.Screens screens = new CaptionPatch.Screens();
+        CaptionPatch.Result changes;
+        boolean patchCached, patchChecked;
         final long[] prefixEnd, speechMs;
         final long durationMs;
         int draftRequests, reviewRequests, reviewTargets, reviewFailures;
@@ -693,7 +819,15 @@ public final class CaptionTranslator implements AutoCloseable {
         float speed = 1;
         long nextStart = created, lastPosition = -1, cooldown, firstDeadline = created + 150;
 
-        Track(List<CaptionCue> input, TranslationSettings settings, long duration, String title, String kind) {
+        Track(List<CaptionCue> input, TranslationSettings settings, long duration, String title,
+              String kind, String video, String channel) {
+            this.video = video;
+            this.kind = kind;
+            this.title = title;
+            this.channel = channel;
+            // The persisted DashScope and Gemini profiles support structured global review.
+            // Retain the grouped wire protocol for legacy, unprofiled compatible clients.
+            sparse = settings.reviewEnabled && settings.provider != null;
             sourceLabel = kind != null && kind.startsWith("asr") ? "英文自动识别"
                     : "manual".equals(kind) ? "人工英文字幕" : "";
             String label = title == null ? "" : title.substring(0, Math.min(300, title.length()));
@@ -778,7 +912,7 @@ public final class CaptionTranslator implements AutoCloseable {
         void store(int index, String text) {
             translations[index] = text;
             pending.clear(index);
-            if (settings.reviewEnabled) reviewable.set(index);
+            if (settings.reviewEnabled && !sparse) reviewable.set(index);
             completed++;
         }
 

@@ -28,9 +28,10 @@ final class CaptionCache {
     private final List<CaptionCue> cues;
     private final String[] keys;
     private final MessageDigest digest;
-    private final boolean proof;
+    private final boolean proof, linkedDraft;
 
-    private CaptionCache(File file, List<CaptionCue> cues, MessageDigest digest, boolean proof) {
+    private CaptionCache(File file, List<CaptionCue> cues, MessageDigest digest, boolean proof, boolean linkedDraft) {
+        this.linkedDraft = linkedDraft;
         this.file = file;
         this.cues = cues;
         this.keys = new String[cues.size()];
@@ -52,12 +53,20 @@ final class CaptionCache {
 
     static CaptionCache open(File directory, String video, String track, TranslationSettings settings,
                              List<CaptionCue> cues, boolean proof) {
+        boolean linkedDraft = !proof && settings.provider != null;
         try {
             // One journal per account, video, source track and translation configuration.
             // Drafts can follow minor clock corrections. Global reviews depend on the whole track.
             MessageDigest identity = MessageDigest.getInstance("SHA-256");
-            for (String s : new String[] {proof ? "global-groups-v2" : "timed-draft-v2", settings.accountId, video, track, settings.endpoint,
+            String format = proof ? "global-groups-v2" : linkedDraft ? "context-draft-v3" : "timed-draft-v2";
+            for (String s : new String[] {format, settings.accountId, video, track, settings.endpoint,
                     settings.model, settings.targetLanguage}) add(identity, s);
+            if (linkedDraft) {
+                // Both prompt forms can contribute to one draft after a seek or retry.
+                // Switching review on/off must not invalidate correctly translated rows.
+                add(identity, CaptionPrompts.instructions(settings.targetLanguage,false,true));
+                add(identity, CaptionPrompts.instructions(settings.targetLanguage,false,false));
+            }
             if (proof) {
                 for (CaptionCue cue : cues) {
                     add(identity, cue.text);
@@ -69,17 +78,26 @@ final class CaptionCache {
             if (directory.isDirectory() || directory.mkdirs()) {
                 File file = new File(directory, journal + ".cues");
                 prune(directory, file);
-                return new CaptionCache(file, cues, identity, proof);
+                return new CaptionCache(file, cues, identity, proof, linkedDraft);
             }
         } catch (NoSuchAlgorithmException | SecurityException ignored) {
             // In-memory translation remains available if the disk cache cannot be opened.
         }
-        return new CaptionCache(null, cues, null, proof);
+        return new CaptionCache(null, cues, null, proof, linkedDraft);
     }
 
     private String key(int i) {
         if (keys[i] == null) {
-            add(digest, SPACES.matcher(cues.get(i).text.trim()).replaceAll(" "));
+            if (linkedDraft) {
+                // Same words and timestamps can belong to different speakers. Include
+                // the stable source position and its neighbors, without binding clock jitter.
+                add(digest, Integer.toString(i));
+                for (int j = Math.max(0,i-1); j <= Math.min(i+1,cues.size()-1); j++) {
+                    CaptionCue context = cues.get(j);
+                    add(digest, context.breakBefore ? "boundary" : "continuation");
+                    add(digest, context.text);
+                }
+            } else add(digest, SPACES.matcher(cues.get(i).text.trim()).replaceAll(" "));
             keys[i] = hex(digest.digest());
         }
         return keys[i];
@@ -135,7 +153,7 @@ final class CaptionCache {
         hash.update(bytes);
     }
 
-    private static void prune(File directory, File current) {
+    static void prune(File directory, File current) {
         File[] files = directory.listFiles((parent, name) -> name.endsWith(".cues"));
         if (files == null) return;
         long total = 0;
@@ -176,7 +194,7 @@ final class CaptionCache {
                     Object value = row.get(2);
                     if (!(value instanceof String)) continue;
                     String text = (String) value;
-                    if (text.trim().isEmpty() || text.length() > TranslationService.MAX_CUE_CHARS * 3) continue;
+                    if (text.length() > TranslationService.MAX_CUE_CHARS * 3 || !CaptionText.hasTranslation(text)) continue;
                     List<Integer> positions = lookup.get(row.getString(0));
                     if (positions == null) continue;
                     long start = row.getLong(1);
@@ -207,7 +225,8 @@ final class CaptionCache {
     }
 
     synchronized boolean append(int index, String translated) {
-        return !proof && file != null && write(new JSONArray().put(key(index)).put(cues.get(index).startMs).put(translated));
+        return !proof && file != null && CaptionText.hasTranslation(translated)
+                && write(new JSONArray().put(key(index)).put(cues.get(index).startMs).put(translated));
     }
 
     private boolean write(JSONArray row) {

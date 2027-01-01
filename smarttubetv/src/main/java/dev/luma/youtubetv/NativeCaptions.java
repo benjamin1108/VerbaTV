@@ -328,7 +328,8 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
                         sessionVisible = true;
                         firstTranslation = false;
                         status = "";
-                        translator.setTrack(vid, track.cacheKind(), track.cues, settings, player.getDurationMs(), traceSource, info.getTitle());
+                        translator.setTrack(vid, track.cacheKind(), track.cues, settings, player.getDurationMs(), traceSource,
+                                info.getTitle(), info.getAuthor());
                         Log.i("VerbaCaptions", "English " + track.kind + ", cues=" + track.cues.size()
                                 + ", removedRollups=" + track.removedRollups);
                     } else if (!active || modeChanged) {

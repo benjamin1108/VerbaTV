@@ -145,7 +145,8 @@ public final class CaptionTranslatorChecks {
                 && CaptionTranslator.mediaTime(3732000).equals("1:02:12"), "Video timeline, not a countdown");
         List<CaptionCue> cues = track(720);
         block = true;
-        try (CaptionTranslator t = new CaptionTranslator(cache)) {
+        CaptionTranslator session = new CaptionTranslator(cache);
+        try (CaptionTranslator t = session) {
             t.setTrack("hour", "en", cues, SETTINGS, 3600000);
             waitFor(t, 900000, f -> f.translation.equals("译180"));
             t.displayAt(900000);
@@ -165,6 +166,9 @@ public final class CaptionTranslatorChecks {
                     "Cached drafts do not count as completed reviews");
             check(t.update(3599000).translation.equals("译719") && calls.size() == 1, "Complete journal, no rebilling");
         }
+        // A cancelled transport can still be inside getResponseCode(). Do not let its
+        // final receipt arrive in the next case's request ledger after reviews.clear().
+        check(session.awaitStopped(2,TimeUnit.SECONDS), "Closed hour session must drain its workers");
         calls.clear();
         block = false;
     }

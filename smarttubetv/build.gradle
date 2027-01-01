@@ -188,6 +188,7 @@ android {
 
 dependencies {
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.google.code.gson:gson:' + gsonVersion
     implementation fileTree(include: ['*.jar'], dir: 'libs')
 
     implementation 'androidx.leanback:leanback:' + leanbackXVersion

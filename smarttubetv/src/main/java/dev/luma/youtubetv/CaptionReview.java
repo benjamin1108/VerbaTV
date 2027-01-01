@@ -199,6 +199,61 @@ final class CaptionReview {
         return result;
     }
 
+    static boolean carriesNumber(String source) { return !numbers(source).isEmpty(); }
+
+    static String numberHints(String source) {
+        return new JSONArray(numbers(source)).toString();
+    }
+
+    // A written month is a calendar fact. In Chinese it commonly becomes a digit;
+    // compare month, day and year as a unit before checking the remaining quantities.
+    private static final Pattern CALENDAR_EN = Pattern.compile(
+            "(?i)\\b(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?)?"
+            + "(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|"
+            + "Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\b\\.?"
+            + "(?:\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\b)?(?:,?\\s+(\\d{4})\\b)?");
+    private static final Pattern CALENDAR_PREFIX = Pattern.compile(
+            "(?i)\\b(?:in|by|on|of|during|since|before|after|until|through|from|last|this|next|early|mid|late)\\s*$");
+    private static final Pattern CALENDAR_ZH = Pattern.compile(
+            "(?<!\\d)(?:(\\d{4})\\s*年\\s*)?(1[0-2]|0?[1-9]|十一|十二|[一二三四五六七八九十])\\s*月"
+            + "(?:\\s*(\\d{1,2})\\s*[日号號])?");
+
+    static boolean sameNumbers(String source, String draft) {
+        if (draft == null) return numbers(source).isEmpty();
+        if (HAN.matcher(draft).find()) {
+            Matcher en=CALENDAR_EN.matcher(source);
+            Matcher zh=CALENDAR_ZH.matcher(Normalizer.normalize(draft,Normalizer.Form.NFKC));
+            StringBuffer a=new StringBuffer(), b=new StringBuffer();
+            boolean found=false;
+            while (en.find()) {
+                String day=en.group(1)!=null ? en.group(1) : en.group(3);
+                String year=en.group(4);
+                // A bare "may" or "march" can be a verb or name. Require date syntax.
+                if (day==null && year==null && !CALENDAR_PREFIX.matcher(
+                        source.substring(Math.max(0,en.start()-22),en.start())).find()) continue;
+                if (en.group(1)!=null && en.group(3)!=null) return false;
+                if (!zh.find()) return false;
+                int month=MONTHS.indexOf(en.group(2).substring(0,3).toLowerCase(Locale.US))+1;
+                if (month!=monthValue(zh.group(2)) || integer(day)!=integer(zh.group(3))
+                        || integer(year)!=integer(zh.group(1))) return false;
+                en.appendReplacement(a," ");
+                zh.appendReplacement(b," ");
+                found=true;
+            }
+            if (found) return !zh.find() && numbers(en.appendTail(a).toString()).equals(numbers(zh.appendTail(b).toString()));
+        }
+        return numbers(source).equals(numbers(draft));
+    }
+
+    private static int monthValue(String s) {
+        if ("十一".equals(s)) return 11;
+        if ("十二".equals(s)) return 12;
+        int numeral="一二三四五六七八九十".indexOf(s);
+        return numeral<0 ? integer(s) : numeral+1;
+    }
+
+    private static int integer(String s) { return s==null ? -1 : Integer.parseInt(s); }
+
     private static List<String> numbers(String text) {
         if (!hasDigits(text)) return java.util.Collections.emptyList();
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).replace('−', '-');
@@ -283,19 +338,18 @@ final class CaptionReview {
             if (cue.left == null || cut != candidate.lastIndexOf('|')) return new Check(null, "split");
             String a = candidate.substring(0,cut).trim(), b = candidate.substring(cut+1).trim();
             if (!SPEECH.matcher(a).find() || !SPEECH.matcher(b).find() || a.equals(b)) return new Check(null, "split_text");
-            if (!numbers(a).equals(numbers(cue.left.text)) || !numbers(b).equals(numbers(cue.right.text)))
+            if (!sameNumbers(cue.left.text,a) || !sameNumbers(cue.right.text,b))
                 return new Check(null, "split_numbers");
             candidate = a + "|" + b;
         }
         String plain = candidate.replace("|", "");
         if (!SPEECH.matcher(plain).find() || plain.length() > Math.max(48, draft.length()*2)) return new Check(null, "length");
-        List<String> facts = numbers(cue.text);
-        if (!numbers(plain).equals(facts)) return new Check(null, "numbers");
+        if (!sameNumbers(cue.text,plain)) return new Check(null, "numbers");
         if (NEGATIVE.matcher(cue.text).find() && NEGATIVE_ZH.matcher(draft).find()
                 && !NEGATIVE_ZH.matcher(plain).find()) return new Check(null, "negation");
         String source = sourceUnits(cue.text), translated = units(plain), original = units(draft);
         // 初翻可能整句错位，哪怕两句都没有数字。只保护英文原文中确实存在的单位。
-        boolean aligned = facts.equals(numbers(draft));
+        boolean aligned = sameNumbers(cue.text,draft);
         if (!aligned) {
             String lower = cue.text.toLowerCase(Locale.US);
             if ((lower.contains(" a month") || lower.contains(" per month"))

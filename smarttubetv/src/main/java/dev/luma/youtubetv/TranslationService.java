@@ -10,6 +10,7 @@ import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.Executor;
@@ -23,6 +24,9 @@ final class TranslationService {
     private volatile HttpsURLConnection connection;
     private final List<CaptionCue> cues;
     CaptionAudit.Exchange trace;
+    final List<CaptionAudit.Exchange> earlier = new ArrayList<>();
+    int localizedCalls;
+    private boolean compactAttempt;
 
     TranslationService() { this(null); }
     TranslationService(List<CaptionCue> cues) { this.cues = cues; }
@@ -73,18 +77,34 @@ final class TranslationService {
                 : "Translate ONLY these IDs, in this order (inclusive ranges):");
         ranges(input, ids, first, ids.length());
         ranges(input, ids, 0, first);
+        return encode(s, instructions, input.toString());
+    }
+
+    private byte[] encode(TranslationSettings s, String instructions, String input) throws JSONException {
         JSONObject body = new JSONObject();
         if (s.provider == TranslationSettings.Provider.GEMINI) {
             body.put("systemInstruction", parts(instructions))
-                    .put("contents", new JSONArray().put(parts(input.toString()).put("role", "user")))
+                    .put("contents", new JSONArray().put(parts(input).put("role", "user")))
                     .put("generationConfig", new JSONObject().put("responseMimeType", "application/json"));
         } else {
             body.put("model", s.model).put("stream", true)
                     .put("messages", new JSONArray()
                             .put(new JSONObject().put("role", "system").put("content", instructions))
-                            .put(new JSONObject().put("role", "user").put("content", input.toString())));
+                            .put(new JSONObject().put("role", "user").put("content", input)));
             if (s.provider != null) body.put("enable_thinking", false);
+            if (trace != null && s.provider != null)
+                body.put("stream_options", new JSONObject().put("include_usage", true));
             if (s.model.startsWith("deepseek-v4")) body.put("max_tokens", 65536);
+            // Only the measured profile supports this combination. Keep the first
+            // translation streaming and limit deliberation to a few marked lines.
+            if (s.provider == TranslationSettings.Provider.DASHSCOPE_CN
+                    && s.model.equals("deepseek-v4.1-flash-1214")) {
+                if (CaptionRepairs.CORRECT.equals(instructions))
+                    body.put("enable_thinking",true).put("max_tokens",12288);
+                if (CaptionRepairs.AUDIT.equals(instructions) || CaptionChoices.CHECK.equals(instructions)
+                        || CaptionLinks.CONFIRM.equals(instructions))
+                    body.put("response_format",new JSONObject().put("type","json_object")).put("max_tokens",4096);
+            }
         }
         return body.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -115,16 +135,118 @@ final class TranslationService {
     private void stream(TranslationSettings s, String source, BitSet targets, int first,
                         Sink sink, ReviewSink groups) throws IOException {
         boolean review = groups != null;
+        int count = targets.cardinality();
+        boolean anchored = !review && cues != null && count > 1 && count <= 12 && targets.nextSetBit(0) == first;
+        // Preserve the two-column draft protocol. Some services echo a third,
+        // English column. Only consume it when it matches the requested ID exactly.
+        boolean optionalEcho = !review && s.provider != null && cues != null && !anchored;
+        Rows rows = review ? new Rows(targets, (start, end, text) -> {
+            check(s);
+            s.requireCurrent();
+            groups.accept(start, end, text);
+        }, trace) : new Rows(targets, (id, text) -> {
+            check(s);
+            s.requireCurrent();
+            sink.accept(id, text);
+        }, trace, (anchored || optionalEcho) ? cues : null, optionalEcho);
+        try {
+            send(s, payload(s, source, targets, first, review, anchored), new Response(rows));
+        } catch (JSONException malformed) {
+            throw new IOException("字幕请求格式错误。");
+        }
+        if (!rows.missing.isEmpty()) throw new IncompleteReply();
+    }
+
+    // Unlike drafts, a patch has no usable prefix. Commit only after a normal stop and full validation.
+    CaptionPatch.Result patch(TranslationSettings s, CaptionPatch plan) throws IOException {
+        CaptionPatch.Result proposed = propose(s,plan);
+        if (proposed.count==0) return proposed;
+        CaptionChoices alternatives=plan.choices(proposed);
+        nextPart(s);
+        return alternatives.select(document(s,CaptionChoices.CHECK,alternatives.input));
+    }
+
+    private CaptionPatch.Result propose(TranslationSettings s, CaptionPatch plan) throws IOException {
+        String first = document(s,plan.instructions(),plan.input);
+        CaptionScope.Document diagnosis = new CaptionScope.Document(first,plan.version);
+        if (diagnosis.issues) {
+            CaptionLinks links=plan.links(first);
+            CaptionRepairs parts;
+            if (links.needed()) {
+                nextPart(s);
+                parts=links.resolve(document(s,CaptionLinks.CONFIRM,links.input));
+            } else parts=plan.repairs(diagnosis);
+            while (parts.ready() < parts.size()) {
+                String input = parts.input();
+                nextPart(s);
+                parts.take(correct(s,input));
+            }
+            return parts.finish();
+        }
+        CaptionScope scope = plan.scope(first);
+        if (scope == null) return plan.validate(first);
+        if (scope.empty()) return plan.validate("{\"version\":\""+plan.version+"\",\"edits\":[]}",scope);
+        // A second call is bounded to the verified findings. No new track or time data
+        // from the model is accepted. Neither phase is committed until validation passes.
+        nextPart(s);
+        return plan.validate(document(s,CaptionScope.REPAIR,scope.input),scope);
+    }
+
+    private void nextPart(TranslationSettings s) throws IOException {
+        check(s);
+        s.requireCurrent();
+        localizedCalls++;
+        if (trace != null) {
+            earlier.add(trace);
+            trace = new CaptionAudit.Exchange();
+        }
+    }
+
+    private String correct(TranslationSettings s,String input) throws IOException {
+        try {
+            return document(s,CaptionRepairs.CORRECT,input);
+        } catch (EmptyBudget limit) {
+            // Nothing was generated for the viewer. Once per track, allow a new
+            // bounded request for exactly the same confirmed IDs and revision.
+            if (compactAttempt || s.provider != TranslationSettings.Provider.DASHSCOPE_CN
+                    || !s.model.equals("deepseek-v4.1-flash-1214")) throw limit;
+            compactAttempt=true;
+            if (trace!=null) trace.retryReason="length_no_content";
+            nextPart(s);
+            Response fresh=new Response(null);
+            try {
+                JSONObject body=new JSONObject(new String(encode(s,CaptionRepairs.CORRECT,input),StandardCharsets.UTF_8));
+                body.put("enable_thinking",false).put("max_tokens",4096);
+                body.put("response_format",new JSONObject().put("type","json_object"));
+                send(s,body.toString().getBytes(StandardCharsets.UTF_8),fresh);
+            } catch (JSONException malformed) { throw new IOException("精校请求格式错误。"); }
+            check(s);
+            s.requireCurrent();
+            if (!fresh.finished) throw new IncompleteReply();
+            return fresh.document.toString();
+        }
+    }
+
+    private String document(TranslationSettings s,String instructions,String input) throws IOException {
+        Response reply = new Response(null);
+        try {
+            send(s, encode(s, instructions, input), reply);
+        } catch (JSONException malformed) {
+            throw new IOException("精校请求格式错误。");
+        }
+        check(s);
+        s.requireCurrent();
+        if (!reply.finished) throw new IncompleteReply();
+        return reply.document.toString();
+    }
+
+    private void send(TranslationSettings s, byte[] request, Response response) throws IOException {
         check(s);
         if (!s.isConfigured()) throw new IOException("请先设置翻译密钥并选择模型。");
         s.requireCurrent();
         HttpsURLConnection call = (HttpsURLConnection) s.completionUrl().openConnection();
         connection = call;
         try {
-            // 单句补译没有相邻 ID 可串位，要求复述英文反而会导致不必要的重试。
-            int count = targets.cardinality();
-            boolean anchored = !review && cues != null && count > 1 && count <= 12 && targets.nextSetBit(0) == first;
-            byte[] request = payload(s, source, targets, first, review, anchored);
             if (trace != null) trace.request = new String(request, StandardCharsets.UTF_8);
             call.setConnectTimeout(10000);
             call.setReadTimeout(90000);
@@ -138,18 +260,10 @@ final class TranslationService {
             call.setFixedLengthStreamingMode(request.length);
             check(s);
             try (OutputStream out = call.getOutputStream()) { out.write(request); }
+            check(s);
             int status = call.getResponseCode();
             if (trace != null) trace.http = status;
             if (status < 200 || status >= 300) throw new HttpError(status, call.getHeaderField("Retry-After"));
-            Rows rows = review ? new Rows(targets, (start, end, text) -> {
-                check(s);
-                s.requireCurrent();
-                groups.accept(start, end, text);
-            }, trace) : new Rows(targets, (id, text) -> {
-                check(s);
-                s.requireCurrent();
-                sink.accept(id, text);
-            }, trace, anchored ? cues : null);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(call.getInputStream(), StandardCharsets.UTF_8))) {
                 StringBuilder data = new StringBuilder();
                 String line;
@@ -160,13 +274,12 @@ final class TranslationService {
                         data.append(line.substring(5).trim());
                         if (data.length() > MAX_EVENT) throw new IOException("字幕响应异常。");
                     } else if (line.isEmpty() && data.length() > 0) {
-                        if (!event(data.toString(), rows) || rows.missing.isEmpty()) break;
+                        if (!response.event(data.toString())) break;
                         data.setLength(0);
                     }
                 }
-                if (line == null && data.length() > 0) event(data.toString(), rows);
+                if (line == null && data.length() > 0) response.event(data.toString());
             }
-            if (!rows.missing.isEmpty()) throw new IncompleteReply();
         } catch (JSONException malformed) {
             throw new IOException("字幕流格式错误。");
         } finally {
@@ -175,31 +288,64 @@ final class TranslationService {
         }
     }
 
-    private static boolean event(String data, Rows rows) throws JSONException, IOException {
-        if ("[DONE]".equals(data)) return false;
-        JSONObject event = new JSONObject(data);
-        if (event.has("error")) throw new IOException("字幕服务中断。");
-        JSONArray choices = event.optJSONArray("choices");
-        if (choices != null && choices.length() > 0) {
-            JSONObject choice = choices.getJSONObject(0);
-            JSONObject delta = choice.optJSONObject("delta");
-            if (delta != null && delta.opt("content") instanceof String) rows.feed(delta.getString("content"));
-            return choice.isNull("finish_reason");
+    private final class Response {
+        private final Rows rows;
+        private final StringBuilder document;
+        private boolean finished;
+
+        Response(Rows rows) {
+            this.rows = rows;
+            document = rows == null ? new StringBuilder() : null;
         }
-        JSONArray candidates = event.optJSONArray("candidates");
-        if (candidates != null && candidates.length() > 0) {
-            JSONObject candidate = candidates.getJSONObject(0);
-            JSONObject content = candidate.optJSONObject("content");
-            JSONArray parts = content == null ? null : content.optJSONArray("parts");
-            if (parts != null) {
-                for (int i = 0; i < parts.length(); i++) {
-                    JSONObject part = parts.getJSONObject(i);
-                    if (!part.optBoolean("thought") && part.opt("text") instanceof String) rows.feed(part.getString("text"));
-                }
+
+        private void feed(String text) throws IOException {
+            if (rows != null) {
+                rows.feed(text);
+                return;
             }
-            return candidate.isNull("finishReason");
+            if (finished || document.length() + text.length() > CaptionPatch.MAX_OUTPUT)
+                throw new CaptionPatch.Invalid("size");
+            if (trace != null) trace.receive(text);
+            document.append(text);
         }
-        return true;
+
+        private boolean finish(String reason) throws IOException {
+            if (rows == null && "length".equalsIgnoreCase(reason) && document.length()==0) throw new EmptyBudget();
+            if (rows == null && !"stop".equalsIgnoreCase(reason)) throw new IncompleteReply();
+            finished = true;
+            return trace != null && "stop".equals(reason);
+        }
+
+        boolean event(String data) throws JSONException, IOException {
+            if ("[DONE]".equals(data)) {
+                finished = true;
+                return false;
+            }
+            JSONObject event = new JSONObject(data);
+            if (event.has("error")) throw new IOException("字幕服务中断。");
+            if (trace != null) trace.recordUsage(event);
+            JSONArray choices = event.optJSONArray("choices");
+            if (choices != null && choices.length() > 0) {
+                JSONObject choice = choices.getJSONObject(0);
+                JSONObject delta = choice.optJSONObject("delta");
+                if (delta != null && delta.opt("content") instanceof String) feed(delta.getString("content"));
+                if (!choice.isNull("finish_reason")) return finish(choice.getString("finish_reason"));
+            }
+            JSONArray candidates = event.optJSONArray("candidates");
+            if (candidates != null && candidates.length() > 0) {
+                JSONObject candidate = candidates.getJSONObject(0);
+                JSONObject content = candidate.optJSONObject("content");
+                JSONArray parts = content == null ? null : content.optJSONArray("parts");
+                if (parts != null) {
+                    for (int i = 0; i < parts.length(); i++) {
+                        JSONObject part = parts.getJSONObject(i);
+                        if (!part.optBoolean("thought") && part.opt("text") instanceof String) feed(part.getString("text"));
+                    }
+                }
+                if (!candidate.isNull("finishReason")) return finish(candidate.getString("finishReason"));
+            }
+            return trace != null || rows == null || !rows.missing.isEmpty();
+        }
     }
 
     // SSE 分块可以落在引号、转义符或半条字幕中间。只解析已经闭合的单行或完整分组，不等待外层数组。
@@ -209,6 +355,7 @@ final class TranslationService {
         private int previousEnd = -1;
         private final CaptionAudit.Exchange trace;
         private final List<CaptionCue> cues;
+        private final boolean optionalEcho;
         final BitSet missing;
         private final StringBuilder row = new StringBuilder();
         private boolean quoted, escaped;
@@ -218,14 +365,20 @@ final class TranslationService {
         }
 
         Rows(BitSet targets, Sink sink, CaptionAudit.Exchange trace, List<CaptionCue> cues) {
-            this(targets, sink, null, trace, cues);
+            this(targets, sink, null, trace, cues, false);
+        }
+
+        Rows(BitSet targets, Sink sink, CaptionAudit.Exchange trace, List<CaptionCue> cues, boolean optionalEcho) {
+            this(targets, sink, null, trace, cues, optionalEcho);
         }
 
         Rows(BitSet targets, ReviewSink groups, CaptionAudit.Exchange trace) {
-            this(targets, null, groups, trace, null);
+            this(targets, null, groups, trace, null, false);
         }
 
-        private Rows(BitSet targets, Sink sink, ReviewSink groups, CaptionAudit.Exchange trace, List<CaptionCue> cues) {
+        private Rows(BitSet targets, Sink sink, ReviewSink groups, CaptionAudit.Exchange trace,
+                     List<CaptionCue> cues, boolean optionalEcho) {
+            this.optionalEcho = optionalEcho;
             this.sink = sink;
             this.groups = groups;
             this.trace = trace;
@@ -255,7 +408,7 @@ final class TranslationService {
             try {
                 JSONArray pair = new JSONArray(row.toString());
                 int valueIndex = pair.length() - 1;
-                if (valueIndex != (groups != null || cues != null ? 2 : 1)
+                if (!(optionalEcho && valueIndex == 1) && valueIndex != (groups != null || cues != null ? 2 : 1)
                         || !(pair.get(0) instanceof Integer) || !(pair.get(valueIndex) instanceof String)) return;
                 int id = pair.getInt(0);
                 if (id < 0 || !missing.get(id)) return;
@@ -270,8 +423,17 @@ final class TranslationService {
                     missing.clear(id, last + 1);
                     previousEnd = last;
                 } else {
-                    if (cues != null && !anchor(cues.get(id).text).equals(pair.get(1))) return;
-                    if ("=".equals(value) || value.indexOf('|') >= 0) return;
+                    if (cues != null && valueIndex == 2) {
+                        String source = cues.get(id).text;
+                        if (!(optionalEcho ? source : anchor(source)).equals(pair.get(1))) {
+                            if (trace != null) trace.row(id,1,value,"source_mismatch",null);
+                            return;
+                        }
+                    }
+                    if (!CaptionText.hasTranslation(value)) {
+                        if (trace != null) trace.row(id,1,value,"blank_or_marker",null);
+                        return;
+                    }
                     sink.accept(id, value);
                     missing.clear(id);
                 }
@@ -280,6 +442,8 @@ final class TranslationService {
             }
         }
     }
+
+    private static final class EmptyBudget extends IOException {}
 
     static final class IncompleteReply extends IOException {
         IncompleteReply() { super("部分字幕尚未返回。"); }

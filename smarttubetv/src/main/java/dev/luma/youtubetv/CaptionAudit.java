@@ -102,6 +102,21 @@ final class CaptionAudit {
             }
         }
 
+        // Only a deliberately enabled, short-lived video trace contains text.
+        // A proposal can differ from the committed result or be discarded in full.
+        void decision(TranslationSettings settings, CaptionPatch.Result result, boolean cacheHit,
+                      boolean saved, String error) {
+            try {
+                boolean committed=result!=null && error.isEmpty();
+                JSONObject event=new JSONObject().put("stage","decision").put("committed",committed)
+                        .put("cacheHit",cacheHit).put("stored",committed && saved).put("error",error);
+                if (committed) event.put("delta",new JSONObject(result.document));
+                append(event,settings);
+            } catch (JSONException | RuntimeException ignored) {
+                LOG.warning("caption decision snapshot failed");
+            }
+        }
+
         void batch(TranslationSettings settings, String stage, Exchange exchange, BitSet missing,
                    String error, long elapsedMs, long retryMs) {
             try {
@@ -109,7 +124,7 @@ final class CaptionAudit {
                 for (int i = missing.nextSetBit(0); i >= 0; i = missing.nextSetBit(i + 1)) absent.put(i);
                 append(new JSONObject().put("stage", stage).put("startedMs", exchange.started)
                         .put("request", exchange.request).put("response", exchange.response.toString())
-                        .put("truncated", exchange.truncated).put("http", exchange.http).put("error", error)
+                        .put("usage", exchange.usage).put("truncated", exchange.truncated).put("http", exchange.http).put("error", error)
                         .put("elapsedMs", elapsedMs).put("retryMs", retryMs).put("missing", absent)
                         .put("columns", "id,attempt,elapsedMs,reply,validation,accepted").put("rows", exchange.rows), settings);
             } catch (JSONException | RuntimeException ignored) {
@@ -123,6 +138,25 @@ final class CaptionAudit {
         final JSONArray rows = new JSONArray();
         final StringBuilder response = new StringBuilder();
         int http;
+        JSONObject usage;
+        String retryReason="";
+
+        // Only numeric counters from the optional, video-specific trace. Never persist headers or URLs.
+        void recordUsage(JSONObject event) throws JSONException {
+            JSONObject src = event.optJSONObject("usage");
+            if (src == null) src = event.optJSONObject("usageMetadata");
+            if (src == null) return;
+            if (usage == null) usage = new JSONObject();
+            for (String key : new String[]{"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens",
+                    "promptTokenCount", "candidatesTokenCount", "cachedContentTokenCount", "totalTokenCount", "thoughtsTokenCount"})
+                if (src.opt(key) instanceof Number) usage.put(key, src.getLong(key));
+            JSONObject output = src.optJSONObject("completion_tokens_details");
+            if (output != null && output.opt("reasoning_tokens") instanceof Number)
+                usage.put("reasoning_tokens", output.getLong("reasoning_tokens"));
+            JSONObject details = src.optJSONObject("prompt_tokens_details");
+            if (details != null && details.opt("cached_tokens") instanceof Number)
+                usage.put("prompt_tokens_details", new JSONObject().put("cached_tokens", details.getLong("cached_tokens")));
+        }
         String request;
         boolean truncated;
 

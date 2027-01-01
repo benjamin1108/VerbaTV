@@ -31,6 +31,17 @@ final class CaptionText {
         return PUNCTUATION.matcher(text).matches() ? "" : text;
     }
 
+    static boolean hasTranslation(String value) {
+        if (value == null || value.isEmpty() || value.indexOf('|') >= 0) return false;
+        String text = speech(value);
+        for (int i=0; i<text.length();) {
+            int cp=text.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) return true;
+            i+=Character.charCount(cp);
+        }
+        return false;
+    }
+
     static String display(String source) {
         String text = speech(source);
         if (text.isEmpty() || INITIALS.matcher(text).matches()) return text;
