@@ -51,6 +51,38 @@ public final class AsrVttChecks {
                 "Finished. Finished. Any questions?");
         AsrReplayChecks.expect(newTrack(prefix+word+still+newRow.replace("02.010","02.900")),
                 "Finished. Finished. Finished. Any questions?");
+        // A speaker label on a carried screen is not proof of a second speaker.
+        String turn="00:00:02.000 --> 00:00:03.000\n "
+                +"\n&gt;&gt; Is<00:00:02.330><c> that</c><00:00:02.670><c> our</c>\n\n";
+        String hold="00:00:03.000 --> 00:00:03.010\n&gt;&gt; Is that our\n \n\n";
+        String more="00:00:03.010 --> 00:00:05.000\n&gt;&gt; Is that our\ntrain?\n";
+        EnglishCaptions.Result carriedTurn=newTrack(prefix+turn+hold+more);
+        AsrReplayChecks.expect(carriedTurn,">> Is that our train?");
+        check(carriedTurn.removedRollups==1,"speaker window retained as speech");
+        AsrReplayChecks.expect(newTrack(prefix+turn+hold.replace("03.010","03.550")+more.replace("03.010","03.550")),
+                ">> Is that our >> Is that our train?");
+        AsrReplayChecks.expect(newTrack(prefix+turn+hold.replace("our","your")+more.replace("our","your")),
+                ">> Is that our >> Is that your train?");
+        AsrReplayChecks.expect(newTrack(prefix+turn+hold+"00:00:03.010 --> 00:00:05.000\ntrain?\n"),
+                ">> Is that our >> Is that our train?");
+        // A mixing mark within one rolling utterance must not turn its first word into a flash.
+        String body="00:00:01.000 --> 00:00:02.130\n \n"
+                +"&gt;&gt; Carry<00:00:01.075><c> [applause]</c><00:00:01.420><c> on.</c>\n\n";
+        String screen="00:00:02.130 --> 00:00:02.140\n&gt;&gt; Carry [applause] on.\n \n\n"
+                +"00:00:02.140 --> 00:00:04.000\n&gt;&gt; Carry [applause] on.\nKeep going.";
+        List<CaptionCue> raw=EnglishCaptions.parse(prefix+body+screen,true);
+        check(raw.get(1).text.equals("[applause]"),"lost sound event in the source");
+        EnglishCaptions.Result shortTurn=newTrack(prefix+body+screen);
+        check(shortTurn.cues.size()==2 && shortTurn.cues.get(0).text.equals(">> Carry on.")
+                && shortTurn.cues.get(0).startMs==1000 && shortTurn.cues.get(0).endMs==2130,
+                "75 ms flash inside one confirmed utterance");
+        check(newTrack(prefix+body).cues.size()==2,"no evidence of one shared utterance");
+        check(newTrack(prefix+(body+screen).replace("Carry","Stop.")).cues.size()==3,
+                "don't cross a complete sentence");
+        check(newTrack(prefix+(body+screen).replace(" on."," &gt;&gt; on.")).cues.size()==3,
+                "don't cross a change of speaker");
+        check(newTrack(prefix+(body+screen).replace("01.420","02.050")).cues.size()==3,
+                "don't merge over a long non-speech interval");
         System.out.println("Timed ASR first line, whitespace, true blank, echo and next cue checks passed.");
     }
 }

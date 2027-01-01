@@ -52,6 +52,25 @@ final class SpeechCues {
         return true;
     }
 
+    // One VTT window may include more than one speaker. Validate against contiguous
+    // timed source events without removing the turn boundaries in the speech buffer.
+    private static boolean coversTurns(List<CaptionCue> raw, int index, String text) {
+        long next = raw.get(index).startMs;
+        int remaining = text.length();
+        for (int i = index-1; i >= 0 && remaining > 0; i--) {
+            CaptionCue previous = raw.get(i);
+            if (previous.endMs != next || previous.startMs >= next) return false;
+            String part = clean(previous.text);
+            int offset = remaining-part.length();
+            if (part.isEmpty() || offset < 0 || !text.regionMatches(offset,part,0,part.length())) return false;
+            if (offset == 0) return true;
+            if (text.charAt(offset-1) != ' ') return false;
+            next = previous.startMs;
+            remaining = offset-1;
+        }
+        return false;
+    }
+
     private static EnglishCaptions.Result prepare(EnglishCaptions.Result raw, boolean anchors) {
         if (!anchors && "manual".equals(raw.kind)) {
             // 人工字幕不重新断句，只把不足 600 ms 的碎片与紧邻的同一段对白一起读。
@@ -76,18 +95,21 @@ final class SpeechCues {
             boolean sound = "[(♪".indexOf(text.charAt(0)) >= 0 && SOUND.matcher(text).matches()
                     && (!anchors || CaptionText.speech(text).isEmpty());
             long gap = cue.startMs - lastEnd;
-            if (speaker || sound || gap >= 740) flush(sentence, output, anchors, asr);
             if (asr) {
                 // A sound still separates screens, but belongs to the raw rolling window.
                 // Keep it for exact comparison only. A later timed repetition is real speech.
-                if (speaker || gap < -100 || gap > 100) recent.setLength(0);
-                if (!speaker && !sound && cue.endMs - cue.startMs <= 80
+                if (gap < -100 || gap > 100) recent.setLength(0);
+                // Inspect a repeated turn label before resetting the speaker boundary. Only
+                // the parser can prove the previous body, blank hold and next header agree.
+                if ((!speaker || cue.carriedWindow) && !sound && cue.endMs - cue.startMs <= 80
                         && (cue.carriedWindow || text.indexOf(' ') > 0)
-                        && repeatsTail(recent, text)) {
+                        && (repeatsTail(recent, text) || cue.carriedWindow && coversTurns(raw.cues, origin, text))) {
                     removed++;
                     continue;
                 }
+                if (speaker) recent.setLength(0);
             }
+            if (speaker || sound || gap >= 740) flush(sentence, output, anchors, asr);
             // Only the legacy, untimed reflow API guesses sliding windows from prose.
             // Playback has word anchors. Text overlap alone cannot disprove a spoken repetition.
             if (!anchors && asr && !speaker && !sound && gap <= 100 && !previous.isEmpty()) {

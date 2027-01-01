@@ -128,8 +128,11 @@ final class EnglishCaptions {
         }
     }
 
-    private static final Pattern TIMING = Pattern.compile(
-            "^((?:\\d{1,6}:)?\\d{2}:\\d{2}\\.\\d{3})\\s+-->\\s+((?:\\d{1,6}:)?\\d{2}:\\d{2}\\.\\d{3})(?:\\s.*)?$");
+    private static final String VTT_CLOCK = "(?:[0-9]{1,11}:)?[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}";
+    private static final String VTT_SPACE = "[ \\t\\f]";
+    // Settings follow the end timestamp. An unknown setting cannot invalidate that timestamp.
+    private static final Pattern TIMING = Pattern.compile("^" + VTT_SPACE + "*(" + VTT_CLOCK + ")" + VTT_SPACE
+            + "*-->" + VTT_SPACE + "*(" + VTT_CLOCK + ").*$", Pattern.DOTALL);
     private static final Pattern MARKUP = Pattern.compile("</?(?:b|i|u|c|v|lang|ruby|rt|font)(?:[.\\s][^<>]*)?>|<\\d[\\d:.]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern ENTITIES = Pattern.compile("&(amp|lt|gt|quot|apos|nbsp|#(?:[0-9]{1,7}|[xX][a-fA-F0-9]{1,6}));");
     private static final long MAX_TIME = Long.MAX_VALUE / 4;
@@ -141,7 +144,7 @@ final class EnglishCaptions {
         List<CaptionCue> lines = new ArrayList<>();
         if (data.startsWith("{")) parseJson(data, lines, asr);
         else if (data.startsWith("<")) parseXml(data, lines);
-        else if (data.startsWith("WEBVTT")) parseVtt(data, lines, asr);
+        else if (data.startsWith("WEBVTT")) parseVtt(raw, lines, asr);
         else throw new IOException("无法识别英文字幕格式");
         Collections.sort(lines, (a, b) -> Long.compare(a.startMs, b.startMs));
         List<CaptionCue> result = new ArrayList<>(lines.size());
@@ -254,48 +257,77 @@ final class EnglishCaptions {
         } catch (NumberFormatException e) { return -1; }
     }
 
-    private static final Pattern WORD_TIME = Pattern.compile("<((?:\\d{1,6}:)?\\d{2}:\\d{2}\\.\\d{3})>");
+    private static final Pattern WORD_TIME = Pattern.compile("<(" + VTT_CLOCK + ")>");
+
+    // Read the text and clock fields before normalizing for TV. A WebVTT block ends at
+    // an empty row or a new timing marker. Whitespace itself is valid cue content.
+    static final class VttBlocks {
+        final String[] rows;
+        private int next = 1;
+        int from, until;
+        long start, end;
+
+        VttBlocks(String data) {
+            if (data.startsWith("\ufeff")) data = data.substring(1);
+            rows = data.replace("\r\n", "\n").replace('\r', '\n').replace('\0','\ufffd').split("\n",-1);
+            if (!rows[0].equals("WEBVTT") && !rows[0].startsWith("WEBVTT ") && !rows[0].startsWith("WEBVTT\t"))
+                next = rows.length;
+        }
+
+        boolean read() {
+            while (next < rows.length) {
+                String row = rows[next++];
+                if (!row.contains("-->")) continue;
+                Matcher time = TIMING.matcher(row);
+                if (!time.matches()) continue;
+                start = vttTime(time.group(1));
+                end = vttTime(time.group(2));
+                from = next;
+                while (next < rows.length && !rows[next].isEmpty() && !rows[next].contains("-->")) next++;
+                until = next;
+                return true;
+            }
+            return false;
+        }
+    }
 
     private static void parseVtt(String data, List<CaptionCue> lines, boolean asr) {
-        String[] rows = data.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        VttBlocks block = new VttBlocks(data);
         String previousLine = "";
         long previousEnd = -1;
         int possibleCarry = -1;
-        for (int i = 1; i < rows.length; i++) {
-            Matcher m = TIMING.matcher(rows[i].trim());
-            if (!m.matches()) continue;
-            long start = vttTime(m.group(1)), end = vttTime(m.group(2));
+        while (block.read()) {
+            long start = block.start, end = block.end;
+            if (end <= start || end >= MAX_TIME) {
+                previousLine = "";
+                previousEnd = possibleCarry = -1;
+                continue;
+            }
             StringBuilder text = new StringBuilder();
             String lastLine = "";
-            // The first rolling VTT screen can have a space-only top line.
-            // Its second line contains real word times. A truly empty line ends the cue.
-            if (asr) {
-                while (i + 1 < rows.length && !rows[i + 1].isEmpty() && rows[i + 1].trim().isEmpty()) i++;
-                if (i + 1 < rows.length && TIMING.matcher(rows[i + 1].trim()).matches()) continue;
-            }
             boolean adjacent = previousEnd >= 0 && Math.abs(start - previousEnd) <= 100;
-            boolean firstRow = true, restated = false;
-            int before = lines.size();
-            while (++i < rows.length && !rows[i].trim().isEmpty()) {
-                String line = MARKUP.matcher(rows[i]).replaceAll("").trim();
-                // A carried VTT top row has no new word timestamps. A second utterance can
-                // have identical text, but must retain its independent timing and source ID.
-                boolean carried = asr && firstRow && adjacent && line.equals(previousLine)
-                        && !WORD_TIME.matcher(rows[i]).find() && i + 1 < rows.length
-                        && !rows[i + 1].trim().isEmpty() && !TIMING.matcher(rows[i + 1].trim()).matches();
-                if (carried && possibleCarry >= 0 && start == previousEnd) {
-                    lines.set(possibleCarry, CaptionCue.carried(lines.get(possibleCarry)));
+            boolean restated = false;
+            int before = lines.size(), nonEmpty = 0;
+            for (int i=block.from; i<block.until; i++) {
+                String row = block.rows[i];
+                if (row.trim().isEmpty()) continue;
+                nonEmpty++;
+                String line = MARKUP.matcher(row).replaceAll("").trim();
+                // An independently timed line is speech, even if a speaker repeats it verbatim.
+                boolean sameTop = asr && i == block.from && adjacent && !line.isEmpty() && line.equals(previousLine)
+                        && !WORD_TIME.matcher(row).find();
+                if (sameTop && i + 1 < block.until && !block.rows[i+1].trim().isEmpty()) {
+                    if (possibleCarry >= 0 && start == previousEnd)
+                        lines.set(possibleCarry, CaptionCue.carried(lines.get(possibleCarry)));
+                    continue;
                 }
-                restated = firstRow && adjacent && start == previousEnd && line.equals(previousLine)
-                        && !WORD_TIME.matcher(rows[i]).find();
-                firstRow = false;
-                if (carried) continue;
+                restated = sameTop && start == previousEnd;
                 if (text.length() > 0) text.append('\n');
                 if (asr) {
-                    Matcher times = WORD_TIME.matcher(rows[i]);
+                    Matcher times = WORD_TIME.matcher(row);
                     int cursor = 0;
                     while (times.find()) {
-                        text.append(rows[i], cursor, times.start());
+                        text.append(row, cursor, times.start());
                         long stamp = vttTime(times.group(1));
                         if (stamp > start && stamp < end && !MARKUP.matcher(text).replaceAll("").trim().isEmpty()) {
                             add(lines, start, stamp - start, text.toString());
@@ -304,20 +336,17 @@ final class EnglishCaptions {
                         }
                         cursor = times.end();
                     }
-                    text.append(rows[i], cursor, rows[i].length());
-                } else {
-                    text.append(line);
-                }
+                    text.append(row, cursor, row.length());
+                } else text.append(line);
                 lastLine = line;
             }
             previousLine = lastLine;
             previousEnd = end;
-            if (end > start) add(lines, start, end - start, text.toString());
-            // A one-word repetition is not by itself evidence of a replay. Require a body
-            // followed by an instantaneous matching hold with a blank second row, then an
-            // identical carried header above new content, all at contiguous timestamps.
-            possibleCarry = restated && end > start && end - start <= 80 && lines.size() == before + 1
-                    && i < rows.length && !rows[i].isEmpty() && rows[i].trim().isEmpty() ? before : -1;
+            add(lines, start, end - start, text.toString());
+            // For short answers or a turn marker we need corroboration on both sides:
+            // previous body, matching hold with a blank lower row, then the next carried header.
+            possibleCarry = restated && nonEmpty == 1 && block.until >= block.from+2
+                    && end - block.start <= 80 && lines.size() == before + 1 ? before : -1;
         }
     }
 

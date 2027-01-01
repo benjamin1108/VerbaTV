@@ -49,6 +49,7 @@ final class CaptionRhythm {
             if (Thread.currentThread().isInterrupted()) return raw;
         }
         segment(words, start, words.size(), out, hard, asr);
+        if (asr) restoreBriefUtterances(out, raw.cues);
         // 短句只借用紧邻的空余时间，明显停顿仍保留至少 200 ms，不越过音效或说话人。
         for (int i = 0; i + 1 < out.size(); i++) {
             CaptionCue line = out.get(i), following = out.get(i+1);
@@ -61,6 +62,33 @@ final class CaptionRhythm {
                     line.sourceTo, line.estimated, line.breakBefore, line.left, line.right, line.speechEndMs));
         }
         return new EnglishCaptions.Result(out, raw.kind, raw.error, anchors.removedRollups);
+    }
+
+    // A timed effect embedded in a single utterance can strand a word for less than one
+    // render tick. Only reunite the two fragments when the provider actually repeats the
+    // entire utterance in one proven hold. Preserve every raw event and both outer times.
+    private static void restoreBriefUtterances(List<CaptionCue> out, List<CaptionCue> raw) {
+        int write = 0;
+        for (int index=0; index<out.size(); index++) {
+            CaptionCue b = out.get(index);
+            CaptionCue a = write > 0 ? out.get(write-1) : null;
+            if (a != null && a.speechEndMs - a.startMs < 600 && b.speechEndMs - a.startMs <= MAX_MS
+                    && a.text.length() + 1 + b.text.length() <= 78
+                    && a.sourceTo + 2 == b.sourceFrom && b.sourceTo + 1 < raw.size()
+                    && !SpeechCues.endsSentence(a.text) && !SpeechCues.startsTurn(b.text)) {
+                CaptionCue mark = raw.get(a.sourceTo+1), hold = raw.get(b.sourceTo+1);
+                if (hold.carriedWindow && hold.startMs == b.speechEndMs && mark.startMs == a.speechEndMs
+                        && mark.endMs == b.startMs && mark.endMs-mark.startMs < 740
+                        && CaptionText.speech(mark.text).isEmpty()
+                        && SpeechCues.clean(hold.text).equals(SpeechCues.clean(a.text+" "+mark.text+" "+b.text))) {
+                    out.set(write-1, new CaptionCue(a.startMs,b.endMs,SpeechCues.clean(a.text+" "+b.text),
+                            a.sourceFrom,b.sourceTo,a.estimated,a.breakBefore,null,null,b.speechEndMs));
+                    continue;
+                }
+            }
+            out.set(write++, b);
+        }
+        out.subList(write, out.size()).clear();
     }
 
     private static boolean boundary(CaptionCue a, CaptionCue b, List<CaptionCue> raw, boolean manual) {
