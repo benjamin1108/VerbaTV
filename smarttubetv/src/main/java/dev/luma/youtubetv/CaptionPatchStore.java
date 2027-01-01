@@ -14,7 +14,7 @@ final class CaptionPatchStore {
 
     CaptionPatchStore(File directory, String video, String track, TranslationSettings settings, CaptionPatch plan) {
         this.plan = plan;
-        JSONArray key = new JSONArray().put("caption-delta-v4").put(CaptionChoices.POLICY)
+        JSONArray key = new JSONArray().put("caption-delta-v5").put(CaptionChoices.POLICY)
                 .put(CaptionLinks.CONFIRM).put(settings.accountId).put(video).put(track)
                 .put(settings.endpoint).put(settings.model).put(settings.targetLanguage).put(plan.identity);
         file = new File(directory, CaptionPatch.digest(key.toString()) + ".cues");

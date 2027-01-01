@@ -212,6 +212,7 @@ final class CaptionPatch {
     private static String key(String s) { return PUNCT.matcher(s.toLowerCase(Locale.US)).replaceAll(""); }
 
     private boolean introducesEcho(int right, Result result) {
+        if (repeatsAtCut(right,result)) return true;
         String a = key(result.text(right-1,drafts)), b = key(result.text(right,drafts));
         if (!overlap(a,b)) return false;
         String enA = key(cues.get(right-1).text), enB = key(cues.get(right).text);
@@ -221,6 +222,39 @@ final class CaptionPatch {
         // sentence would erase its only new fact, even if there was overlap before.
         if (a.equals(b) && !oldA.equals(oldB)) return true;
         return !overlap(oldA,oldB);
+    }
+
+    // A short phrase may already be carried over to the following draft. Do
+    // not duplicate it a second time on the left of that very same cut. This
+    // rejects a proposal; it never deletes words or changes the source clock.
+    private boolean repeatsAtCut(int right, Result result) {
+        if (result.replacements[right-1]==null || result.replacements[right]!=null) return false;
+        CaptionCue a=cues.get(right-1),b=cues.get(right);
+        long gap=b.startMs-a.speechEndMs;
+        if (gap<0 || gap>CaptionRhythm.BRIDGE_MS || b.breakBefore
+                || SpeechCues.startsTurn(b.text) || SpeechCues.endsSentence(a.text)) return false;
+        String old=key(drafts[right-1]),next=key(drafts[right]),now=key(result.replacements[right-1]);
+        for (int n=Math.min(6,Math.min(next.length(),now.length()/2));n>=2;n--) {
+            String tail=now.substring(now.length()-n);
+            if (!tail.matches("[\\p{IsHan}]+") || !old.contains(tail) || old.endsWith(tail)) continue;
+            int nextAt=next.indexOf(tail);
+            if (nextAt<0 || nextAt>1 || occurrences(now,tail)<=occurrences(old,tail)) continue;
+            // Do not veto emphasis when the English speaker repeats a word
+            // twice in the first piece and carries it over to the next piece.
+            String[] from=a.text.toLowerCase(Locale.US).split("[^\\p{L}\\p{N}]+");
+            String to=" "+b.text.toLowerCase(Locale.US).replaceAll("[^\\p{L}\\p{N}]+"," ")+" ";
+            java.util.HashSet<String> words=new java.util.HashSet<>();
+            for (String word : from)
+                if (word.length()>1 && !words.add(word) && to.contains(" "+word+" ")) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static int occurrences(String text,String part) {
+        int hits=0;
+        for(int p=text.indexOf(part);p>=0;p=text.indexOf(part,p+part.length())) hits++;
+        return hits;
     }
 
     // An overlap is a reason to present both bilingual lines to the reviewer,

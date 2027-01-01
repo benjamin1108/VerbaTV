@@ -29,7 +29,28 @@ public final class CaptionPatchChecks {
         return "{\"version\":\""+version+"\",\"edits\":["+edits+"]}";
     }
     static String valid(CaptionPatch p) { return doc(p.version,"[0,\"alignment\",\"为确保万无一失，\"],[2,\"repeat\",\"来核实结果\"]"); }
+    private static void repeatedPredicate()throws Exception {
+        List<CaptionCue> pieces=new ArrayList<>(track());
+        pieces.set(0,new CaptionCue(0,2000,"We'll explain it first, then explain"));
+        pieces.set(1,new CaptionCue(2000,4050,"it after the break."));
+        String[] d=BASE.clone();
+        d[0]="我们先解释一次，休息后"; d[1]="再解释一遍";
+        CaptionPatch before=CaptionPatch.create(pieces,d,ZH,"Talk","Channel");
+        reject(()->before.validate(doc(before.version,"[0,\"alignment\",\"我们先解释一次，然后解释\"]")),
+                "a third predicate introduced by rewriting only the first half");
+        check(before.validate(doc(before.version,"[0,\"alignment\",\"我们先解释一次，然后解释\"],"
+                +"[1,\"alignment\",\"下半场的内容\"]")).count==2,"a complete redistribution with two occurrences");
+        pieces.set(1,new CaptionCue(2000,4050,"explain it after the break."));
+        CaptionPatch emphasis=CaptionPatch.create(pieces,d,ZH,"Talk","Channel");
+        check(emphasis.validate(doc(emphasis.version,"[0,\"meaning\",\"先解释，然后解释\"]")).count==1,
+                "source actually repeats the predicate a third time");
+        pieces.set(1,new CaptionCue(2000,4050,">> Please repeat."));
+        CaptionPatch reply=CaptionPatch.create(pieces,d,ZH,"Talk","Channel");
+        check(reply.validate(doc(reply.version,"[0,\"alignment\",\"先解释，然后解释\"]")).count==1,
+                "overlap across a new speaker is not proof of a replay");
+    }
     public static void main(String[] args)throws Exception {
+        repeatedPredicate();
         CaptionAudit.Exchange usage=new CaptionAudit.Exchange();
         usage.recordUsage(new JSONObject("{\"usage\":{\"prompt_tokens\":48,\"completion_tokens\":16,"
                 +"\"prompt_tokens_details\":{\"cached_tokens\":32,\"headers\":\"secret\"},"
