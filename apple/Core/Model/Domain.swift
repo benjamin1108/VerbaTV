@@ -34,6 +34,28 @@ struct Chapter: Identifiable, Hashable {
     var id: Double { time }
 }
 
+enum BackgroundPlaybackMode: String, Codable, CaseIterable {
+    case pip
+    case audio
+    case off
+
+    var label: String {
+        switch self {
+        case .pip: return "画中画与后台音频"
+        case .audio: return "仅后台音频"
+        case .off: return "关闭"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .pip: return "画中画"
+        case .audio: return "仅后台音频"
+        case .off: return "关闭"
+        }
+    }
+}
+
 struct Preferences: Codable, Equatable {
     var autoplay = true
     var rememberPosition = true
@@ -46,6 +68,11 @@ struct Preferences: Codable, Equatable {
     var videoConcurrency: Int {
         get { min(8, max(0, videoConnections ?? 0)) }
         set { videoConnections = min(8, max(0, newValue)) }
+    }
+    private var mobileBackgroundMode: BackgroundPlaybackMode?
+    var backgroundPlayback: BackgroundPlaybackMode {
+        get { mobileBackgroundMode ?? .pip }
+        set { mobileBackgroundMode = newValue == .pip ? nil : newValue }
     }
     var language = "zh-CN"
     var region = "US"

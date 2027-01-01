@@ -97,9 +97,14 @@ struct MobileSheet: View {
     @Binding var deferred: (() -> Void)?
     var body: some View {
         switch item {
-        case .studio: MobileStudio(model: model) { dismiss() }
-        case .filters: MobileSearchFilters(browse.filters)
-        case .login: MobileLogin(model: model) { dismiss() }
+        case .studio:
+            MobileStudio(model: model) { dismiss() }
+        case .filters:
+            MobileSearchFilters(browse.filters)
+                .mobileEdgeBack(enabled: true, prefersNavigationPop: true) { dismiss() }
+        case .login:
+            MobileLogin(model: model) { dismiss() }
+                .mobileEdgeBack(enabled: true, prefersNavigationPop: true) { dismiss() }
         default:
             NavigationStack {
                 Group {
@@ -122,6 +127,7 @@ struct MobileSheet: View {
                     ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
                 }
             }
+            .mobileEdgeBack(enabled: true, prefersNavigationPop: true) { dismiss() }
             .onChange(of: model.error) { _, error in issue = error }
             .alert("Verba TV", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
                 Button("好") { issue = nil; model.error = nil }

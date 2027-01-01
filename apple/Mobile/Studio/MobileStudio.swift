@@ -47,6 +47,9 @@ struct MobileStudio: View {
                 ToolbarItem(placement: .confirmationAction) { Button("保存", action: editor.save) }
             }
         }
+        .mobileEdgeBack(enabled: editor.prompt == nil && !editor.preview, prefersNavigationPop: true) {
+            editor.back()
+        }
         .interactiveDismissDisabled(editor.draft != model.profile)
         .onChange(of: editor.prompt) { before, value in
             if before == .choose(.model), value == nil, editor.selectedModel { selected = .model }
@@ -73,6 +76,7 @@ struct MobileStudio: View {
                     Spacer()
                 }.padding()
             }
+            .mobileEdgeBack(enabled: true, prefersNavigationPop: false) { editor.preview = false }
         }
     }
 
@@ -207,6 +211,7 @@ private struct MobileStudioPrompt: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: editor.cancel) } }
             .scrollContentBackground(.hidden)
         }
+        .mobileEdgeBack(enabled: true, prefersNavigationPop: true) { editor.cancel() }
     }
 
     @ViewBuilder private func choices(_ field: StudioField) -> some View {

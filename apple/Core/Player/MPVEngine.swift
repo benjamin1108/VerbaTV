@@ -46,10 +46,13 @@ final class MPVMetalLayer: CAMetalLayer {
 
 final class MPVSession: @unchecked Sendable {
     let metalLayer = MPVMetalLayer()
-    private let queue = DispatchQueue(label: "dev.luma.verba.mpv", qos: .userInitiated)
-    private let lock = NSLock()
-    private var handle: OpaquePointer?
-    private var destroyed = false
+    let queue = DispatchQueue(label: "dev.luma.verba.mpv", qos: .userInitiated)
+    let lock = NSLock()
+    var handle: OpaquePointer?
+    var destroyed = false
+    #if os(iOS)
+    let pipBridge = MPVPiPRenderBridge()
+    #endif
 
     private(set) var timePos: Double = 0
     private(set) var duration: Double = 0
@@ -238,6 +241,16 @@ final class MPVSession: @unchecked Sendable {
         if resumePlayback { setFlag("pause", false) }
     }
 
+    #if os(iOS)
+    func suspendVideoKeepAudio() {
+        setString("vid", "no")
+    }
+
+    func restoreMetalVideo(resumePlayback: Bool, inForeground: Bool) {
+        stopPiPRendering(restoreMetal: inForeground, resumePlayback: resumePlayback)
+    }
+    #endif
+
     func seek(to seconds: Double) {
         lock.lock()
         reachedEOF = false
@@ -274,10 +287,19 @@ final class MPVSession: @unchecked Sendable {
         onWake = nil
         lock.unlock()
         mpv_set_wakeup_callback(ctx, nil, nil)
+        #if os(iOS)
+        // render.h requires freeing mpv_render_context before mpv_terminate_destroy.
+        pipBridge.teardown { [queue, metalLayer] in
+            queue.async {
+                withExtendedLifetime(metalLayer) { mpv_terminate_destroy(ctx) }
+            }
+        }
+        #else
         // mpv holds an unretained window pointer until the GPU shuts down.
         queue.async { [metalLayer] in
             withExtendedLifetime(metalLayer) { mpv_terminate_destroy(ctx) }
         }
+        #endif
     }
 
     private func command(_ args: [String], seekID: UInt64? = nil) {
@@ -353,7 +375,7 @@ final class MPVSession: @unchecked Sendable {
         }
     }
 
-    private func currentHandle() -> OpaquePointer? {
+    func currentHandle() -> OpaquePointer? {
         lock.lock()
         defer { lock.unlock() }
         return destroyed ? nil : handle

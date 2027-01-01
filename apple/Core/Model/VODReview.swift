@@ -1,6 +1,64 @@
 #if DEBUG && targetEnvironment(simulator) && canImport(Libmpv)
 import Foundation
 
+extension Playback {
+    func startSimulatorLocalVOD(resume: Double, session: UUID) async throws -> Bool {
+        guard ProcessInfo.processInfo.arguments.contains("--verba-review-local-vod") else { return false }
+        let directory = URL.cachesDirectory.appendingPathComponent("vod")
+        let hasDual = FileManager.default.fileExists(atPath: directory.appendingPathComponent("vi-only.mp4").path)
+            && FileManager.default.fileExists(atPath: directory.appendingPathComponent("au-only.mp4").path)
+        guard hasDual || FileManager.default.fileExists(atPath: directory.appendingPathComponent("movie.mp4").path) else {
+            throw VerbaError("缺少模拟器本地测试媒体（Caches/vod）。")
+        }
+        let server = try PlaylistServer { name in
+            guard ["movie.mp4", "vi-only.mp4", "au-only.mp4"].contains(name) else { throw StreamFault.missing }
+            return try Data(contentsOf: directory.appendingPathComponent(name))
+        }
+        let base = try await server.start().deletingLastPathComponent()
+        let pair = DirectMediaPair(
+            video: base.appendingPathComponent(hasDual ? "vi-only.mp4" : "movie.mp4"),
+            audio: hasDual ? base.appendingPathComponent("au-only.mp4") : nil,
+            userAgent: "SimulatorLocalVOD",
+            height: 720, hdr: false, width: 1280, bitrate: 2_400_000, codec: "avc1", fps: 24, audioLanguage: "English"
+        )
+        let localMovie = try Movie([
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": [
+                "videoId": clip.id,
+                "lengthSeconds": "36",
+                "shortDescription": "0:00 Intro\n0:12 Middle section\n0:24 Final section",
+            ],
+            "streamingData": ["hlsManifestUrl": "https://test.googlevideo.com/mux.m3u8"],
+        ])
+        movie = localMovie
+        description = localMovie.details.str("shortDescription")
+        chapters = Self.parseChapters(description, duration: 36)
+        tracks = ["English"]
+        source = "All right, so here we are in front of the elephants."
+        translation = "好的，现在我们来到了大象展区前面"
+        captionDebug = CaptionDebugInfo(
+            "当前显示精校字幕 · 来自自动英文字幕",
+            "本段已精校到视频 00:36 处",
+            progress: "已翻译 18/18 条　已核对 18 条　修订 4 条"
+        )
+        try await startVOD(.file(pair, [720, 360], ["English"], "English"), media: localMovie,
+                           resume: resume, session: session, service: service)
+        SimulatorVODHost.retain(server, for: session)
+        return true
+    }
+}
+
+private enum SimulatorVODHost {
+    private static let lock = NSLock()
+    private static var servers = [UUID: PlaylistServer]()
+    static func retain(_ server: PlaylistServer, for id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (_, old) in servers { old.stop() }
+        servers = [id: server]
+    }
+}
+
 extension VerbaModel {
     /// Exercise the actual libmpv display layer and decoded clocks against silent local media.
     func reviewVOD() async {

@@ -241,6 +241,10 @@ final class VerbaModel: ObservableObject {
         let session = Playback(clip: clip, prefs: prefs, profile: profile)
         player = session
         active = clip
+        #if os(iOS)
+        MobileMediaSession.shared.onNextTrack = { [weak self] in self?.next() }
+        MobileMediaSession.shared.onPreviousTrack = { [weak self] in self?.previous() }
+        #endif
         lastSave = .distantPast
         session.onProgress = { [weak self, weak session] in
             guard let self, session === self.player, Date().timeIntervalSince(self.lastSave) >= 10 else { return }
@@ -300,7 +304,14 @@ final class VerbaModel: ObservableObject {
             viewing.remember(player.related, after: active.id)
             Store.save("viewing." + owner, viewing)
         }
-        player.stop()
+        player.stop(deactivateSession: refresh)
+        #if os(iOS)
+        if refresh {
+            MobileMediaSession.shared.onNextTrack = nil
+            MobileMediaSession.shared.onPreviousTrack = nil
+            MobileMediaSession.shared.detach()
+        }
+        #endif
         self.player = nil
         active = nil
         incognito = false

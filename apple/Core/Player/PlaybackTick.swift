@@ -45,7 +45,7 @@ extension Playback {
             if playing != advancing { playing = advancing }
             if loading != waiting { loading = waiting }
             let fraction = !waiting || seconds <= 0
-                ? nil : min(1, seconds / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
+                ? nil : min(1, seconds / ((firstFrame ? 5 : 1.25) * max(0.1, effectiveSpeed)))
             if progress != fraction { progress = fraction }
             if !intended || snap.paused { stall = Date() }
             if now - lastStatsTime >= 1, let sample = relay?.sample {
@@ -98,7 +98,7 @@ extension Playback {
                 lastReserveUpdate = now
                 let epoch = seekEpoch
                 let snapshot = await stream.store.update(epoch: epoch, position: position, loaded: seconds,
-                    speed: preferences.speed, active: intended && !locating && navigation.pending == nil,
+                    speed: effectiveSpeed, active: intended && !locating && navigation.pending == nil,
                     automatic: preferences.quality == 0)
                 guard !Task.isCancelled, mpv === engine, epoch == seekEpoch else { return }
                 if let snapshot { considerLowerQuality(snapshot, for: stream) }
@@ -137,6 +137,9 @@ extension Playback {
                 show("已跳过赞助内容")
             }
             renderCaptions()
+            #if os(iOS)
+            MobileMediaSession.shared.publishNowPlaying(for: self)
+            #endif
             return
         }
         #endif
@@ -198,7 +201,7 @@ extension Playback {
         loading = !firstFrame || (intended && av.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         progress =
             movie?.live == true || buffered <= 0
-            ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, preferences.speed)))
+            ? nil : min(1, buffered / ((firstFrame ? 5 : 1.25) * max(0.1, effectiveSpeed)))
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastStatsTime >= 1 {
             var updated = PlaybackStats()
@@ -257,6 +260,9 @@ extension Playback {
             show("已跳过赞助内容")
         }
         renderCaptions()
+        #if os(iOS)
+        MobileMediaSession.shared.publishNowPlaying(for: self)
+        #endif
     }
 
 }

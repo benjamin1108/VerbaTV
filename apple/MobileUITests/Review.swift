@@ -455,4 +455,311 @@ final class HomeReview: XCTestCase {
         XCTAssertFalse(app.buttons["expand.subscriptions"].firstMatch.exists)
     }
 }
+
+/// Frozen acceptance suite for iOS/iPadOS native mobile interaction & background playback.
+/// Do not weaken or alter assertions to manufacture a pass.
+final class MobileInteractionAcceptance: XCTestCase {
+    private let app = XCUIApplication(bundleIdentifier: "dev.luma.verba.mobile")
+    private var hero: XCUIElement { app.buttons["home.featured"].firstMatch }
+    private var allUploads: XCUIElement { app.buttons["expand.recent-uploads"].firstMatch }
+    private var slider: XCUIElement { app.sliders["播放位置"].firstMatch }
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
+    }
+
+    private func launchHome() {
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "--verba-review-home", "--verba-review-local-vod"]
+        app.launch()
+        XCTAssertTrue(hero.waitForExistence(timeout: 20))
+    }
+
+    private func attachShot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func parseSeconds(_ text: String) -> Double? {
+        let head = text.components(separatedBy: "/").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? text
+        let parts = head.split(separator: ":").compactMap { Double($0) }
+        guard !parts.isEmpty else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1 }
+    }
+
+    private func leftEdgeSwipe() {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.012, dy: 0.52))
+        let finish = app.coordinate(withNormalizedOffset: CGVector(dx: 0.76, dy: 0.52))
+        start.press(forDuration: 0.04, thenDragTo: finish)
+    }
+
+    private func openHeroAndWaitFirstFrame() {
+        hero.tap()
+        XCTAssertTrue(slider.waitForExistence(timeout: 24))
+        let playingMark = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "0:(0[1-9]|1[0-9])")).firstMatch
+        XCTAssertTrue(playingMark.waitForExistence(timeout: 10))
+    }
+
+    func testCaptionDebugAndControlsNeverOverlap() {
+        launchHome()
+        openHeroAndWaitFirstFrame()
+        let pause = app.buttons["暂停"].firstMatch
+        if pause.exists && pause.isHittable { pause.tap() }
+        let play = app.buttons["播放"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+
+        let debugBtn = app.buttons["player.captionDebug"].firstMatch
+        XCTAssertTrue(debugBtn.waitForExistence(timeout: 4))
+        XCTAssertGreaterThanOrEqual(debugBtn.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(debugBtn.frame.height, 43.5)
+        debugBtn.tap()
+
+        let debugOverlay = app.descendants(matching: .any)["player.captionDebugOverlay"].firstMatch
+        XCTAssertTrue(debugOverlay.waitForExistence(timeout: 4))
+        attachShot("portrait-caption-debug-controls")
+
+        let backSkip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '后退'")).firstMatch
+        let fwdSkip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '前进'")).firstMatch
+        for control in [play, backSkip, fwdSkip, slider, app.buttons["关闭播放器"].firstMatch, app.buttons["播放设置"].firstMatch] {
+            XCTAssertTrue(control.exists && control.isHittable, "Control not hittable: \(control)")
+            XCTAssertFalse(
+                debugOverlay.frame.insetBy(dx: 1, dy: 1).intersects(control.frame.insetBy(dx: 1, dy: 1)),
+                "Caption debug overlay \(debugOverlay.frame) overlaps control \(control) at \(control.frame)"
+            )
+        }
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(app.buttons["退出全屏"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(debugOverlay.waitForExistence(timeout: 4))
+        let playLandscape = app.buttons["播放"].firstMatch
+        XCTAssertTrue(playLandscape.waitForExistence(timeout: 4))
+        attachShot("landscape-caption-debug-controls")
+        for control in [playLandscape, backSkip, fwdSkip, slider, app.buttons["播放设置"].firstMatch] {
+            XCTAssertTrue(control.exists && control.isHittable)
+            XCTAssertFalse(
+                debugOverlay.frame.insetBy(dx: 1, dy: 1).intersects(control.frame.insetBy(dx: 1, dy: 1)),
+                "Landscape caption debug overlay \(debugOverlay.frame) overlaps control \(control) at \(control.frame)"
+            )
+        }
+    }
+
+    func testSingleTapReliablePlayerMenusAndBackgroundOptions() {
+        launchHome()
+        openHeroAndWaitFirstFrame()
+
+        // Single tap without retry loops must open Player Settings reliably, even while video clock ticks.
+        let gear = app.buttons["播放设置"].firstMatch
+        XCTAssertTrue(gear.waitForExistence(timeout: 4))
+        XCTAssertGreaterThanOrEqual(gear.frame.width, 43.5)
+        XCTAssertGreaterThanOrEqual(gear.frame.height, 43.5)
+        gear.tap()
+
+        let speedEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '播放速度'")).firstMatch
+        let bgEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '后台播放'")).firstMatch
+        let pipEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '画中画'")).firstMatch
+        XCTAssertTrue(speedEntry.waitForExistence(timeout: 3), "Single tap on 播放设置 did not open menu")
+        XCTAssertTrue(bgEntry.exists, "Missing explicit 后台播放 mode control in player settings")
+        XCTAssertTrue(pipEntry.waitForExistence(timeout: 5), "MPV VOD must expose real system PiP control")
+        attachShot("single-tap-player-settings")
+
+        speedEntry.tap()
+        let speed125 = app.buttons.matching(NSPredicate(format: "label CONTAINS '1.25×'")).firstMatch
+        XCTAssertTrue(speed125.waitForExistence(timeout: 3), "Single tap on 播放速度 did not open secondary speed options")
+        speed125.tap()
+
+        // Dismiss settings if still visible, then verify single-tap on 字幕与音轨.
+        let done = app.buttons["完成"].firstMatch
+        if done.exists && done.isHittable { done.tap() }
+
+        let tracks = app.buttons["字幕与音轨"].firstMatch
+        if !tracks.exists || !tracks.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16)).tap()
+        }
+        XCTAssertTrue(tracks.waitForExistence(timeout: 4))
+        tracks.tap()
+        let aiCaption = app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 双语字幕'")).firstMatch
+        XCTAssertTrue(aiCaption.waitForExistence(timeout: 3), "Single tap on 字幕与音轨 did not open tracks options")
+        let closeTracks = app.buttons["完成"].firstMatch
+        if closeTracks.exists && closeTracks.isHittable { closeTracks.tap() }
+    }
+
+    func testLongPressTemporary2xAndFullscreenBrightnessVolumeGestures() {
+        launchHome()
+        openHeroAndWaitFirstFrame()
+
+        // Seek near beginning and play at 1.0x; verify a 2.4s long-press accelerates real playback clock (~2x)
+        // and restores normal 1.0x speed immediately on release.
+        slider.adjust(toNormalizedSliderPosition: 0.05)
+        let playBtn = app.buttons["播放"].firstMatch
+        if playBtn.exists && playBtn.isHittable { playBtn.tap() }
+        let waitStart = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = self.slider.value as? String, let sec = self.parseSeconds(text) else { return false }
+            return sec >= 1 && sec <= 4
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [waitStart], timeout: 5), .completed)
+
+        let hud2x = app.descendants(matching: .any)["player.speedHoldHUD"].firstMatch
+        let stageHoldSpot = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.15))
+        let t0 = parseSeconds((slider.value as? String) ?? "") ?? 1
+        stageHoldSpot.press(forDuration: 2.4)
+        let t1 = parseSeconds((slider.value as? String) ?? "") ?? t0
+        XCTAssertGreaterThanOrEqual(t1 - t0, 3.2, "Long press did not accelerate real media playback to 2x (delta=\(t1 - t0)s)")
+        XCTAssertFalse(hud2x.exists, "Temporary 2x HUD must clear upon touch release")
+
+        // After release, verify speed returned to 1.0x (2.0s wall clock advances < 3.0s, not 4s+).
+        Thread.sleep(forTimeInterval: 1.8)
+        let t2 = parseSeconds((slider.value as? String) ?? "") ?? t1
+        XCTAssertLessThanOrEqual(t2 - t1, 2.9, "Playback speed did not restore after releasing long press (delta=\(t2 - t1)s)")
+
+        // Verify paused state never triggers 2x hold or starts playback.
+        let pause = app.buttons["暂停"].firstMatch
+        if !pause.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        }
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].firstMatch.waitForExistence(timeout: 4))
+        let pausedAt = parseSeconds((slider.value as? String) ?? "") ?? 0
+        stageHoldSpot.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["播放"].firstMatch.exists, "Long press while paused must not start playback")
+        XCTAssertEqual(parseSeconds((slider.value as? String) ?? "") ?? 0, pausedAt, accuracy: 0.5)
+
+        // Enter fullscreen and verify right-half vertical drag adjusts Volume WITHOUT exiting fullscreen,
+        // and left-half vertical drag adjusts Brightness WITHOUT exiting fullscreen.
+        XCUIDevice.shared.orientation = .landscapeRight
+        let exitFS = app.buttons["退出全屏"].firstMatch
+        XCTAssertTrue(exitFS.waitForExistence(timeout: 6))
+
+        let rightTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.30))
+        let rightBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.72))
+        rightTop.press(forDuration: 0.05, thenDragTo: rightBottom)
+        let gestureHUD = app.descendants(matching: .any)["player.gestureHUD"].firstMatch
+        XCTAssertTrue(gestureHUD.waitForExistence(timeout: 2), "Missing volume HUD on right-half vertical drag")
+        XCTAssertTrue(gestureHUD.label.contains("音量"), "Expected Volume HUD on right half, got: \(gestureHUD.label)")
+        attachShot("fullscreen-volume-hud")
+        if !exitFS.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(exitFS.waitForExistence(timeout: 3), "Downward vertical drag on right half accidentally exited fullscreen")
+
+        let leftBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.72))
+        let leftTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.30))
+        leftBottom.press(forDuration: 0.05, thenDragTo: leftTop)
+        XCTAssertTrue(gestureHUD.waitForExistence(timeout: 2), "Missing brightness HUD on left-half vertical drag")
+        XCTAssertTrue(gestureHUD.label.contains("亮度"), "Expected Brightness HUD on left half, got: \(gestureHUD.label)")
+        attachShot("fullscreen-brightness-hud")
+    }
+
+    func testNativeLeftEdgeSwipeBackAcrossPagesAndPlayer() {
+        launchHome()
+
+        // 1. Secondary browse shelf ("查看全部") -> left-edge swipe back to Home.
+        XCTAssertTrue(allUploads.waitForExistence(timeout: 8))
+        allUploads.tap()
+        let grid = app.scrollViews["home.expanded"].firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 6))
+        leftEdgeSwipe()
+        XCTAssertTrue(hero.waitForExistence(timeout: 6), "Left-edge swipe did not pop expanded shelf")
+
+        // 2. Settings -> Secondary subpage ("管理栏目和启动项") -> left-edge swipe pops subpage -> left-edge swipe closes Settings.
+        app.buttons["设置"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["设置"].firstMatch.waitForExistence(timeout: 6))
+        let manage = app.buttons["管理栏目和启动项"].firstMatch
+        for _ in 0..<4 where !(manage.exists && manage.isHittable) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(manage.isHittable)
+        manage.tap()
+        XCTAssertTrue(app.navigationBars["管理栏目"].firstMatch.waitForExistence(timeout: 6))
+        leftEdgeSwipe()
+        XCTAssertTrue(app.navigationBars["设置"].firstMatch.waitForExistence(timeout: 6), "Left-edge swipe did not pop secondary settings page")
+        leftEdgeSwipe()
+        XCTAssertTrue(hero.waitForExistence(timeout: 6), "Left-edge swipe did not dismiss root settings page")
+
+        // 3. Player: seek to mid-video, enter fullscreen -> left-edge swipe exits fullscreen -> left-edge swipe closes player & saves bookmark.
+        openHeroAndWaitFirstFrame()
+        let pause = app.buttons["暂停"].firstMatch
+        if pause.exists && pause.isHittable { pause.tap() }
+        slider.adjust(toNormalizedSliderPosition: 0.45)
+        let waitSeek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = self.slider.value as? String, let sec = self.parseSeconds(text) else { return false }
+            return sec >= 5
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [waitSeek], timeout: 5), .completed)
+
+        app.buttons["全屏"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["退出全屏"].firstMatch.waitForExistence(timeout: 6))
+        leftEdgeSwipe()
+        XCTAssertTrue(app.buttons["全屏"].firstMatch.waitForExistence(timeout: 6), "Left-edge swipe in fullscreen should exit fullscreen to inline player")
+        XCTAssertTrue(slider.exists, "Exiting fullscreen via left-edge swipe must not close player or lose session")
+
+        leftEdgeSwipe()
+        XCTAssertTrue(hero.waitForExistence(timeout: 6), "Left-edge swipe in inline player should close player back to Home")
+        XCTAssertFalse(slider.exists)
+        XCTAssertEqual(app.state, .runningForeground)
+
+        // Re-open same clip and verify bookmark progress was saved (>= 4s), not lost!
+        hero.tap()
+        XCTAssertTrue(slider.waitForExistence(timeout: 24))
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = self.slider.value as? String, let sec = self.parseSeconds(text) else { return false }
+            return sec >= 4
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed)
+    }
+
+    func testBackgroundPlaybackContinuesAndRestoresProgress() {
+        launchHome()
+        openHeroAndWaitFirstFrame()
+
+        // Configure background mode to 仅后台音频 for deterministic simulator clock progression check.
+        let gear = app.buttons["播放设置"].firstMatch
+        if !gear.exists || !gear.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16)).tap()
+        }
+        XCTAssertTrue(gear.waitForExistence(timeout: 4))
+        gear.tap()
+        let bgEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '后台播放'")).firstMatch
+        XCTAssertTrue(bgEntry.waitForExistence(timeout: 3))
+        bgEntry.tap()
+        let audioOnly = app.buttons.matching(NSPredicate(format: "label CONTAINS '仅后台音频'")).firstMatch
+        XCTAssertTrue(audioOnly.waitForExistence(timeout: 3))
+        audioOnly.tap()
+        let done = app.buttons["完成"].firstMatch
+        if done.exists && done.isHittable { done.tap() }
+
+        slider.adjust(toNormalizedSliderPosition: 0.1)
+        let play = app.buttons["播放"].firstMatch
+        if play.exists && play.isHittable { play.tap() }
+        let waitPlaying = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = self.slider.value as? String, let sec = self.parseSeconds(text) else { return false }
+            return sec >= 1 && sec <= 8
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [waitPlaying], timeout: 6), .completed)
+        let before = parseSeconds((slider.value as? String) ?? "") ?? 0
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 6))
+        Thread.sleep(forTimeInterval: 2.6)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 6))
+        XCTAssertTrue(slider.waitForExistence(timeout: 6))
+
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = self.slider.value as? String, let after = self.parseSeconds(text) else { return false }
+            return after >= before + 1.2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 4), .completed, "Playback did not continue advancing while in background")
+        attachShot("resumed-from-background")
+    }
+}
 #endif

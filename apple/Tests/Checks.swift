@@ -417,5 +417,6 @@ struct Checks {
         await browseSession()
         try pairing()
         try reading()
+        try mobileInteractions()
     }
 }

@@ -13,6 +13,11 @@ struct MobileSettings: View {
                 Button("AI 双语字幕", systemImage: "sparkles") { studio = true }
             }
             Section("播放器") {
+                Picker("后台播放", selection: $model.prefs.backgroundPlayback) {
+                    ForEach(BackgroundPlaybackMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
                 Toggle("自动播放下一个视频", isOn: $model.prefs.autoplay)
                 Toggle("单条循环", isOn: $model.prefs.loop)
                 option("播放速度", $model.prefs.speed, SettingOptions.speeds, SettingOptions.speed)

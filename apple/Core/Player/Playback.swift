@@ -38,7 +38,19 @@ import UIKit
     @Published private(set) var declinedChapter: Double?
     @Published private(set) var officialJump: ChapterNavigation.Request?
     private(set) var officialStart: Double?
+    @Published var temporarySpeedState = TemporarySpeedState()
+    @Published var isPiPActive = false
+    @Published var isPiPPossible = false
+    @Published var isBackgroundAudioOnly = false
+    var mobileLifecycleTokens = [NSObjectProtocol]()
     #endif
+    var effectiveSpeed: Double {
+        #if os(iOS)
+        return temporarySpeedState.effectiveSpeed(base: preferences.speed)
+        #else
+        return preferences.speed
+        #endif
+    }
     @Published var playing = false
     @Published var loading = true
     @Published var firstFrame = false {
@@ -67,7 +79,7 @@ import UIKit
     @Published var audio = [String]()
     var onEnd: (() -> Void)?
     var onProgress: (() -> Void)?
-    var preferences: Preferences
+    @Published var preferences: Preferences
     private var profile: Profile
     var stream: LocalStream?
     var movie: Movie?
@@ -105,7 +117,7 @@ import UIKit
     @Published var showCaptionDebug = false {
         didSet { updateCaptionDebug() }
     }
-    @Published private(set) var captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
+    @Published var captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
     @Published var stats = PlaybackStats()
     var qualitySummary: String { stats.quality }
     var lastStatsTime = 0.0
@@ -178,6 +190,9 @@ import UIKit
         prepare = Task { [weak self] in
             guard let self else { return }
             do {
+                #if DEBUG && targetEnvironment(simulator) && canImport(Libmpv)
+                if try await startSimulatorLocalVOD(resume: resume, session: session) { return }
+                #endif
                 #if STREAM_LAB
                 let media = try await Lab.movie(yt, id: clip.id)
                 #else
@@ -265,10 +280,13 @@ import UIKit
         engine.load(
             pair: pair,
             startAt: startPosition,
-            speed: preferences.speed,
+            speed: effectiveSpeed,
             muted: isMuted,
             play: intended
         )
+        #if os(iOS)
+        installMobileLifecycleObservers()
+        #else
         let bg = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -283,6 +301,7 @@ import UIKit
             }
         }
         bgTokens = [bg, fg]
+        #endif
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
@@ -300,6 +319,9 @@ import UIKit
         }
         diagnostics.record(.attached)
         av.replaceCurrentItem(with: item)
+        #if os(iOS)
+        installMobileLifecycleObservers()
+        #endif
         observe(item)
     }
 
@@ -463,24 +485,39 @@ import UIKit
     }
     func resume() {
         intended = true
+        #if os(iOS)
+        MobileMediaSession.shared.configureAudioSession()
+        #endif
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         if let mpv {
-            mpv.setSpeed(preferences.speed)
+            mpv.setSpeed(effectiveSpeed)
             mpv.setPaused(false)
+            #if os(iOS)
+            MobileMediaSession.shared.publishNowPlaying(for: self, force: true)
+            #endif
             return
         }
         #endif
-        av.playImmediately(atRate: Float(preferences.speed))
+        av.playImmediately(atRate: Float(effectiveSpeed))
+        #if os(iOS)
+        MobileMediaSession.shared.publishNowPlaying(for: self, force: true)
+        #endif
     }
     func toggle() {
         if intended {
             adaptation.cancel()
+            #if os(iOS)
+            _ = temporarySpeedState.deactivate()
+            #endif
             intended = false
             #if canImport(Libmpv) && (os(iOS) || os(tvOS))
             mpv?.setPaused(true)
             #endif
             av.pause()
             playing = false
+            #if os(iOS)
+            MobileMediaSession.shared.publishNowPlaying(for: self, force: true)
+            #endif
         } else {
             resume()
         }
@@ -696,14 +733,20 @@ import UIKit
 
     func setSpeed(_ speed: Double) {
         adaptation.cancel()
+        #if os(iOS)
+        _ = temporarySpeedState.deactivate()
+        #endif
         preferences.speed = max(0.25, min(speed, 4))
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        mpv?.setSpeed(preferences.speed)
+        mpv?.setSpeed(effectiveSpeed)
         #endif
         if let store = stream?.store {
-            Task { [rate = preferences.speed] in await store.setPlaybackRate(rate) }
+            Task { [rate = effectiveSpeed] in await store.setPlaybackRate(rate) }
         }
         if intended { resume() }
+        #if os(iOS)
+        MobileMediaSession.shared.publishNowPlaying(for: self, force: true)
+        #endif
     }
     func setQuality(_ height: Int) {
         preferences.quality = height
@@ -791,12 +834,12 @@ import UIKit
     func renderCaptions() {
         guard let clock = captionClock else { return }
         let ms = captionPositionMs()
-        let frame = clock.read(ms, speed: preferences.speed)
+        let frame = clock.read(ms, speed: effectiveSpeed)
         if source != frame.0 { source = frame.0 }
         if translation != frame.1 { translation = frame.1 }
         updateCaptionDebug()
         if let message = clock.notice(), !showCaptionDebug { show(message) }
-        clock.armWake(positionMs: ms, speed: preferences.speed, playing: playing && !loading) { [weak self] in
+        clock.armWake(positionMs: ms, speed: effectiveSpeed, playing: playing && !loading) { [weak self] in
             self?.renderCaptions()
         }
     }
@@ -833,6 +876,11 @@ import UIKit
                                      audioItag: alternate.store.spec.audio.itag)
             #endif
             ready.setMuted(isMuted)
+            #if os(iOS)
+            if UIApplication.shared.applicationState == .background && !isPiPActive {
+                ready.suspendVideoKeepAudio()
+            }
+            #endif
             ready.setPaused(false)
             stall = Date()
             engine.shutdown()
@@ -859,6 +907,13 @@ import UIKit
             NotificationCenter.default.removeObserver(endToken)
             self.endToken = nil
         }
+        #if os(iOS)
+        _ = temporarySpeedState.deactivate()
+        isBackgroundAudioOnly = false
+        isPiPActive = false
+        isPiPPossible = false
+        removeMobileLifecycleObservers()
+        #endif
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
         for token in bgTokens {
             NotificationCenter.default.removeObserver(token)
@@ -878,9 +933,14 @@ import UIKit
         captionDebug = CaptionDebugInfo("AI 字幕", "加载中")
         movie = nil
     }
-    func stop() {
+    func stop(deactivateSession: Bool = true) {
         diagnostics.record(.stopped, position: position, buffered: buffered)
         disconnect()
+        #if os(iOS)
+        if deactivateSession {
+            MobileMediaSession.shared.detach(self)
+        }
+        #endif
         onProgress = nil
         onEnd = nil
     }

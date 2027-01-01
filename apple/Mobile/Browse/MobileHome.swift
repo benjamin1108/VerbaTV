@@ -44,6 +44,23 @@ struct MobileHome: View {
             }
         }
         .foregroundStyle(Color.snow)
+        .mobileEdgeBack(
+            enabled: panel == nil && model.active == nil && (browse.expanded != nil || browse.canGoBack),
+            prefersNavigationPop: false
+        ) {
+            switch MobileBackNavigation.homeAction(
+                hasExpandedShelf: browse.expanded != nil,
+                canGoBack: browse.canGoBack,
+                hasActiveModal: panel != nil || model.active != nil
+            ) {
+            case .popExpandedShelf:
+                browse.expanded = nil
+            case .popBrowseRoute:
+                browse.back()
+            default:
+                break
+            }
+        }
         .task(id: browse.revision) { await load() }
         .onChange(of: model.accountRevision) { _, _ in browse.refresh() }
         .onChange(of: phase) { _, value in
