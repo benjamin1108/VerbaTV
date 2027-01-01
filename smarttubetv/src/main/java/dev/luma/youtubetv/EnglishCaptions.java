@@ -264,6 +264,12 @@ final class EnglishCaptions {
             long start = vttTime(m.group(1)), end = vttTime(m.group(2));
             StringBuilder text = new StringBuilder();
             String lastLine = "";
+            // The first rolling VTT screen can have a space-only top line.
+            // Its second line contains real word times. A truly empty line ends the cue.
+            if (asr) {
+                while (i + 1 < rows.length && !rows[i + 1].isEmpty() && rows[i + 1].trim().isEmpty()) i++;
+                if (i + 1 < rows.length && TIMING.matcher(rows[i + 1].trim()).matches()) continue;
+            }
             while (++i < rows.length && !rows[i].trim().isEmpty()) {
                 String line = MARKUP.matcher(rows[i]).replaceAll("").trim();
                 if (asr && text.length() == 0 && line.equals(previousLine)

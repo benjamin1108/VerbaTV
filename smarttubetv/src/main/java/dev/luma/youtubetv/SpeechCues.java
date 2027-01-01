@@ -78,7 +78,9 @@ final class SpeechCues {
             long gap = cue.startMs - lastEnd;
             if (speaker || sound || gap >= 740) flush(sentence, output, anchors, asr);
             if (asr) {
-                if (speaker || sound || gap < -100 || gap > 100) recent.setLength(0);
+                // A sound still separates screens, but belongs to the raw rolling window.
+                // Keep it for exact comparison only. A later timed repetition is real speech.
+                if (speaker || gap < -100 || gap > 100) recent.setLength(0);
                 if (!speaker && !sound && cue.endMs - cue.startMs <= 80 && text.indexOf(' ') > 0
                         && repeatsTail(recent, text)) {
                     removed++;
@@ -103,13 +105,13 @@ final class SpeechCues {
             lastEnd = cue.endMs;
             previous = sound ? "" : fullWindow;
             if (text.isEmpty()) continue;
-            if (sound) {
-                output.add(new CaptionCue(cue.startMs, cue.endMs, text));
-                continue;
-            }
             if (asr) {
                 recent.append(' ').append(text);
                 if (recent.length() > 512) recent.delete(0, recent.length() - 256);
+            }
+            if (sound) {
+                output.add(new CaptionCue(cue.startMs, cue.endMs, text));
+                continue;
             }
             // Preserve each timed speech fragment. Interpolate only inside fragments without word times.
             long duration = cue.endMs - cue.startMs;
