@@ -1082,6 +1082,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public void setPositionMs(long positionMs) {
         mExoPlayerController.setPositionMs(positionMs);
+        if (mCaptions != null) mCaptions.poke();
     }
 
     @Override
@@ -1097,6 +1098,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public void setPlayWhenReady(boolean play) {
         mExoPlayerController.setPlayWhenReady(play);
+        if (mCaptions != null) mCaptions.poke();
     }
 
     @Override

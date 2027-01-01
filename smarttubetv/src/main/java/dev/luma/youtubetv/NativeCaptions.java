@@ -89,11 +89,18 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
 
     @Override public void onAccountChanged(Account account) {
         ui.post(() -> {
+            CaptionReviewQueue.shared(app).onAccountOrSettingsChanged();
             if (resumed && source != null) {
                 deactivate();
                 reload(false);
             }
         });
+    }
+
+    public void poke() {
+        if (!resumed || source == null || !active || !sessionVisible || style == null) return;
+        ui.removeCallbacks(tick);
+        render();
     }
 
     public boolean hasAiCaptions() {
@@ -190,7 +197,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         resumed = false;
         renderDebug();
         hideBanner();
-        translator.pause();
+        translator.pause(active && sessionVisible);
         generation++;
         ui.removeCallbacks(tick);
         if (request != null) request.cancel(true);
@@ -406,9 +413,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
     private void render() {
         if (!resumed || source == null || !active || !sessionVisible || style == null) return;
         long now = player.getPositionMs();
+        boolean playing = player.isPlaying();
+        float speed = player.getSpeed();
+        long delay = 100L;
         if (now >= 0) {
-            CaptionTranslator.Frame frame = translator.displayAt(now, player.getSpeed(), captionLayout,
-                    player.getPlayWhenReady() && !player.isPlaying());
+            CaptionTranslator.Frame frame = translator.displayAt(now, speed, captionLayout,
+                    player.getPlayWhenReady() && !playing);
+            delay = translator.nextWakeMs(now, speed, playing);
             boolean hasTranslation = !frame.translation.isEmpty();
             setText(english, bilingual || !hasTranslation ? frame.source : "");
             // Only a structurally multi-voice source may request extra rows.
@@ -436,7 +447,7 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         } else {
             overlay.setVisibility(View.GONE);
         }
-        ui.postDelayed(tick, 100);
+        ui.postDelayed(tick, delay);
     }
 
     private double layoutPenalty(String source, String text) {

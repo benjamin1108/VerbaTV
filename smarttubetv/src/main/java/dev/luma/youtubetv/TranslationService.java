@@ -30,7 +30,6 @@ final class TranslationService {
     Sink preview;
     private final boolean recovering;
     BitSet separate;
-    private boolean compactAttempt;
 
     TranslationService() { this(null); }
     TranslationService(List<CaptionCue> cues) { this(cues,false); }
@@ -98,6 +97,18 @@ final class TranslationService {
         return encode(s, instructions, input.toString());
     }
 
+    private static int countEditableIds(String input) {
+        int tag = input.lastIndexOf("\n可改编号 [");
+        if (tag < 0) return 0;
+        int close = input.indexOf(']', tag);
+        if (close <= tag + 7) return 0;
+        String list = input.substring(tag + 7, close).trim();
+        if (list.isEmpty()) return 0;
+        int commas = 0;
+        for (int i = 0; i < list.length(); i++) if (list.charAt(i) == ',') commas++;
+        return commas + 1;
+    }
+
     private byte[] encode(TranslationSettings s, String instructions, String input) throws JSONException {
         JSONObject body = new JSONObject();
         if (s.provider == TranslationSettings.Provider.GEMINI) {
@@ -117,8 +128,15 @@ final class TranslationService {
             // translation streaming and limit deliberation to a few marked lines.
             if (s.provider == TranslationSettings.Provider.DASHSCOPE_CN
                     && s.model.equals("deepseek-v4.1-flash-1214")) {
-                if (CaptionRepairs.CORRECT.equals(instructions))
-                    body.put("enable_thinking",true).put("max_tokens",12288);
+                if (CaptionRepairs.CORRECT.equals(instructions)) {
+                    if (countEditableIds(input) > 2) {
+                        body.put("enable_thinking", false)
+                                .put("response_format", new JSONObject().put("type", "json_object"))
+                                .put("max_tokens", 4096);
+                    } else {
+                        body.put("enable_thinking", true).put("max_tokens", 4096);
+                    }
+                }
                 if (CaptionRepairs.AUDIT.equals(instructions) || CaptionChoices.CHECK.equals(instructions)
                         || CaptionLinks.CONFIRM.equals(instructions))
                     body.put("response_format",new JSONObject().put("type","json_object")).put("max_tokens",4096);
@@ -222,7 +240,11 @@ final class TranslationService {
             while (parts.ready() < parts.size()) {
                 String input = parts.input();
                 nextPart(s);
-                parts.take(correct(s,input));
+                String reply = correct(s,input);
+                if (parts.size() > 1 && parts.shouldSkipSubBatch(reply)) {
+                    reply = parts.skipCurrentJson();
+                }
+                parts.take(reply);
             }
             return parts.finish();
         }
@@ -249,11 +271,10 @@ final class TranslationService {
         try {
             return document(s,CaptionRepairs.CORRECT,input);
         } catch (EmptyBudget limit) {
-            // Nothing was generated for the viewer. Once per track, allow a new
-            // bounded request for exactly the same confirmed IDs and revision.
-            if (compactAttempt || s.provider != TranslationSettings.Provider.DASHSCOPE_CN
+            // Nothing was generated for the viewer. Allow one non-thinking
+            // bounded fallback for this confirmed sub-request and revision.
+            if (s.provider != TranslationSettings.Provider.DASHSCOPE_CN
                     || !s.model.equals("deepseek-v4.1-flash-1214")) throw limit;
-            compactAttempt=true;
             if (trace!=null) trace.retryReason="length_no_content";
             nextPart(s);
             Response fresh=new Response(null);
@@ -261,7 +282,7 @@ final class TranslationService {
                 JSONObject body=new JSONObject(new String(encode(s,CaptionRepairs.CORRECT,input),StandardCharsets.UTF_8));
                 body.put("enable_thinking",false).put("max_tokens",4096);
                 body.put("response_format",new JSONObject().put("type","json_object"));
-                send(s,body.toString().getBytes(StandardCharsets.UTF_8),fresh);
+                sendWithRetry(s,body.toString().getBytes(StandardCharsets.UTF_8),fresh,45000);
             } catch (JSONException malformed) { throw new IOException("精校请求格式错误。"); }
             check(s);
             s.requireCurrent();
@@ -271,19 +292,60 @@ final class TranslationService {
     }
 
     private String document(TranslationSettings s,String instructions,String input) throws IOException {
-        Response reply = new Response(null);
+        int readTimeoutMs = CaptionRepairs.CORRECT.equals(instructions) ? 60000 : 45000;
+        byte[] payload;
         try {
-            send(s, encode(s, instructions, input), reply);
+            payload = encode(s, instructions, input);
         } catch (JSONException malformed) {
             throw new IOException("精校请求格式错误。");
         }
+        Response reply = sendDocumentWithRetry(s, payload, readTimeoutMs);
         check(s);
         s.requireCurrent();
         if (!reply.finished) throw new IncompleteReply();
         return reply.document.toString();
     }
 
+    private static boolean isTransientSocketFailure(IOException e) {
+        return e instanceof java.net.SocketTimeoutException
+                || e instanceof java.net.SocketException
+                || e instanceof javax.net.ssl.SSLException;
+    }
+
+    private Response sendDocumentWithRetry(TranslationSettings s, byte[] payload, int readTimeoutMs) throws IOException {
+        Response first = new Response(null);
+        try {
+            send(s, payload, first, readTimeoutMs);
+            return first;
+        } catch (IOException e) {
+            if (cancelled || Thread.currentThread().isInterrupted() || s.superseded() || !isTransientSocketFailure(e))
+                throw e;
+            if (trace != null) trace.retryReason = e.getClass().getSimpleName();
+            nextPart(s);
+            Response retry = new Response(null);
+            send(s, payload, retry, readTimeoutMs);
+            return retry;
+        }
+    }
+
+    private void sendWithRetry(TranslationSettings s, byte[] payload, Response target, int readTimeoutMs) throws IOException {
+        try {
+            send(s, payload, target, readTimeoutMs);
+        } catch (IOException e) {
+            if (cancelled || Thread.currentThread().isInterrupted() || s.superseded() || !isTransientSocketFailure(e)
+                    || target.document.length() > 0)
+                throw e;
+            if (trace != null) trace.retryReason = e.getClass().getSimpleName();
+            nextPart(s);
+            send(s, payload, target, readTimeoutMs);
+        }
+    }
+
     private void send(TranslationSettings s, byte[] request, Response response) throws IOException {
+        send(s, request, response, 90000);
+    }
+
+    private void send(TranslationSettings s, byte[] request, Response response, int readTimeoutMs) throws IOException {
         check(s);
         if (!s.isConfigured()) throw new IOException("请先设置翻译密钥并选择模型。");
         s.requireCurrent();
@@ -292,7 +354,7 @@ final class TranslationService {
         try {
             if (trace != null) trace.request = new String(request, StandardCharsets.UTF_8);
             call.setConnectTimeout(10000);
-            call.setReadTimeout(90000);
+            call.setReadTimeout(readTimeoutMs);
             call.setUseCaches(false);
             call.setInstanceFollowRedirects(false);
             call.setRequestMethod("POST");

@@ -43,11 +43,18 @@ public final class CaptionTranslator implements AutoCloseable {
     private final ExecutorService workers = Executors.newFixedThreadPool(PARALLEL);
     private final ExecutorService closer = Executors.newSingleThreadExecutor();
     private final File directory;
+    private final CaptionReviewQueue backgroundQueue;
     private Track track;
     private boolean paused, closed;
 
-    public CaptionTranslator(Context context) { this(new File(context.getCacheDir(), "ai-captions")); }
-    CaptionTranslator(File directory) { this.directory = directory; }
+    public CaptionTranslator(Context context) {
+        this(new File(context.getCacheDir(), "ai-captions"), CaptionReviewQueue.shared(context));
+    }
+    CaptionTranslator(File directory) { this(directory, null); }
+    CaptionTranslator(File directory, CaptionReviewQueue backgroundQueue) {
+        this.directory = directory;
+        this.backgroundQueue = backgroundQueue;
+    }
 
     public synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
                                       long durationMs) {
@@ -66,9 +73,26 @@ public final class CaptionTranslator implements AutoCloseable {
 
     synchronized void setTrack(String video, String kind, List<CaptionCue> cues, TranslationSettings settings,
                                long durationMs, List<CaptionCue> traceSource, String title, String channel) {
-        clear();
-        if (closed || cues == null || settings == null) return;
+        Track departing = track;
+        if (departing != null) {
+            cancelAll(departing);
+            if (departing.draftRequests + departing.reviewRequests > 0) {
+                LOG.info("stage=usage durationMs=" + departing.durationMs + " drafts=" + departing.draftRequests
+                        + " reviews=" + departing.reviewRequests + " reviewTargets=" + departing.reviewTargets
+                        + " failedRows=" + departing.reviewFailures + " approved=" + departing.reviewed);
+            }
+        }
+        track = null;
+        if (closed || cues == null || settings == null) {
+            syncBackgroundPriority();
+            if (!closed) handoffToBackground(departing);
+            return;
+        }
         Track t = track = new Track(cues, settings, durationMs, title, kind, video, channel);
+        syncBackgroundPriority();
+        if (departing != null && !video.equals(departing.video)) {
+            handoffToBackground(departing);
+        }
         if (!t.enabled || t.pending.isEmpty()) return;
         workers.execute(() -> {
             if (traceSource != null) t.trace = CaptionAudit.openTrace();
@@ -177,8 +201,57 @@ public final class CaptionTranslator implements AutoCloseable {
             }
         }
         t.shown = line;
+        syncBackgroundPriority();
         return new Frame(line == null ? "" : line.cue.text, line == null ? "" : line.text,
                 latest.status, latest.translatedCount, latest.totalCount);
+    }
+
+    synchronized long nextWakeMs(long positionMs, float speed, boolean playing) {
+        if (!playing || positionMs < 0) return 100L;
+        Track t = track;
+        if (t == null || t.cues.isEmpty()) return 100L;
+        float rate = speed > 0 && speed <= 8 ? speed : 1f;
+        long nearestMediaMs = Long.MAX_VALUE;
+        if (t.shown != null && t.shown.cue.endMs > positionMs) {
+            nearestMediaMs = Math.min(nearestMediaMs, t.shown.cue.endMs - positionMs);
+        }
+        int following = t.firstStartingAfter(positionMs);
+        if (following < t.cues.size()) {
+            long toStart = t.cues.get(following).startMs - positionMs;
+            if (toStart > 0) nearestMediaMs = Math.min(nearestMediaMs, toStart);
+        }
+        if (t.active >= 0 && t.cues.get(t.active).endMs > positionMs) {
+            nearestMediaMs = Math.min(nearestMediaMs, t.cues.get(t.active).endMs - positionMs);
+        }
+        long delay = 40L;
+        if (nearestMediaMs < Long.MAX_VALUE) {
+            long wallMs = Math.round(nearestMediaMs / rate);
+            delay = Math.min(delay, Math.max(8L, wallMs));
+        }
+        if (t.firstDeadline > 0) {
+            long toDeadline = t.firstDeadline - now();
+            if (toDeadline > 0) delay = Math.min(delay, Math.max(8L, toDeadline));
+        }
+        return Math.max(8L, Math.min(100L, delay));
+    }
+
+    private void syncBackgroundPriority() {
+        if (backgroundQueue == null) return;
+        Track t = track;
+        if (t == null || !t.enabled || paused || t.stopped || t.credentialsRejected) {
+            backgroundQueue.setForegroundState(t == null ? "" : t.settings.accountId, "", false);
+            return;
+        }
+        boolean busy = !t.pending.isEmpty() || t.running > 0 || (t.sparse && t.changes == null && !t.reviewStopped)
+                || (!t.sparse && t.settings.reviewEnabled && !t.reviewable.isEmpty() && !t.reviewStopped);
+        backgroundQueue.setForegroundState(t.settings.accountId, t.video, busy);
+    }
+
+    private void handoffToBackground(Track t) {
+        if (backgroundQueue == null || t == null || !t.enabled || !t.sparse || t.tooLong > 0
+                || t.changes != null || t.reviewStopped || t.stopped || t.credentialsRejected) return;
+        if (t.video == null || t.video.isEmpty() || t.cues.isEmpty()) return;
+        backgroundQueue.enqueue(new CaptionReviewQueue.Job(t.video, t.kind, t.cues, t.settings, t.title, t.channel));
     }
 
     // 播放器在暂停播放时也每 100 ms 调用；按单调时钟错开发送，与上一段何时返回无关。
@@ -211,6 +284,7 @@ public final class CaptionTranslator implements AutoCloseable {
             }
         }
         t.lastPosition = positionMs;
+        syncBackgroundPriority();
         String translated = current < 0 ? null : t.translations[current];
         return new Frame(current < 0 ? "" : t.cues.get(current).text, translated == null ? "" : translated,
                 t.status(), t.completed, t.cues.size());
@@ -764,24 +838,37 @@ public final class CaptionTranslator implements AutoCloseable {
         }
     }
 
-    synchronized void resume() { paused = false; }
-    synchronized void pause() {
+    synchronized void resume() {
+        paused = false;
+        syncBackgroundPriority();
+    }
+    synchronized void pause() { pause(false); }
+    synchronized void pause(boolean handoffBackground) {
         paused = true;
         if (track != null) {
             cancelAll(track);
         }
+        syncBackgroundPriority();
+        if (handoffBackground && track != null && !closed) {
+            handoffToBackground(track);
+        }
     }
 
     public synchronized void clear() {
-        if (track != null) {
-            cancelAll(track);
-            if (track.draftRequests + track.reviewRequests > 0) {
-                LOG.info("stage=usage durationMs=" + track.durationMs + " drafts=" + track.draftRequests
-                        + " reviews=" + track.reviewRequests + " reviewTargets=" + track.reviewTargets
-                        + " failedRows=" + track.reviewFailures + " approved=" + track.reviewed);
+        Track departing = track;
+        track = null;
+        if (departing != null) {
+            cancelAll(departing);
+            if (departing.draftRequests + departing.reviewRequests > 0) {
+                LOG.info("stage=usage durationMs=" + departing.durationMs + " drafts=" + departing.draftRequests
+                        + " reviews=" + departing.reviewRequests + " reviewTargets=" + departing.reviewTargets
+                        + " failedRows=" + departing.reviewFailures + " approved=" + departing.reviewed);
             }
         }
-        track = null;
+        syncBackgroundPriority();
+        if (departing != null && !closed) {
+            handoffToBackground(departing);
+        }
     }
 
     @Override public synchronized void close() {

@@ -201,9 +201,22 @@ final class CaptionReview {
 
     static boolean carriesNumber(String source) { return !numbers(source).isEmpty(); }
 
+    static boolean missingNegation(String source, String draft) {
+        return source != null && draft != null && NEGATIVE.matcher(source).find()
+                && HAN.matcher(draft).find() && !NEGATIVE_ZH.matcher(draft).find();
+    }
+
     static String numberHints(String source) {
         return new JSONArray(numbers(source)).toString();
     }
+
+    private static final Pattern ASR_THOUSAND = Pattern.compile("(?i)\\bth000\\b");
+    private static final Pattern ZH_NON_NUMERIC = Pattern.compile(
+            "一起|一样|一直|一些|一点|一定|一般|一旦|一切|一致|一会儿|唯一|统一|万一|乱七八糟|三番五次|百般|千方百计|十分(?!钟|鐘|之一)");
+    private static final Pattern MIXED_NUMBERS = Pattern.compile(
+            "(?i)(百分之\\s*)?(?:([-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)"
+            + "(?:\\s*(%|percent\\b|thousand\\b|million\\b|billion\\b|[万萬亿億]))?"
+            + "|([零〇一二两兩三四五六七八九十百千万萬亿億]+))");
 
     // A written month is a calendar fact. In Chinese it commonly becomes a digit;
     // compare month, day and year as a unit before checking the remaining quantities.
@@ -220,6 +233,7 @@ final class CaptionReview {
 
     static boolean sameNumbers(String source, String draft) {
         if (draft == null) return numbers(source).isEmpty();
+        String remEn = source, remZh = draft;
         if (HAN.matcher(draft).find()) {
             Matcher en=CALENDAR_EN.matcher(source);
             Matcher zh=CALENDAR_ZH.matcher(Normalizer.normalize(draft,Normalizer.Form.NFKC));
@@ -240,9 +254,170 @@ final class CaptionReview {
                 zh.appendReplacement(b," ");
                 found=true;
             }
-            if (found) return !zh.find() && numbers(en.appendTail(a).toString()).equals(numbers(zh.appendTail(b).toString()));
+            if (found) {
+                if (zh.find()) return false;
+                remEn = en.appendTail(a).toString();
+                remZh = zh.appendTail(b).toString();
+            }
         }
-        return numbers(source).equals(numbers(draft));
+        List<String> enNums = numbers(remEn), zhNums = numbers(remZh);
+        if (enNums.equals(zhNums)) return true;
+        if (!enNums.isEmpty() && zhNums.size() < enNums.size() && HAN.matcher(remZh).find()) {
+            List<String> enWords = englishWordNumbers(remEn);
+            return matchesWithChineseNumerals(enNums, enWords, numbersWithChinese(remZh, false))
+                    || (enNums.contains("1") || enWords.contains("1"))
+                    && matchesWithChineseNumerals(enNums, enWords, numbersWithChinese(remZh, true));
+        }
+        return false;
+    }
+
+    private static final Pattern EN_WORD_NUM = Pattern.compile(
+            "(?i)\\b(zero|a|an|one|once|first|two|twice|second|couple|both|three|thrice|third|"
+            + "four|fourth|five|fifth|six|sixth|seven|seventh|eight|eighth|nine|ninth|ten|tenth|"
+            + "eleven|eleventh|twelve|twelfth|dozen|thirteen|fourteen|fifteen|sixteen|seventeen|"
+            + "eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+            + "(?:[-\\s]+(?:one|two|three|four|five|six|seven|eight|nine))?|"
+            + "hundred|thousand|million|billion)\\b");
+
+    private static String parseEnglishNumberWord(String token) {
+        String w = token.toLowerCase(Locale.US).trim();
+        if (w.contains("-") || w.contains(" ")) {
+            String[] parts = w.split("[-\\s]+");
+            if (parts.length == 2) {
+                String tens = parseEnglishNumberWord(parts[0]), ones = parseEnglishNumberWord(parts[1]);
+                if (tens != null && ones != null)
+                    return Integer.toString(Integer.parseInt(tens) + Integer.parseInt(ones));
+            }
+        }
+        switch (w) {
+            case "zero": return "0";
+            case "a": case "an": case "one": case "once": case "first": return "1";
+            case "two": case "twice": case "second": case "couple": case "both": return "2";
+            case "three": case "thrice": case "third": return "3";
+            case "four": case "fourth": return "4";
+            case "five": case "fifth": return "5";
+            case "six": case "sixth": return "6";
+            case "seven": case "seventh": return "7";
+            case "eight": case "eighth": return "8";
+            case "nine": case "ninth": return "9";
+            case "ten": case "tenth": return "10";
+            case "eleven": case "eleventh": return "11";
+            case "twelve": case "twelfth": case "dozen": return "12";
+            case "thirteen": return "13";
+            case "fourteen": return "14";
+            case "fifteen": return "15";
+            case "sixteen": return "16";
+            case "seventeen": return "17";
+            case "eighteen": return "18";
+            case "nineteen": return "19";
+            case "twenty": return "20";
+            case "thirty": return "30";
+            case "forty": return "40";
+            case "fifty": return "50";
+            case "sixty": return "60";
+            case "seventy": return "70";
+            case "eighty": return "80";
+            case "ninety": return "90";
+            case "hundred": return "100";
+            case "thousand": return "1000";
+            case "million": return "1000000";
+            case "billion": return "1000000000";
+            default: return null;
+        }
+    }
+
+    private static List<String> englishWordNumbers(String source) {
+        List<String> out = new ArrayList<>();
+        Matcher m = EN_WORD_NUM.matcher(source);
+        while (m.find()) {
+            String val = parseEnglishNumberWord(m.group(1));
+            if (val != null) out.add(val);
+        }
+        return out;
+    }
+
+    private static boolean matchesWithChineseNumerals(List<String> enDigits, List<String> enWords, List<String> zhMixed) {
+        if (enDigits.equals(zhMixed)) return true;
+        if (zhMixed.size() < enDigits.size()) return false;
+        List<String> allowedExtras = new ArrayList<>(enWords);
+        int e = 0;
+        for (String z : zhMixed) {
+            if (e < enDigits.size() && z.equals(enDigits.get(e))) {
+                e++;
+            } else if (!allowedExtras.remove(z)) {
+                return false;
+            }
+        }
+        return e == enDigits.size();
+    }
+
+    private static List<String> numbersWithChinese(String text, boolean allowBareOne) {
+        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).replace('−', '-');
+        Matcher date = DATE.matcher(normalized);
+        StringBuffer buf = new StringBuffer();
+        while (date.find()) {
+            int month = MONTHS.indexOf(date.group(1).substring(0,3).toLowerCase(Locale.US)) + 1;
+            date.appendReplacement(buf, month + "月" + Integer.parseInt(date.group(2)) + "日");
+        }
+        String cleaned = ZH_NON_NUMERIC.matcher(date.appendTail(buf).toString()).replaceAll(" ");
+        Matcher m = MIXED_NUMBERS.matcher(cleaned);
+        List<String> values = new ArrayList<>();
+        while (m.find()) {
+            boolean pctPrefix = m.group(1) != null;
+            if (m.group(2) != null) {
+                values.add(scaleNumber(m.group(2).replace(",", ""), m.group(3), pctPrefix));
+            } else if (m.group(4) != null) {
+                String raw = m.group(4);
+                if (!allowBareOne && "一".equals(raw) && !pctPrefix) continue;
+                Long parsed = parseChineseInteger(raw);
+                if (parsed == null) continue;
+                values.add(parsed + (pctPrefix ? "%" : ""));
+            }
+        }
+        return values;
+    }
+
+    private static Long parseChineseInteger(String s) {
+        long total = 0, section = 0, current = 0;
+        boolean seen = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int d = "零一二三四五六七八九".indexOf(c);
+            if (c == '〇') d = 0;
+            else if (c == '两' || c == '兩') d = 2;
+            if (d >= 0) {
+                current = d;
+                seen = true;
+                continue;
+            }
+            long unit = 0;
+            if (c == '十') unit = 10;
+            else if (c == '百') unit = 100;
+            else if (c == '千') unit = 1000;
+            else if (c == '万' || c == '萬') {
+                section = (section + (current == 0 && !seen ? 1 : current)) * 10000L;
+                total += section;
+                section = 0;
+                current = 0;
+                seen = true;
+                continue;
+            } else if (c == '亿' || c == '億') {
+                section = (section + (current == 0 && !seen ? 1 : current)) * 100000000L;
+                total += section;
+                section = 0;
+                current = 0;
+                seen = true;
+                continue;
+            }
+            if (unit > 0) {
+                long mult = (current == 0 && (i == 0 || c == '十')) ? 1 : current;
+                if (mult == 0) mult = 1;
+                section += mult * unit;
+                current = 0;
+                seen = true;
+            }
+        }
+        return seen ? total + section + current : null;
     }
 
     private static int monthValue(String s) {
@@ -254,9 +429,28 @@ final class CaptionReview {
 
     private static int integer(String s) { return s==null ? -1 : Integer.parseInt(s); }
 
+    private static String scaleNumber(String number, String rawSuffix, boolean pctPrefix) {
+        String suffix = rawSuffix == null ? "" : rawSuffix.toLowerCase(Locale.US);
+        int power = 0;
+        switch (suffix) {
+            case "thousand": power = 3; break;
+            case "万": case "萬": power = 4; break;
+            case "million": power = 6; break;
+            case "亿": case "億": power = 8; break;
+            case "billion": power = 9; break;
+        }
+        if (power > 0) {
+            String sign = number.startsWith("+") ? "+" : "";
+            number = sign + new BigDecimal(number).movePointRight(power).stripTrailingZeros().toPlainString();
+        }
+        if (pctPrefix || suffix.equals("%") || suffix.equals("percent")) number += "%";
+        return number;
+    }
+
     private static List<String> numbers(String text) {
-        if (!hasDigits(text)) return java.util.Collections.emptyList();
-        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).replace('−', '-');
+        if (text == null || !hasDigits(text)) return java.util.Collections.emptyList();
+        String normalized = ASR_THOUSAND.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC).replace('−', '-'))
+                .replaceAll("1000");
         Matcher date = DATE.matcher(normalized);
         StringBuffer buf = new StringBuffer();
         while (date.find()) {
@@ -266,22 +460,7 @@ final class CaptionReview {
         Matcher m = NUMBERS.matcher(date.appendTail(buf));
         List<String> values = new ArrayList<>();
         while (m.find()) {
-            String number = m.group(2).replace(",", "");
-            String suffix = m.group(3) == null ? "" : m.group(3).toLowerCase(Locale.US);
-            int power = 0;
-            switch (suffix) {
-                case "thousand": power = 3; break;
-                case "万": case "萬": power = 4; break;
-                case "million": power = 6; break;
-                case "亿": case "億": power = 8; break;
-                case "billion": power = 9; break;
-            }
-            if (power > 0) {
-                String sign = number.startsWith("+") ? "+" : "";
-                number = sign + new BigDecimal(number).movePointRight(power).stripTrailingZeros().toPlainString();
-            }
-            if (m.group(1) != null || suffix.equals("%") || suffix.equals("percent")) number += "%";
-            values.add(number);
+            values.add(scaleNumber(m.group(2).replace(",", ""), m.group(3), m.group(1) != null));
         }
         return values;
     }

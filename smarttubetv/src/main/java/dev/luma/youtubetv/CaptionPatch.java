@@ -83,11 +83,14 @@ final class CaptionPatch {
                     !overlap(key(cues.get(i-1).text), key(c.text))) {
                 hints.append("adjacent_overlap IDs ").append(i-1).append(',').append(i).append('\n');
             }
+            if (CaptionReview.missingNegation(c.text, drafts[i])) {
+                hints.append("possible_negation_loss ID ").append(i).append('\n');
+            }
             if (text.length() + hints.length() > budget || Thread.currentThread().isInterrupted()) throw new Invalid("context");
         }
         if (hints.length() > 0) text.append("Check these possible issues in context; they are not verdicts:\n").append(hints);
         text.append("最多标记 ").append(Math.min(CaptionRepairs.MAX_ROWS,limit))
-                .append(" 个编号。优先核对最确定的四处独立问题。每处请完整标记涉及的编号。\n");
+                .append(" 个编号。优先核对最确定的实质问题；若存在跨多行的连续串位，请把从串位起点到恢复对齐终点的全部受影响编号完整标出。\n");
         identity = digest("review-issues-v2\n" + CaptionRepairs.AUDIT + "\n" + CaptionRepairs.CORRECT + "\n" + text);
         version = identity.substring(0, 12);
         text.append("version: ").append(version).append("\nOnly report clear errors. Return JSON.\n")

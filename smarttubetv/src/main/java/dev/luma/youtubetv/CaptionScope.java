@@ -85,16 +85,36 @@ final class CaptionScope {
                         while (parser.hasNext()) {
                             if (rows.length()>=512) throw new Invalid("too_many");
                             parser.beginArray();
-                            JSONArray item = new JSONArray().put(number(parser));
-                            if (findings) item.put(number(parser));
-                            if (!replacements && !choices) {
+                            JSONArray item = new JSONArray();
+                            int firstId = number(parser);
+                            if (findings) {
+                                item.put(firstId).put(number(parser));
                                 String reason = string(parser);
                                 if (!CaptionPatch.REASON.matcher(reason).matches()) throw new Invalid("reason");
                                 item.put(reason);
+                                rows.put(item);
+                            } else if (issues && parser.peek() == JsonToken.NUMBER) {
+                                int lastId = number(parser);
+                                String reason = string(parser);
+                                if (!CaptionPatch.REASON.matcher(reason).matches()) throw new Invalid("reason");
+                                if (lastId < firstId || lastId - firstId >= 32) throw new Invalid("scope");
+                                parser.endArray();
+                                for (int id = firstId; id <= lastId; id++) {
+                                    if (rows.length() >= 512) throw new Invalid("too_many");
+                                    rows.put(new JSONArray().put(id).put(reason));
+                                }
+                                continue;
+                            } else {
+                                item.put(firstId);
+                                if (!replacements && !choices) {
+                                    String reason = string(parser);
+                                    if (!CaptionPatch.REASON.matcher(reason).matches()) throw new Invalid("reason");
+                                    item.put(reason);
+                                }
+                                if (edits() || replacements || choices) item.put(string(parser));
+                                rows.put(item);
                             }
-                            if (edits() || replacements || choices) item.put(string(parser));
                             parser.endArray();
-                            rows.put(item);
                         }
                         parser.endArray();
                         seenList = true;

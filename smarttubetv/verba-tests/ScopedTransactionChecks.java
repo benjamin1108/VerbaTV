@@ -33,8 +33,18 @@ public final class ScopedTransactionChecks {
         check(plan.validate(ok.document).document.equals(ok.document),"idempotence");
         CaptionRepairs no=plan.repairs(issues(v,""));
         check(no.size()==0&&no.finish().count==0,"no-op must need no local call");
-        for(String invalid:new String[]{"[0,\"repeat\"],[0,\"repeat\"]","[1,\"missing\"],[0,\"term\"]",
-                "[9,\"meaning\"]","[1,\"typo\"]","[0,1,\"repeat\"]","[0.0,\"term\"]","[\"1\",\"alignment\"]",
+        // Unordered diagnoses, duplicate overlaps, and bounded [start,end,reason] ranges
+        // canonicalize deterministically to sorted unique IDs without authorizing neighbors.
+        CaptionRepairs unordered=plan.repairs(issues(v,"[2,\"repeat\"],[0,\"alignment\"]"));
+        check(unordered.size()==2&&unordered.input().contains("可改编号 [0]"),"unordered diagnosis canonicalized");
+        CaptionRepairs deduped=plan.repairs(issues(v,"[0,\"term\"],[0,\"repeat\"]"));
+        check(deduped.size()==1,"duplicate IDs coalesced");
+        CaptionRepairs ranged=plan.repairs(issues(v,"[0,1,\"alignment\"]"));
+        check(ranged.size()==1&&ranged.input().contains("可改编号 [0,1]")&&!ranged.input().contains("待校 [2,"),
+                "range triple expanded strictly within bounds");
+        for(String invalid:new String[]{"[-1,\"meaning\"]","[9,\"meaning\"]","[1,\"typo\"]",
+                "[2,0,\"repeat\"]","[0,40,\"repeat\"]","[0,1,2,\"repeat\"]",
+                "[0.0,\"term\"]","[\"1\",\"alignment\"]",
                 "[0,\"term\"],[1,\"term\"],[2,\"term\"],[3,\"term\"]"})
             reject(()->plan.repairs(issues(v,invalid)),"issue shape or budget: "+invalid);
         reject(()->plan.repairs(issues("000000000000",NAMES)),"stale review");
