@@ -31,6 +31,13 @@ final class CaptionText {
         return PUNCTUATION.matcher(text).matches() ? "" : text;
     }
 
+    static boolean musicOnly(String value) {
+        if (value == null || !speech(value).isEmpty()) return false;
+        String tag = value.toLowerCase(java.util.Locale.US);
+        return tag.contains("music") || tag.contains("音乐") || tag.contains("音樂")
+                || tag.contains("配乐") || tag.contains("配樂") || tag.contains("♪") || tag.contains("♫");
+    }
+
     static boolean hasTranslation(String value) {
         if (value == null || value.isEmpty() || value.indexOf('|') >= 0) return false;
         String text = speech(value);

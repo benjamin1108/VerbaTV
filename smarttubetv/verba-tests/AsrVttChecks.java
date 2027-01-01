@@ -6,8 +6,52 @@ public final class AsrVttChecks {
     private static EnglishCaptions.Result newTrack(String input) throws Exception {
         return CaptionRhythm.prepare(new EnglishCaptions.Result(EnglishCaptions.parse(input,true),"asr",""));
     }
+    private static CaptionWindow.Line screen(EnglishCaptions.Result track, boolean complete, boolean cramped) {
+        java.util.BitSet found = new java.util.BitSet();
+        String[] text = new String[track.cues.size()];
+        text[0]="他们的猜想";if(complete)text[1]="得到证实";
+        CaptionWindow w=new CaptionWindow(track.cues);
+        CaptionReview.Group[] proofs=new CaptionReview.Group[text.length];
+        CaptionWindow.Line entered=w.at(1030,0,0,text,found,proofs,found,1,
+                (en,zh)->cramped&&en.length()>20?CaptionRhythm.OVERFLOW_PENALTY:0);
+        if(entered.last==1) {
+            text[1]="换个说法";
+            check(w.at(1290,0,0,text,found,proofs,found,1,null)==entered,"replaced during speech");
+            check(w.at(1490,-1,0,text,found,proofs,found,1,null)==entered,"artificial gap");
+            check(w.at(2410,1,1,text,found,proofs,found,1,null)==entered,"delayed rewrite");
+        }
+        return entered;
+    }
+
+    private static void effectBoundary(String prefix)throws Exception {
+        String mark="00:00:01.000 --> 00:00:01.950\n \nTheir theory<00:00:01.340> [music]\n\n"
+                +"00:00:01.950 --> 00:00:01.960\nTheir theory [music]\n \n\n"
+                +"00:00:01.960 --> 00:00:03.060\nTheir theory [music]\nwas confirmed.\n";
+        EnglishCaptions.Result captions=newTrack(prefix+mark);
+        check(captions.cues.size()==2&&captions.cues.get(0).endMs==1340&&captions.cues.get(1).startMs==1960
+                &&captions.cues.get(1).breakBefore,"provider anchors and sound boundary remain separate");
+        CaptionWindow.Line paired=screen(captions,true,false);
+        check(paired.last==1&&paired.cue.endMs==3060&&paired.cue.text.equals("Their theory was confirmed.")
+                &&paired.text.equals("他们的猜想得到证实"),"short caption blinked before the inline effect");
+        check(screen(captions,false,false).last==0,"invented translation for following clause");
+        check(screen(captions,true,true).last==0,"layout must fit");
+        for(String fixture:new String[]{mark.replace("was confirmed.",">> was confirmed."),
+                mark.replace("Their theory","Their theory."),mark.replace("[music]","[silence]"),
+                mark.replace("was confirmed.","yes!"),mark.replace("01.950","02.260").replace("01.960","02.270")}) {
+            check(screen(newTrack(prefix+fixture),true,false).last==0,"crossed a real boundary: "+fixture);
+        }
+        String ordinary="00:00:01.000 --> 00:00:01.340\nTheir theory\n\n"
+                +"00:00:01.340 --> 00:00:01.960\n[music]\n\n00:00:01.960 --> 00:00:03.060\nwas confirmed.\n";
+        for(String kind:new String[]{"manual","unknown","translated","asr"}){
+            EnglishCaptions.Result r=CaptionRhythm.prepare(new EnglishCaptions.Result(
+                    EnglishCaptions.parse(prefix+ordinary,kind.equals("asr")),kind,""));
+            check(screen(r,true,false).last==0,"standalone effect on "+kind);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String prefix="WEBVTT\nKind: captions\nLanguage: en\n\n";
+        effectBoundary(prefix);
         String intro="00:00:01.080 --> 00:00:03.470 align:start position:0%\n";
         String line="Just<00:00:01.360><c> last</c><00:00:01.720><c> week,</c>\n\n";
         String roll="00:00:03.470 --> 00:00:03.480\nJust last week,\n \n\n"

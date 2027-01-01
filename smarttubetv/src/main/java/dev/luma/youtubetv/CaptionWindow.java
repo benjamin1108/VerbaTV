@@ -103,7 +103,8 @@ final class CaptionWindow {
             CaptionReview.Group proof = proofs[i];
             boolean single = proof != null && proof.first == proof.last;
             String text = single ? proof.text : drafts[i];
-            if (i != rawIndex && (cue.breakBefore || cue.startMs - position >= 12000
+            boolean inline = cue.inlineMusicBefore && i == rawIndex+1 && position < raw.speechEndMs;
+            if (i != rawIndex && (cue.breakBefore && !inline || cue.startMs - position >= 12000
                     || reviewed != single || !reviewed && proof != group || text == null)) break;
             if (text == null) return held = new Line(i, i, cue, "", false, false, false, false);
             int cut = reviewed ? text.indexOf('|') : -1;

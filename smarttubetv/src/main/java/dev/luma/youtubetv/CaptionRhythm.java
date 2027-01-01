@@ -63,7 +63,38 @@ final class CaptionRhythm {
             if (end > line.endMs) out.set(i, new CaptionCue(line.startMs, end, line.text, line.sourceFrom,
                     line.sourceTo, line.estimated, line.breakBefore, line.left, line.right, line.speechEndMs));
         }
+        if (asr) {
+            for (int i=1;i<out.size();i++) {
+                if (inlineMusic(out.get(i-1),out.get(i),raw.cues)) out.set(i,out.get(i).withInlineMusic());
+            }
+        }
         return new EnglishCaptions.Result(out, raw.kind, raw.error, anchors.removedRollups);
+    }
+
+    // A timed background annotation can bisect a short clause. Permit a
+    // single stable screen only with word timing or a verified carry across
+    // the annotation. Never rewrite the source, a draft or a review boundary.
+    private static boolean inlineMusic(CaptionCue a, CaptionCue b, List<CaptionCue> raw) {
+        if (!b.breakBefore || a.estimated || b.estimated || a.sourceTo < 0
+                || b.sourceFrom <= a.sourceTo+1 || b.sourceFrom > a.sourceTo+3 || b.sourceFrom >= raw.size()
+                || b.startMs <= a.speechEndMs || b.startMs-a.speechEndMs >= 740
+                || b.endMs - a.startMs > SENTENCE_MS
+                || Math.min(a.speechEndMs-a.startMs,b.speechEndMs-b.startMs) >= 1000
+                || SpeechCues.endsSentence(a.text) || SpeechCues.startsTurn(b.text)
+                || b.text.isEmpty() || !Character.isLowerCase(b.text.codePointAt(0))
+                || answer(b.text.replaceFirst("[.!?…]+$", ""))) return false;
+        boolean carry = false;
+        CaptionCue music = null;
+        long at = a.speechEndMs;
+        for (int k = a.sourceTo+1; k<b.sourceFrom; k++) {
+            CaptionCue event = raw.get(k);
+            if (event.startMs != at || event.endMs <= at) return false;
+            at = event.endMs;
+            if (event.carriedWindow) carry = true;
+            else if (music == null && CaptionText.musicOnly(event.text)) music = event;
+            else return false;
+        }
+        return at == b.startMs && music != null && (carry || music.interiorWord && raw.get(b.sourceFrom).interiorWord);
     }
 
     // A timed effect embedded in a single utterance can strand a word for less than one
@@ -241,9 +272,12 @@ final class CaptionRhythm {
                 if (j > i) {
                     CaptionWindow.Line other = parts.get(j);
                     long gap = other.cue.startMs - line.cue.endMs;
-                    if (other.cue.breakBefore || gap < 0 || gap > BRIDGE_MS || SpeechCues.endsSentence(line.cue.text)
-                            || other.cue.endMs - line.cue.startMs > MAX_MS) break;
+                    boolean inline = other.cue.inlineMusicBefore && j == i+1;
+                    if (gap < 0 || !inline && (other.cue.breakBefore || gap > BRIDGE_MS)
+                            || SpeechCues.endsSentence(line.cue.text)
+                            || other.cue.endMs - line.cue.startMs > (inline ? SENTENCE_MS : MAX_MS)) break;
                     line = line.combine(other);
+                    if (inline && layout != null && layout.penalty(line.cue.text,line.text) >= OVERFLOW_PENALTY) break;
                 }
                 double ms = Math.max(1, line.cue.endMs - Math.max(position, line.cue.startMs)) / speed;
                 double cps = units(line.text) * 1000 / ms;

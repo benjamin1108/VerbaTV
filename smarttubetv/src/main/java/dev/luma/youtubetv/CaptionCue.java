@@ -16,6 +16,8 @@ public final class CaptionCue {
     final boolean carriedWindow;
     // Its explicit word start follows a previous word inside the same provider window.
     final boolean interiorWord;
+    // A presentation hint only. The hard break and both source IDs remain intact.
+    final boolean inlineMusicBefore;
     final CaptionCue left, right;
 
     public CaptionCue(long startMs, long endMs, String text) {
@@ -53,6 +55,19 @@ public final class CaptionCue {
     private CaptionCue(long startMs, long endMs, String text, int first, int last, boolean estimated,
                        boolean breakBefore, CaptionCue left, CaptionCue right, long speechEndMs, Event event,
                        boolean interiorWord) {
+        this(startMs, endMs, text, first, last, estimated, breakBefore, left, right, speechEndMs,
+                event, interiorWord, false);
+    }
+
+    CaptionCue withInlineMusic() {
+        return new CaptionCue(startMs, endMs, text, sourceFrom, sourceTo, estimated, breakBefore, left, right,
+                speechEndMs, event, interiorWord, true);
+    }
+
+    private CaptionCue(long startMs, long endMs, String text, int first, int last, boolean estimated,
+                       boolean breakBefore, CaptionCue left, CaptionCue right, long speechEndMs, Event event,
+                       boolean interiorWord, boolean inlineMusicBefore) {
+        this.inlineMusicBefore = inlineMusicBefore;
         this.interiorWord = interiorWord;
         this.event = event;
         this.carriedWindow = event == Event.CARRIED;
