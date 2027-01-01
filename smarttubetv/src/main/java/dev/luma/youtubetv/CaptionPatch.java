@@ -236,7 +236,7 @@ final class CaptionPatch {
         String old=key(drafts[right-1]),next=key(drafts[right]),now=key(result.replacements[right-1]);
         for (int n=Math.min(6,Math.min(next.length(),now.length()/2));n>=2;n--) {
             String tail=now.substring(now.length()-n);
-            if (!tail.matches("[\\p{IsHan}]+") || !old.contains(tail) || old.endsWith(tail)) continue;
+            if (!tail.matches(CaptionText.HAN_SCRIPT + "+") || !old.contains(tail) || old.endsWith(tail)) continue;
             int nextAt=next.indexOf(tail);
             if (nextAt<0 || nextAt>1 || occurrences(now,tail)<=occurrences(old,tail)) continue;
             // Do not veto emphasis when the English speaker repeats a word

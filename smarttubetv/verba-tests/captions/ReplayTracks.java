@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -76,11 +77,13 @@ public final class ReplayTracks {
         Path output = Path.of(args[1]);
         Files.createDirectories(output);
         List<String> stats = new ArrayList<>();
+        HashSet<String> videos = new HashSet<>();
         for (String line : Files.readAllLines(manifest)) {
             if (line.isEmpty()) continue;
             String[] row = line.split("\\t", -1);
             if (row.length<5 || !row[0].matches("(?:[a-zA-Z0-9_-]{11}|[a-f0-9]{32})") ||
                     !row[2].matches("asr|manual|translated|asr-translated|unknown")) throw new IllegalArgumentException("Invalid row");
+            if (!videos.add(row[0])) throw new IllegalArgumentException("Duplicate video ID");
             Path f = manifest.getParent().resolve(row[1]).toRealPath();
             if (!f.startsWith(manifest.getParent()) || Files.size(f) > 8*1024*1024) throw new IllegalArgumentException("Path");
             byte[] bytes = Files.readAllBytes(f);

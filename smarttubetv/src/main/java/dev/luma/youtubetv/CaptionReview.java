@@ -26,7 +26,7 @@ final class CaptionReview {
     private static final Pattern NEGATIVE = Pattern.compile("(?i)\\b(?:not|no|never|without|cannot|neither|nor)\\b|n['’]t\\b");
     private static final Pattern NEGATIVE_ZH = Pattern.compile("[不没沒无無未非别別否勿禁莫]|难以|拒绝|避免");
     private static final Pattern SPEECH = Pattern.compile("[\\p{L}\\p{N}]");
-    private static final Pattern HAN = Pattern.compile("\\p{IsHan}");
+    private static final Pattern HAN = Pattern.compile(CaptionText.HAN_SCRIPT);
     private static final Pattern ENGLISH_PROSE = Pattern.compile("\\b[a-z]{2,}\\s+[a-z]{2,}\\b");
     private static final String[] UNITS = {"GB", "MB", "TB", "Gbps", "Mbps", "GHz", "MHz", "kWh",
             "毫秒", "公里", "公斤", "美元", "欧元", "每月", "每年", "每天", "每秒", "每小时"};

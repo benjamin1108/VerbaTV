@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
  * stream does not wait here. Never remove or combine source cues.
  */
 final class DraftRepair {
-    private static final Pattern SHORT_HAN = Pattern.compile("[\\p{IsHan}]{4}");
+    private static final Pattern SHORT_HAN = Pattern.compile(CaptionText.HAN_SCRIPT + "{4}");
     private static final Pattern PUNCT = Pattern.compile("[^\\p{L}\\p{N}]");
     private final List<CaptionCue> cues;
     private final BitSet requested;

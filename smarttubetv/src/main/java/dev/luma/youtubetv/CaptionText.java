@@ -6,6 +6,8 @@ import java.util.regex.Pattern;
 
 /** Normalize the reading layer without changing the provider evidence or the raw parser. */
 final class CaptionText {
+    // The ICU parser on older Android accepts the explicit script property.
+    static final String HAN_SCRIPT = "\\p{sc=Han}";
     private static final Pattern SOUND = Pattern.compile(
             "(?iu)[\\[(（【〈]\\s*(?:(?:soft|loud|gentle|dramatic|upbeat|instrumental|background|intro|outro|ambient|suspenseful|cheerful|calm|piano|sad|tense|slow|rock|electronic|classical|theme|audience|crowd|people)\\s+)*"
             + "(?:music(?:al)?|applause|laugh(?:s|ter|ing)?|clapping|cheer(?:s|ing)?|inaudible|silence|sighs?|sound effects?|chuckles?|coughs?|gasps?|beep(?:s|ing)?|noise|singing|jingle|intro music|outro music)"
