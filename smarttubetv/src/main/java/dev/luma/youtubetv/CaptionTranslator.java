@@ -128,18 +128,25 @@ public final class CaptionTranslator implements AutoCloseable {
     }
 
     synchronized Frame displayAt(long positionMs, float speed, CaptionRhythm.Layout layout) {
+        return displayAt(positionMs, speed, layout, false);
+    }
+
+    synchronized Frame displayAt(long positionMs, float speed, CaptionRhythm.Layout layout, boolean preroll) {
         Track t = track;
         if (t == null || t.cues.isEmpty()) return EMPTY;
         t.speed = speed > 0 && speed <= 8 ? speed : 1;
         Frame latest = update(positionMs);
-        if (t.window.jumped(positionMs) && !t.landing) {
-            t.firstDeadline = now() + 150;
+        // Buffering can last seconds after the track loads. The first display
+        // opportunity is the first active cue, not the creation of this track.
+        if (preroll && t.firstDeadline == 0) return EMPTY;
+        if ((t.firstDeadline == 0 && t.active >= 0) || (t.window.jumped(positionMs) && !t.landing)) {
+            t.firstDeadline = t.active < 0 ? 0 : now() + 150;
             t.landing = true;
             t.shown = null;
             t.screens.reset();
         }
-        // Re-opening a fully cached video may race the disk lookup. Use only the existing
-        // landing grace period. A cache miss never delays a draft for a network response.
+        // A ready draft needs no delay. Only sources still waiting for a draft or
+        // a local review read are eligible, and never after committing a screen.
         boolean readingReview = t.settings.reviewEnabled && t.active >= 0 && t.cached.get(t.active)
                 && (t.sparse ? t.pending.isEmpty() && !t.patchChecked && !t.reviewStopped : t.proofCache == null);
         if (t.enabled && t.active >= 0 && now() < t.firstDeadline && t.proofs[t.active] == null
@@ -817,7 +824,7 @@ public final class CaptionTranslator implements AutoCloseable {
         int active = -1, preceding = -1;
         boolean stopped, credentialsRejected, urgent, landing;
         float speed = 1;
-        long nextStart = created, lastPosition = -1, cooldown, firstDeadline = created + 150;
+        long nextStart = created, lastPosition = -1, cooldown, firstDeadline;
 
         Track(List<CaptionCue> input, TranslationSettings settings, long duration, String title,
               String kind, String video, String channel) {

@@ -407,10 +407,13 @@ public final class NativeCaptions implements AutoCloseable, MediaServiceManager.
         if (!resumed || source == null || !active || !sessionVisible || style == null) return;
         long now = player.getPositionMs();
         if (now >= 0) {
-            CaptionTranslator.Frame frame = translator.displayAt(now, player.getSpeed(), captionLayout);
+            CaptionTranslator.Frame frame = translator.displayAt(now, player.getSpeed(), captionLayout,
+                    player.getPlayWhenReady() && !player.isPlaying());
             boolean hasTranslation = !frame.translation.isEmpty();
             setText(english, bilingual || !hasTranslation ? frame.source : "");
-            setText(translated, frame.translation);
+            // Only a structurally multi-voice source may request extra rows.
+            setText(translated, frame.source.indexOf('\n') >= 0 || frame.translation.indexOf('\n') < 0
+                    ? frame.translation : CaptionText.speech(frame.translation));
             boolean visible = !frame.source.isEmpty() && !player.isSuggestionsShown();
             overlay.setVisibility(visible ? View.VISIBLE : View.GONE);
             if (visible) {

@@ -78,6 +78,8 @@ public final class TrackOriginChecks {
         CaptionWindow.Line first=screen.at(500,1,1,drafts,cache,proofs,cache,1,null);
         check(first.index==0&&first.last==1&&first.cue.text.equals("Go now.\nGo now.")
                 &&first.text.equals("快走\n快走")&&first.cue.endMs==1200,"One simultaneous voice hidden");
+        check(CaptionText.display(first.cue.text).equals("Go now\nGo now")
+                &&CaptionText.display(first.text).equals("快走\n快走"),"Renderer collapsed separate speakers");
         check(screen.at(1100,1,1,drafts,cache,proofs,cache,1,null)==first,"Simultaneous speakers flicker");
         check(screen.at(1200,1,1,drafts,cache,proofs,cache,1,null).text.equals("快走"),
                 "Expired speaker still visible");

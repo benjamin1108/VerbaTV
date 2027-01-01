@@ -101,6 +101,14 @@ public final class CaptionPatchFlowChecks {
                     check(revision.find(),"missing revision");
                     return bytes(delta(false,doc(revision.group(1),""))+"data: [DONE]\n\n");
                 }
+                if(kind.equals("landing")) {
+                    arrived.countDown();
+                    if(!release.await(5,TimeUnit.SECONDS))throw new IOException("delayed fixture");
+                    String filled=new JSONObject().put("cues",new JSONArray()
+                            .put(new JSONArray().put(0).put("Start now.").put("出发吧。"))
+                            .put(new JSONArray().put(1).put("Keep going.").put("接着向前走。"))).toString();
+                    return bytes(delta(false,filled)+"data: [DONE]\n\n");
+                }
                 if(kind.equals("source-pair")) {
                     String prompt=gemini?body.getJSONObject("systemInstruction").getJSONArray("parts")
                             .getJSONObject(0).getString("text"):body.getJSONArray("messages").getJSONObject(0).getString("content");
@@ -280,12 +288,41 @@ public final class CaptionPatchFlowChecks {
         check(calls.size()==1&&calls.get(0).closed,"partial draft cleanup");
         check(ids.cardinality()==16,"caller request must stay immutable");
     }
+    private static void opening(File dir,boolean slow)throws Exception{
+        TranslationSettings s=profile(DASHSCOPE_CN,false);
+        String id="opening-"+slow;
+        calls.clear();kind="landing";arrived=new CountDownLatch(1);release=new CountDownLatch(1);
+        List<CaptionCue> lines=java.util.Arrays.asList(new CaptionCue(900,3150,"Start now."),
+                new CaptionCue(3150,5100,"Keep going."));
+        try(CaptionTranslator t=new CaptionTranslator(dir)){
+            t.setTrack(id,"asr",lines,s,8000);
+            for(int i=0;i<200&&arrived.getCount()>0;i++){t.displayAt(800);Thread.sleep(5);}
+            check(arrived.getCount()==0,"did not prefetch during preroll");
+            check(t.displayAt(930,1,null,true).source.isEmpty(),"cue locked while waiting for video");
+            Thread.sleep(205); // Only loading the video, no caption has been presented.
+            check(t.displayAt(930,1,null,true).source.isEmpty(),"preroll expired on a stopped clock");
+            check(t.displayAt(930).source.isEmpty(),"buffering consumed the opening grace period");
+            if(slow) {
+                Thread.sleep(230);
+                check(t.displayAt(1160).source.equals("Start now."),"missing original when first reply is late");
+            }
+            release.countDown();
+            for(int i=0;i<200&&t.debugInfo().translated!=2;i++)Thread.sleep(5);
+            check(t.debugInfo().translated==2&&calls.size()==1,"extra translation request");
+            CaptionTranslator.Frame f=t.displayAt(slow?1320:1030);
+            check(f.source.equals("Start now.") && f.translation.equals(slow?"":"出发吧。"),
+                    "missing first bilingual line or rewriting a visible original");
+            check(t.displayAt(1900).translation.equals(f.translation),"first screen changed");
+            check(t.displayAt(3190).translation.equals("接着向前走。"),"missed natural handoff");
+        }finally{release.countDown();}
+    }
     public static void main(String[] args)throws Exception{
         URL.setURLStreamHandlerFactory(protocol->!"https".equals(protocol)?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL u){return new Request(u);}
         });
         TranslationAccount.selected=TranslationSettings.Identity.signed("Fixture","one@example.invalid",null,null);
         File dir=java.nio.file.Files.createTempDirectory(new File(args[0]).toPath(),"flow").toFile();
+        opening(dir,false);opening(dir,true);
         thinkingBudget(dir);
         staged(dir,DASHSCOPE_CN,true);staged(dir,GEMINI,true);staged(dir,DASHSCOPE_CN,false);
         upgradeThroughPlayer(dir);

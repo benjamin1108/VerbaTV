@@ -43,6 +43,20 @@ final class CaptionText {
     }
 
     static String display(String source) {
+        if (source == null || source.indexOf('\n') < 0) return displayLine(source);
+        // CaptionWindow separates simultaneous speakers with a newline. Clean
+        // each voice independently without flattening them into one utterance.
+        StringBuilder block = new StringBuilder();
+        for (String line : source.split("\n")) {
+            String shown = displayLine(line);
+            if (shown.isEmpty()) continue;
+            if (block.length() > 0) block.append('\n');
+            block.append(shown);
+        }
+        return block.toString();
+    }
+
+    private static String displayLine(String source) {
         String text = speech(source);
         if (text.isEmpty() || INITIALS.matcher(text).matches()) return text;
         return STOP.matcher(text).replaceFirst("");
