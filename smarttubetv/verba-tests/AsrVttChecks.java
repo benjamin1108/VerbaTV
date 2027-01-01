@@ -23,6 +23,15 @@ public final class AsrVttChecks {
         check(parsed.size()==2 && parsed.get(1).startMs==5000,"whitespace separator swallowed next timestamp");
         check(EnglishCaptions.parse(prefix+intro+"\n"+roll,true).get(0).startMs==3470,"empty line must end block");
         check(EnglishCaptions.parse(prefix+intro+line,false).size()==1,"manual track kept intact");
+        for(String timing:new String[]{"00:00:03.470","00:00:06.070"}){
+            String text=prefix+intro+"I know\n\n"+timing+" --> 00:00:08.000\n"
+                    +"I<00:00:06.400><c> know</c>\nmore.\n";
+            List<CaptionCue> actual=EnglishCaptions.parse(text,true);
+            check(actual.size()>=3 && actual.get(1).text.equals("I") && actual.get(2).startMs==6400,
+                    "independently timed repetition mistaken for a header");
+        }
+        String pause=prefix+intro+"I know\n\n00:00:07.000 --> 00:00:09.000\nI know\nmore.\n";
+        check(EnglishCaptions.parse(pause,true).get(1).text.contains("I know"),"non-contiguous reprise missing");
         System.out.println("Timed ASR first line, whitespace, true blank, echo and next cue checks passed.");
     }
 }

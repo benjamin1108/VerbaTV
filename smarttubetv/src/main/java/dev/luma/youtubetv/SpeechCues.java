@@ -87,8 +87,9 @@ final class SpeechCues {
                     continue;
                 }
             }
-            // VTT and TTML often restate the entire previous window before showing new words.
-            if (asr && !speaker && !sound && gap <= 100 && !previous.isEmpty()) {
+            // Only the legacy, untimed reflow API guesses sliding windows from prose.
+            // Playback has word anchors. Text overlap alone cannot disprove a spoken repetition.
+            if (!anchors && asr && !speaker && !sound && gap <= 100 && !previous.isEmpty()) {
                 String lower = text.toLowerCase(Locale.US);
                 String old = previous.toLowerCase(Locale.US);
                 int overlap = previous.length() >= 7 && text.length() >= 9 ? partialOverlap(previous, text) : 0;
@@ -239,7 +240,7 @@ final class SpeechCues {
     // Prefer a complete sentence. For longer speech choose all breaks together so the final
     // caption does not consist of a single stranded word or a fast flash.
     private static void flush(List<Word> words, List<CaptionCue> output, boolean anchors, boolean asr) {
-        if (asr) dedupeWords(words);
+        if (!anchors && asr) dedupeWords(words);
         int n = words.size();
         if (n == 0) return;
         if (anchors) {

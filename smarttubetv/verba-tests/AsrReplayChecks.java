@@ -42,6 +42,17 @@ public final class AsrReplayChecks {
         expect(prepare("asr",c(0,700,"A line"),c(700,760,"[music]"),c(760,770,">> A line [music]")),
                 "A line >> A line");
         expect(prepare("asr",c(0,1000,"Yes, yes."),c(1300,2500,"Yes, yes.")),"Yes, yes. Yes, yes.");
+        // The same five words have independent timestamps in both cycles.
+        String emphasis="please listen to me carefully please listen to me carefully now.";
+        String[] parts=emphasis.split(" ");
+        CaptionCue[] timed=new CaptionCue[parts.length];
+        for(int i=0;i<parts.length;i++)timed[i]=c(260*i,260*(i+1),parts[i]);
+        expect(prepare("asr",timed),emphasis);
+        expect(prepare("asr",c(0,700,"We can"),c(700,1800,"We can do this.")),"We can We can do this.");
+        expect(prepare("asr",c(0,750,"You heard me say it"),c(750,1850,"heard me say it twice.")),
+                "You heard me say it heard me say it twice.");
+        expect(prepare("asr",c(0,700,"Go now"),c(700,710,"Go now please.")),"Go now Go now please.");
+        expect(prepare("asr",c(0,700,"Wait here."),c(700,710,">> Wait here.")),"Wait here. >> Wait here.");
         System.out.println("ASR replay through sound events, source anchors, distinct turns and emphatic speech passed.");
     }
 }

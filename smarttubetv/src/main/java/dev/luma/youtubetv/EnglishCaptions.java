@@ -258,6 +258,7 @@ final class EnglishCaptions {
     private static void parseVtt(String data, List<CaptionCue> lines, boolean asr) {
         String[] rows = data.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         String previousLine = "";
+        long previousEnd = -1;
         for (int i = 1; i < rows.length; i++) {
             Matcher m = TIMING.matcher(rows[i].trim());
             if (!m.matches()) continue;
@@ -270,10 +271,17 @@ final class EnglishCaptions {
                 while (i + 1 < rows.length && !rows[i + 1].isEmpty() && rows[i + 1].trim().isEmpty()) i++;
                 if (i + 1 < rows.length && TIMING.matcher(rows[i + 1].trim()).matches()) continue;
             }
+            boolean adjacent = previousEnd >= 0 && Math.abs(start - previousEnd) <= 100;
+            boolean firstRow = true;
             while (++i < rows.length && !rows[i].trim().isEmpty()) {
                 String line = MARKUP.matcher(rows[i]).replaceAll("").trim();
-                if (asr && text.length() == 0 && line.equals(previousLine)
-                        && i + 1 < rows.length && !rows[i + 1].trim().isEmpty()) continue;
+                // A carried VTT top row has no new word timestamps. A second utterance can
+                // have identical text, but must retain its independent timing and source ID.
+                boolean carried = asr && firstRow && adjacent && line.equals(previousLine)
+                        && !WORD_TIME.matcher(rows[i]).find() && i + 1 < rows.length
+                        && !rows[i + 1].trim().isEmpty() && !TIMING.matcher(rows[i + 1].trim()).matches();
+                firstRow = false;
+                if (carried) continue;
                 if (text.length() > 0) text.append('\n');
                 if (asr) {
                     Matcher times = WORD_TIME.matcher(rows[i]);
@@ -295,6 +303,7 @@ final class EnglishCaptions {
                 lastLine = line;
             }
             previousLine = lastLine;
+            previousEnd = end;
             if (end > start) add(lines, start, end - start, text.toString());
         }
     }
