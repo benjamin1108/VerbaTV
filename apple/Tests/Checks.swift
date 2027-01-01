@@ -152,44 +152,59 @@ struct Checks {
                 "changed draft invalidates entire group")
         require(await disk.open(video, "en", p, [cues[0], Cue(510,1001,"two")], review: true, drafts: drafts).1 == [nil,nil],
                 "changed end invalidates entire group")
-        await disk.append(fastLog, first: 0, phrases: drafts)
+        let (draftJournal, _) = await disk.openDrafts(video, "en", p, cues)
+        defer { try? FileManager.default.removeItem(at: draftJournal.url) }
+        await disk.appendDraft(draftJournal, index: 0, translated: "初稿")
+        await disk.appendDraft(draftJournal, index: 1, translated: "第二句")
+        let plan = try CaptionPatch.create(cues: cues, drafts: ["初稿", "第二句"], language: p.language)
+        let patchStore = PatchStore(video, "en", p, plan: plan)
+        defer { try? FileManager.default.removeItem(at: patchStore.url) }
+        let validatedPatch = try plan.validate(
+            "{\"version\":\(CaptionJSON.quote(plan.version)),\"edits\":[[0,\"meaning\",\"精校一\"],[1,\"meaning\",\"精校二\"]]}")
+        require(await disk.savePatch(patchStore, result: validatedPatch), "persist patch store")
         let original = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p))
         require(!original.reviewEnabled && original.model == "fixture", "legacy profile opt-in")
         let off = CaptionClock(cues)
         await off.begin(video, kind: "en", p: original)
-        require(queue.jobs.isEmpty && off.read(100).1 != "一起" && off.debugInfo().progress == "已翻译 2/2 条　仅初翻",
-                "off bypasses review and cached proof")
+        require(queue.queuedCount == 0 && off.read(100).1 == "初稿第二句" && off.debugInfo().progress == "已翻译 2/2 条　仅初翻",
+                "off bypasses review and cached patch")
         off.leave()
         p.reviewEnabled = true
         require(try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(p)).reviewEnabled, "opt-in persists")
         let clock = CaptionClock(cues)
         await clock.begin(video, kind: "en", p: p)
-        for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
-        require(clock.read(100).1 == "一起" && clock.debugInfo() == CaptionDebugInfo("当前显示精校字幕 · 来自缓存", "全片精校完成", progress: "已翻译 2/2 条　已精校 2 条"),
-                "cached proof and progress")
+        require(clock.read(100).1 == "精校一精校二"
+                && clock.debugInfo() == CaptionDebugInfo("当前显示精校字幕 · 来自缓存", "全片精校完成",
+                                                         progress: "已翻译 2/2 条　已核对 2 条　修订 2 条"),
+                "cached sparse patch and progress")
         clock.leave()
         var separate = cues
         separate[0].text += "."  // Sentence break, no speaker change. The 10 ms gap can be bridged.
-        let (draftLog, _) = await disk.open(video, "preview", p, separate, review: false)
-        defer { try? FileManager.default.removeItem(at: draftLog.url) }
-        await disk.append(draftLog, first: 0, phrases: [Phrase(text: "初稿"), Phrase(text: "第二句")])
-        let live = CaptionClock(separate)
-        await live.begin(video, kind: "preview", p: p)
-        for _ in 0..<100 where queue.jobs.first?.journal == nil { try await Task.sleep(for: .milliseconds(5)) }
-        require(live.read(100).1 == "初稿" && live.debugInfo().current == "当前显示初翻字幕 · 来自缓存", "cached preview")
-        let active = queue.jobs[0]
-        let journal = active.journal
-        active.journal = nil
-        active.accept(0, [Phrase(text: "一"), Phrase(text: "二")])
-        active.journal = journal
-        require(live.read(505).1 == "初稿" && live.debugInfo() == CaptionDebugInfo("当前显示初翻字幕 · 来自缓存", "全片精校完成", progress: "已翻译 2/2 条　已精校 2 条"),
-                "progress must not relabel held preview")
-        require(live.read(510).1 == "二" && live.debugInfo().current == "当前显示精校字幕", "new proof at boundary")
-        live.leave()
+        let (sepJournal, _) = await disk.openDrafts(video, "preview", p, separate)
+        defer { try? FileManager.default.removeItem(at: sepJournal.url) }
+        await disk.appendDraft(sepJournal, index: 0, translated: "初稿")
+        await disk.appendDraft(sepJournal, index: 1, translated: "第二句")
+        let sepPlan = try CaptionPatch.create(cues: separate, drafts: ["初稿", "第二句"], language: p.language)
+        let sepStore = PatchStore(video, "preview", p, plan: sepPlan)
+        defer { try? FileManager.default.removeItem(at: sepStore.url) }
+        let screens = CaptionPatch.Screens()
+        var win = CaptionWindow(Timeline(separate))
+        let draftLine0 = win.atLine(100, rawIndex: 0, preceding: -1, drafts: ["初稿", "第二句"], cached: IndexSet([0, 1]))
+        require(screens.present(draftLine0, changes: nil, drafts: ["初稿", "第二句"], cacheHit: false)?.text == "初稿",
+                "cached preview before patch arrives")
+        let latePatch = try sepPlan.validate(
+            "{\"version\":\(CaptionJSON.quote(sepPlan.version)),\"edits\":[[1,\"meaning\",\"二\"]]}")
+        let bridged = win.atLine(505, rawIndex: nil, preceding: 0, drafts: ["初稿", "第二句"], cached: IndexSet([0, 1]))
+        require(screens.present(bridged, changes: latePatch, drafts: ["初稿", "第二句"], cacheHit: false)?.text == "初稿",
+                "patch arriving mid-screen never rewrites held preview")
+        let nextLine = win.atLine(510, rawIndex: 1, preceding: 1, drafts: ["初稿", "第二句"], cached: IndexSet([0, 1]))
+        let presentedNext = screens.present(nextLine, changes: latePatch, drafts: ["初稿", "第二句"], cacheHit: false)
+        require(presentedNext?.text == "二" && presentedNext?.reviewed == true, "new patch applied at screen boundary")
         queue.reset()
         require(!clock.debugInfo().detail.contains("约剩"), "no whole-video ETA")
         try await captionPipeline()
         try await captionTransport()
+        try await caption0314()
         for i in 0...5 {
             let job = TranslationJob("\(i)", "manual", p, cues, review: true)
             queue.focus(job)

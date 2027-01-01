@@ -743,15 +743,22 @@ import UIKit
                     if ai && !showCaptionDebug { show("此视频没有可用的英文字幕") }
                     return
                 }
-                let lines = ai ? await Task.detached { CaptionRhythm.prepare(raw, asr: track.asr) }.value : raw
+                let prepared = ai
+                    ? await Task.detached { CaptionRhythm.prepareTrack(raw, kind: track.identity) }.value
+                    : CaptionRhythm.PreparedTrack(cues: raw, kind: track.identity, removedRollups: 0)
                 try Task.checkCancellation()
-                let clock = CaptionClock(lines)
+                let clock = CaptionClock(prepared.cues)
                 if ai {
                     await CaptionDisk.shared.pruneIssues()
                     try Task.checkCancellation()
                 }
                 captionClock = clock
-                if ai { await clock.begin(clip.id, kind: track.identity, p: profile, title: clip.title) }
+                if ai {
+                    await clock.begin(clip.id, kind: prepared.cacheKind, p: profile,
+                                      title: clip.title, channel: clip.channel)
+                }
+                guard !Task.isCancelled, captionClock === clock else { return }
+                renderCaptions()
             } catch {
                 guard !Task.isCancelled else { return }
                 captionDebug = CaptionDebugInfo("字幕", "加载失败", warning: true)
@@ -764,13 +771,34 @@ import UIKit
         let info = clock.debugInfo()
         if captionDebug != info { captionDebug = info }
     }
+    private func captionPositionMs() -> Int {
+        #if canImport(Libmpv) && (os(iOS) || os(tvOS))
+        if let engine = mpv {
+            let snap = engine.snapshot()
+            if pendingJump == nil, !snap.seeking, snap.position.isFinite, snap.position >= 0, snap.position < 100_000_000 {
+                return Int((snap.position * 1000).rounded())
+            }
+        }
+        #endif
+        if !committingSeek, av.currentItem != nil {
+            let t = av.currentTime().seconds
+            if t.isFinite, t >= 0, t < 100_000_000 {
+                return Int((t * 1000).rounded())
+            }
+        }
+        return Int((position * 1000).rounded())
+    }
     func renderCaptions() {
         guard let clock = captionClock else { return }
-        let frame = clock.read(Int(position * 1000), speed: preferences.speed)
+        let ms = captionPositionMs()
+        let frame = clock.read(ms, speed: preferences.speed)
         if source != frame.0 { source = frame.0 }
         if translation != frame.1 { translation = frame.1 }
         updateCaptionDebug()
         if let message = clock.notice(), !showCaptionDebug { show(message) }
+        clock.armWake(positionMs: ms, speed: preferences.speed, playing: playing && !loading) { [weak self] in
+            self?.renderCaptions()
+        }
     }
     func show(_ text: String) {
         noticeTask?.cancel()

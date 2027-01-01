@@ -1,6 +1,28 @@
 import Foundation
 
-/// All state transitions run on the main actor. Networking, transcript encoding and disk I/O do not.
+/// Background review job descriptor matching Android 0.3.14 CaptionReviewQueue.Job.
+struct BackgroundReviewTask {
+    let video: String
+    let kind: String
+    let cues: [Cue]
+    let profile: Profile
+    let title: String
+    let channel: String
+    let epoch: UInt64
+    var session: URLSession = Transport.session
+    var cacheDirectory: URL?
+
+    func sameTarget(owner: String, video: String, kind: String) -> Bool {
+        self.profile.owner == owner && self.video == video && self.kind == kind
+    }
+
+    func invalid(currentEpoch: UInt64) -> Bool {
+        epoch != currentEpoch || !profile.reviewEnabled || !profile.configured || profile.mode == .off
+            || cues.isEmpty || cues.contains(where: { $0.text.utf16.count > CaptionService.maxCueChars })
+    }
+}
+
+/// Legacy single-track batch job retained for isolated unit tests.
 @MainActor final class TranslationJob {
     let video: String, kind: String, profile: Profile, cues: [Cue], review: Bool
     let title: String, tooLarge: Bool, urgentStart: Bool
@@ -18,7 +40,6 @@ import Foundation
     private(set) var cachedIndices = IndexSet()
     private var available = IndexSet(), repairs = IndexSet()
     private var attempts = [Int: Int]()
-    private var failureCode: Int?
     private var glossary = [String]()
     private var local = false
     private var collecting: (id: Int, until: Date)?
@@ -44,8 +65,8 @@ import Foundation
         self.review = review
         self.title = title
         let chars = cues.reduce(0) { $0 + $1.text.utf16.count }
-        tooLarge = chars + cues.count*40 > 2_000_000
-        urgentStart = chars + cues.count*12 >= 96_000
+        tooLarge = chars + cues.count * 40 > 2_000_000
+        urgentStart = chars + cues.count * 12 >= 96_000
         batchSize = review ? 24 : 360
         lines = Array(repeating: nil, count: cues.count)
         pending = IndexSet(cues.indices.filter { cues[$0].text.utf16.count <= 4000 })
@@ -78,7 +99,6 @@ import Foundation
         persist(flight.targets)
     }
 
-    // At most one stream per half hour, starting at playback and wrapping to the start.
     func batch(urgent: Bool, now: Date) -> TranslationBatch? {
         guard !cancelled, !stopped, !complete, journal != nil, ready <= now,
               !TranslationQueue.shared.throttled, !pending.isEmpty else { return nil }
@@ -95,14 +115,13 @@ import Foundation
             }
             guard flights.count < 6, urgent || now >= nextStart else { return nil }
             for flight in flights.values {
-                let span = segment(flight.targets.lowerBound)
-                ids.remove(integersIn: span)
+                ids.remove(integersIn: segment(flight.targets.lowerBound))
             }
         }
         guard let first = ids.integerGreaterThanOrEqualTo(position) ?? ids.first else { return nil }
         let excerpt = tooLarge || local || urgent
-        let limit = review ? min(24,batchSize) : min(urgent ? 4 : excerpt ? 96 : 360, batchSize)
-        let end = min(first+limit, review ? cues.count : segment(first).upperBound)
+        let limit = review ? min(24, batchSize) : min(urgent ? 4 : excerpt ? 96 : 360, batchSize)
+        let end = min(first + limit, review ? cues.count : segment(first).upperBound)
         var last = first, chars = 0
         while last < end && ids.contains(last) {
             chars += cues[last].text.utf16.count
@@ -115,7 +134,7 @@ import Foundation
             if let collecting, now < collecting.until { return nil }
         }
         collecting = nil
-        return TranslationBatch(cues: cues, first: first, count: last-first, review: review,
+        return TranslationBatch(cues: cues, first: first, count: last - first, review: review,
             allowMerges: separateBatches == 0, title: title, local: excerpt, speed: speed,
             drafts: draft?.lines ?? [], approved: review ? lines : [], glossary: glossary, repair: repairs)
     }
@@ -123,8 +142,8 @@ import Foundation
     private func segment(_ index: Int) -> Range<Int> {
         if (cues.last?.end ?? 0) <= 3_600_000 { return cues.indices }
         let part = cues[index].start / 1_800_000
-        var start = index, end = index+1
-        while start > 0 && cues[start-1].start / 1_800_000 == part { start -= 1 }
+        var start = index, end = index + 1
+        while start > 0 && cues[start - 1].start / 1_800_000 == part { start -= 1 }
         while end < cues.count && cues[end].start / 1_800_000 == part { end += 1 }
         return start..<end
     }
@@ -136,9 +155,7 @@ import Foundation
         let id = serial
         if !review { nextStart = now.addingTimeInterval(2) }
         let task = Task {
-            defer {
-                if flights.removeValue(forKey: id) != nil { persist(batch.targets) }
-            }
+            defer { if flights.removeValue(forKey: id) != nil { persist(batch.targets) } }
             do {
                 let translated = try await batch.translate(profile, session: session) { [self] start, lines in
                     guard self.flights[id] != nil else { return }
@@ -148,7 +165,6 @@ import Foundation
                 if separateBatches > 0 { separateBatches -= 1 }
                 accept(batch.first, translated)
                 failures = 0
-                failureCode = nil
                 batchSize = min(review ? 24 : 360, batchSize * 2)
             } catch {
                 guard flights[id] != nil, !Task.isCancelled else { return }
@@ -165,8 +181,8 @@ import Foundation
         Task { await CaptionDisk.shared.append(journal, first: range.lowerBound, phrases: phrases, drafts: drafts) }
     }
     func accept(_ first: Int, _ result: [Phrase?]) {
-        for (offset, phrase) in result.enumerated() where phrase != nil && pending.contains(first+offset) {
-            let i = first+offset
+        for (offset, phrase) in result.enumerated() where phrase != nil && pending.contains(first + offset) {
+            let i = first + offset
             lines[i] = phrase
             available.insert(i)
             pending.remove(i)
@@ -176,7 +192,6 @@ import Foundation
 
     func failed(_ error: Error, _ batch: TranslationBatch) {
         var delay = Double(2 << min(failures, 5))
-        failureCode = (error as? HTTPFailure)?.status
         failures += 1
         if let invalid = error as? InvalidReply {
             if review && ["unsafe_merge", "invalid_span", "non_adjacent"].contains(where: invalid.reason.hasPrefix) {
@@ -197,7 +212,7 @@ import Foundation
                 if attempts[i, default: 0] >= 3 { pending.remove(i) }
             }
             batchSize = review ? max(1, batch.count / 2) : failures == 1 ? min(2, max(1, batchSize / 2)) : 1
-            delay = review ? 0.6 : 0.45 * Double(1 << min(failures-1, 4))
+            delay = review ? 0.6 : 0.45 * Double(1 << min(failures - 1, 4))
             if done == cues.count { complete = true }
         } else {
             let http = error as? HTTPFailure
@@ -224,7 +239,7 @@ import Foundation
         if journal == nil { return ("正在读取\(name)缓存", false) }
         if complete { return ("全片\(name)完成", false) }
         let fallback = review ? "保留初翻" : "保留原文"
-        if pending.isEmpty { return ("\(name)结束，\(cues.count-done) 条\(fallback)", true) }
+        if pending.isEmpty { return ("\(name)结束，\(cues.count - done) 条\(fallback)", true) }
         if rejected { return ("\(name)授权失败，请检查密钥", true) }
         if stopped { return ("\(name)已停止，\(fallback)", true) }
         let throttle = TranslationQueue.shared.cooldown.timeIntervalSinceNow
@@ -244,8 +259,34 @@ import Foundation
     }
 }
 
+/// Cross-video background review queue (`maxTasks = 5`) ported 1:1 from Android 0.3.14 CaptionReviewQueue.
+/// Foreground playback always preempts background work immediately.
 @MainActor final class TranslationQueue {
     static let shared = TranslationQueue()
+    static let maxTasks = 5
+    private static let draftChunk = 96
+
+    // MARK: - 0.3.14 Cross-Video Background Review Queue State
+
+    private(set) var epoch: UInt64 = 1
+    private var backgroundPending = [BackgroundReviewTask]()
+    private var activeBackground: BackgroundReviewTask?
+    private var activeClient: CaptionService?
+    private var activeWorker: Task<Void, Never>?
+    private var activeToken: UUID?
+    private var foregroundOwner = ""
+    private var foregroundVideo = ""
+    private var foregroundBusy = false
+    private(set) var completedCount = 0
+    private(set) var evictedCount = 0
+    private(set) var preemptedCount = 0
+
+    var queuedCount: Int {
+        backgroundPending.count + (activeBackground != nil ? 1 : 0)
+    }
+
+    // MARK: - Legacy Jobs State (retained for unit tests)
+
     private(set) var jobs = [TranslationJob]()
     private var pump: Task<Void, Never>?
     private weak var foreground: TranslationJob?
@@ -253,6 +294,16 @@ import Foundation
     var throttled: Bool { cooldown > Date() }
 
     func reset() {
+        epoch &+= 1
+        preemptActive(requeue: false)
+        backgroundPending.removeAll()
+        foregroundOwner = ""
+        foregroundVideo = ""
+        foregroundBusy = false
+        completedCount = 0
+        evictedCount = 0
+        preemptedCount = 0
+
         jobs.forEach { $0.cancel() }
         jobs.removeAll()
         foreground = nil
@@ -261,12 +312,198 @@ import Foundation
         pump = nil
     }
 
+    func setForeground(owner: String, video: String, busy: Bool) {
+        foregroundOwner = owner
+        foregroundVideo = video
+        foregroundBusy = busy
+        pruneInvalidBackground()
+        if !video.isEmpty {
+            backgroundPending.removeAll { $0.profile.owner == owner && $0.video == video }
+        }
+        if let active = activeBackground {
+            let sameAsForeground = !video.isEmpty && active.video == video && active.profile.owner == owner
+            if sameAsForeground || foregroundBusy {
+                preemptActive(requeue: !sameAsForeground)
+            }
+        } else if !foregroundBusy && !backgroundPending.isEmpty {
+            scheduleNextBackground()
+        }
+    }
+
+    func enqueueBackground(_ job: BackgroundReviewTask) {
+        guard !job.invalid(currentEpoch: epoch) else { return }
+        pruneInvalidBackground()
+        if foregroundBusy && job.video == foregroundVideo && job.profile.owner == foregroundOwner {
+            return
+        }
+        if let active = activeBackground, active.sameTarget(owner: job.profile.owner, video: job.video, kind: job.kind) {
+            return
+        }
+        backgroundPending.removeAll { $0.sameTarget(owner: job.profile.owner, video: job.video, kind: job.kind) }
+        let capacityForPending = activeBackground != nil ? Self.maxTasks - 1 : Self.maxTasks
+        while backgroundPending.count >= capacityForPending && !backgroundPending.isEmpty {
+            backgroundPending.removeLast()
+            evictedCount += 1
+        }
+        guard capacityForPending > 0 else { return }
+        backgroundPending.insert(job, at: 0)
+        if !foregroundBusy && activeBackground == nil {
+            scheduleNextBackground()
+        }
+    }
+
+    private func pruneInvalidBackground() {
+        backgroundPending.removeAll { $0.invalid(currentEpoch: epoch) }
+    }
+
+    private func preemptActive(requeue: Bool) {
+        guard let job = activeBackground else { return }
+        let client = activeClient
+        let worker = activeWorker
+        // Clear active slot BEFORE requeuing so total tasks never double-count against maxTasks = 5.
+        activeBackground = nil
+        activeClient = nil
+        activeWorker = nil
+        activeToken = nil
+        preemptedCount += 1
+        if requeue && !job.invalid(currentEpoch: epoch) {
+            backgroundPending.removeAll { $0.sameTarget(owner: job.profile.owner, video: job.video, kind: job.kind) }
+            while backgroundPending.count >= Self.maxTasks {
+                backgroundPending.removeLast()
+                evictedCount += 1
+            }
+            backgroundPending.insert(job, at: 0)
+        }
+        client?.cancel()
+        worker?.cancel()
+    }
+
+    private func scheduleNextBackground() {
+        pruneInvalidBackground()
+        guard !foregroundBusy, activeBackground == nil, !backgroundPending.isEmpty else { return }
+        let nextJob = backgroundPending.removeFirst()
+        let token = UUID()
+        activeBackground = nextJob
+        activeToken = token
+        activeWorker = Task { [weak self] in
+            await self?.runBackgroundJob(nextJob, token: token)
+        }
+    }
+
+    private func shouldStopBackground(_ job: BackgroundReviewTask, token: UUID) -> Bool {
+        activeToken != token || foregroundBusy || job.invalid(currentEpoch: epoch) || Task.isCancelled
+    }
+
+    private func bindBackgroundClient(_ client: CaptionService, job: BackgroundReviewTask, token: UUID) -> CaptionService? {
+        if shouldStopBackground(job, token: token) {
+            client.cancel()
+            return nil
+        }
+        activeClient = client
+        return client
+    }
+
+    private func runBackgroundJob(_ job: BackgroundReviewTask, token: UUID) async {
+        var finished = false
+        defer {
+            if activeToken == token {
+                activeClient = nil
+                activeBackground = nil
+                activeWorker = nil
+                activeToken = nil
+                if finished { completedCount += 1 }
+            }
+            if !foregroundBusy && activeBackground == nil && !backgroundPending.isEmpty {
+                scheduleNextBackground()
+            }
+        }
+        do {
+            guard !shouldStopBackground(job, token: token) else { return }
+            let (draftJournal, initialDrafts) = await CaptionDisk.shared.openDrafts(
+                job.video, job.kind, job.profile, job.cues, directory: job.cacheDirectory)
+            guard !shouldStopBackground(job, token: token) else { return }
+            var drafts = initialDrafts
+            var missing = IndexSet()
+            for (i, d) in drafts.enumerated() where d == nil { missing.insert(i) }
+            var checklist = false
+            var guardCount = 0
+            while !missing.isEmpty && guardCount < job.cues.count + 8 {
+                guardCount += 1
+                guard !shouldStopBackground(job, token: token), let first = missing.first else { return }
+                let limit = checklist ? DraftSequence.checklistSize : Self.draftChunk
+                var batch = IndexSet()
+                var cur: Int? = first
+                while let i = cur, batch.count < limit {
+                    batch.insert(i)
+                    cur = missing.integerGreaterThan(i)
+                }
+                guard let client = bindBackgroundClient(
+                    CaptionService(cues: job.cues, recovering: checklist), job: job, token: token
+                ) else { return }
+                let upper = (batch.last ?? first) + 1
+                let header = "Video title: \(CaptionJSON.quote(String(job.title.prefix(300))))\n"
+                    + "[ID,startMs,endMs,English,hardBreakBefore,estimatedStart]:\n"
+                let source = checklist
+                    ? "Excerpt. " + header + CaptionService.transcript(
+                        job.cues, start: max(0, first - 12), end: min(job.cues.count, upper + 12))
+                    : "Full transcript. " + header + CaptionService.transcript(job.cues, start: 0, end: job.cues.count)
+                var savedInBatch = 0
+                var batchEntries = [(Int, String)]()
+                do {
+                    try await client.streamDrafts(
+                        job.profile,
+                        source: source,
+                        targets: batch,
+                        first: first,
+                        session: job.session
+                    ) { [weak self] id, text in
+                        guard let self, !self.shouldStopBackground(job, token: token) else {
+                            throw CancellationError()
+                        }
+                        drafts[id] = text
+                        missing.remove(id)
+                        savedInBatch += 1
+                        batchEntries.append((id, text))
+                    }
+                } catch CaptionTransportError.incompleteReply {
+                    if !batchEntries.isEmpty {
+                        await CaptionDisk.shared.appendDrafts(draftJournal, entries: batchEntries)
+                    }
+                    guard !shouldStopBackground(job, token: token) else { return }
+                    if client.needsDraftChecklist || savedInBatch == 0 { checklist = true }
+                    continue
+                }
+                if !batchEntries.isEmpty {
+                    await CaptionDisk.shared.appendDrafts(draftJournal, entries: batchEntries)
+                }
+                if client.needsDraftChecklist { checklist = true }
+            }
+            guard missing.isEmpty, !shouldStopBackground(job, token: token) else { return }
+            let plan = try CaptionPatch.create(cues: job.cues, drafts: drafts, language: job.profile.language,
+                                               title: job.title, channel: job.channel)
+            let store = PatchStore(job.video, job.kind, job.profile, plan: plan, directory: job.cacheDirectory)
+            if await CaptionDisk.shared.loadPatch(store) != nil {
+                finished = true
+                return
+            }
+            guard let reviewClient = bindBackgroundClient(CaptionService(), job: job, token: token) else { return }
+            let result = try await reviewClient.patch(job.profile, plan: plan, session: job.session)
+            guard !shouldStopBackground(job, token: token) else { return }
+            if await CaptionDisk.shared.savePatch(store, result: result) {
+                finished = true
+            }
+        } catch {
+            // Background failures stay silent and leave any translated draft rows intact.
+        }
+    }
+
+    // MARK: - Legacy Focus/Leave Queue API (retained for unit tests)
+
     private func matches(_ a: Profile, _ b: Profile) -> Bool {
         a.owner == b.owner && a.provider == b.provider && a.model == b.model
             && a.key == b.key && a.language == b.language && a.reviewEnabled == b.reviewEnabled
     }
 
-    // Swift tracks are values. Only reuse an active job when every source cue and time matches.
     @discardableResult
     func focus(_ candidate: TranslationJob) -> TranslationJob {
         let time = Date()
@@ -322,7 +559,6 @@ import Foundation
     func nextJob(at time: Date) -> TranslationJob? {
         for job in jobs where !job.complete && !job.stopped && !job.cancelled && !job.pending.isEmpty {
             if job.journal == nil || (time >= cooldown && job.ready <= time && (job.draft == nil || job.canWork)) { return job }
-            // Let the foreground player load its first segments and caption preview.
             if job === foreground && time.timeIntervalSince(job.entered) < 2.2 { return nil }
         }
         return nil
