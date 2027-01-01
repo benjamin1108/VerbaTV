@@ -1,0 +1,3 @@
+# These two pre-registered CSV hashes include the UTF-8 BOM and CRLF.
+archive-list.csv -text whitespace=cr-at-eol
+holdout.csv -text whitespace=cr-at-eol
