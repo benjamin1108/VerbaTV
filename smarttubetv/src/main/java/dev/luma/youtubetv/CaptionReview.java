@@ -338,13 +338,13 @@ final class CaptionReview {
             if (cue.left == null || cut != candidate.lastIndexOf('|')) return new Check(null, "split");
             String a = candidate.substring(0,cut).trim(), b = candidate.substring(cut+1).trim();
             if (!SPEECH.matcher(a).find() || !SPEECH.matcher(b).find() || a.equals(b)) return new Check(null, "split_text");
-            if (!sameNumbers(cue.left.text,a) || !sameNumbers(cue.right.text,b))
+            if (!CaptionQuantities.compatible(cue.left.text,a) || !CaptionQuantities.compatible(cue.right.text,b))
                 return new Check(null, "split_numbers");
             candidate = a + "|" + b;
         }
         String plain = candidate.replace("|", "");
         if (!SPEECH.matcher(plain).find() || plain.length() > Math.max(48, draft.length()*2)) return new Check(null, "length");
-        if (!sameNumbers(cue.text,plain)) return new Check(null, "numbers");
+        if (!CaptionQuantities.compatible(cue.text,plain)) return new Check(null, "numbers");
         if (NEGATIVE.matcher(cue.text).find() && NEGATIVE_ZH.matcher(draft).find()
                 && !NEGATIVE_ZH.matcher(plain).find()) return new Check(null, "negation");
         String source = sourceUnits(cue.text), translated = units(plain), original = units(draft);

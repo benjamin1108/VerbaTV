@@ -30,6 +30,19 @@ public final class CaptionRuntimeChecks {
         } catch (IOException expected) {
             if (!"echo".equals(expected.getMessage())) throw expected;
         }
-        System.out.println("Runtime Han script, translation language and repeated predicate checks passed.");
+        List<CaptionCue> active=new java.util.ArrayList<>();
+        for(int i=0;i<22;i++)active.add(new CaptionCue(i*2200,i*2200+2100,"Continue."));
+        BitSet remaining=new BitSet();
+        remaining.set(0,active.size());
+        BitSet delivered=new BitSet();
+        DraftSequence receipt=new DraftSequence(active,remaining,0,(i,s)->delivered.set(i),null);
+        for(int i=0;i<19;i++)receipt.accept(i,"第一段对白",i==10);
+        receipt.finish(true);
+        if(delivered.cardinality()!=11 || remaining.cardinality()!=11 || remaining.nextSetBit(0)!=11)
+            throw new AssertionError("Unbound tail should stay out of the journal");
+        if (!CaptionQuantities.compatible("2 kg with 15 kilometers","15公里及2公斤")
+                || CaptionQuantities.compatible("2 kg with 15 kilometers","2公里及15公斤"))
+            throw new AssertionError("Measured quantity changed units");
+        System.out.println("Runtime Han script, language, repetition, measurements and early completion checks passed.");
     }
 }
