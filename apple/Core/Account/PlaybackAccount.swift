@@ -6,10 +6,12 @@ struct PlaybackAccount: Sendable {
     enum Endpoint: String { case player, next }
     let token: @Sendable (String) async throws -> String
     let fetch: @Sendable (URLRequest) async throws -> Data
+    var challenge: (@Sendable () async throws -> TVPlayerChallenge.Prepared)? = nil
 
     static let device = PlaybackAccount(
         token: { try await GoogleAuth.shared.token($0) },
-        fetch: { try await Transport.fetch($0) }
+        fetch: { try await Transport.fetch($0) },
+        challenge: { try await TVPlayerChallenge.shared.prepared() }
     )
 
     func load(_ endpoint: Endpoint, videoID: String, owner: String, prefs: Preferences,
@@ -25,10 +27,14 @@ struct PlaybackAccount: Sendable {
         // Only these first-party endpoints receive the access token. Never
         // pass it to a response-supplied host or follow a redirect with it.
         let player = endpoint == .player
+        let prepared = player ? try await challenge?() : nil
+        try Task.checkCancellation()
         let params: JSON
         if !player, let continuation { params = ["continuation": continuation] }
         else { params = ["videoId": videoID] }
-        var request = try YouTube.request(endpoint.rawValue, params, prefs: prefs, tv: player)
+        var request = try YouTube.request(
+            endpoint.rawValue, params, prefs: prefs, tv: !player,
+            tvPlayer: player, signatureTimestamp: prepared?.signatureTimestamp)
         request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -42,9 +48,6 @@ struct PlaybackAccount: Sendable {
         }
         try Task.checkCancellation()
         guard !root.isEmpty else { throw VerbaError("无法读取当前账号的播放响应。") }
-        #if VERBA_PLAYER_QA && os(tvOS)
-        if player { TVMediaFailure.reviewPlayer(root, id: videoID, request: request) }
-        #endif
         let recognized = Self.recognized(root)
         if recognized == false || root.object("playabilityStatus").str("status") == "LOGIN_REQUIRED" {
             diagnostics?.record(.accountDeclined)
@@ -54,8 +57,12 @@ struct PlaybackAccount: Sendable {
             diagnostics?.record(.accountUnconfirmed)
             throw VerbaError("无法确认播放账号，已停止加载。")
         }
+        let resolved = player ? (try prepared?.decipher(root) ?? root) : root
+        #if VERBA_PLAYER_QA && os(tvOS)
+        if player { TVMediaFailure.reviewPlayer(resolved, id: videoID, request: request) }
+        #endif
         diagnostics?.record(recognized == true ? .accountConfirmed : .accountUnconfirmed, signedIn: recognized)
-        return root
+        return resolved
     }
 
     // A successful HTTP status alone does not identify the viewer.

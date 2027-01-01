@@ -79,9 +79,14 @@ extension Checks {
                 "each playback operation resolves only the selected account")
         for (i, req) in calls.enumerated() {
             let path = i == 1 ? "next" : "player"
+            let client = req.httpBody?.json.path("context", "client") ?? [:]
             require(req.url?.absoluteString == "https://www.youtube.com/youtubei/v1/\(path)?prettyPrint=false" &&
                     req.httpMethod == "POST" && !req.httpShouldHandleCookies &&
                     req.cachePolicy == .reloadIgnoringLocalCacheData, "account requests are fixed, uncached and isolated")
+            require(client.str("clientName") == "TVHTML5" &&
+                    client.str("clientVersion") == (i == 1 ? YouTube.tvVersion : YouTube.tvPlayerVersion) &&
+                    req.value(forHTTPHeaderField: "X-Youtube-Client-Name") == "7",
+                    "signed VOD and watch-next requests always use TVHTML5, never WEB or VISIONOS")
             require(req.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-\(owners[i])-\(i+1)" &&
                     req.value(forHTTPHeaderField: "X-Goog-Visitor-Id") == nil &&
                     req.httpBody?.json.str("videoId") == "public-test" &&
@@ -123,12 +128,12 @@ extension Checks {
         let source = try movie.stream(height: 720, audio: nil, service: first)
         defer { source.stop() }
         let spec = source.store.spec
-        require(spec.client.userAgent == movie.userAgent && movie.userAgent == YouTube.tvAgent,
+        require(spec.client.userAgent == movie.userAgent && movie.userAgent == YouTube.tvPlayerAgent,
                 "account player and segment request use the same client")
         let body = try Fields(spec.encode(position: 15_000, cookie: nil))
         let envelope = try Fields(body.data[19]!)
         let client = try Fields(envelope.data[1]!)
-        require(client.number[16] == 7 && client.data[17]?.string == YouTube.tvVersion &&
+        require(client.number[16] == 7 && client.data[17]?.string == YouTube.tvPlayerVersion &&
                 client.data[13] == nil && client.data[18] == nil, "no unrelated device in signed segments")
         require(movie.renewal(for: spec, service: second) == nil &&
                 movie.renewal(for: spec, service: YouTube()) == nil, "reject cross-account and guest renewal")
@@ -202,5 +207,88 @@ extension Checks {
             require(false, "wrong owner cannot open the media session")
         } catch is VerbaError {}
         print("PASS signed playback stops on invalid credentials, explicit logout, 401, 403 and 429")
+
+        try await verifyTVPlayerChallenge()
+    }
+
+    private static func verifyTVPlayerChallenge() async throws {
+        let prepared = try TVPlayerChallenge.Prepared(
+            playerPath: "/s/player/fixture01/tv-player-es6.vflset/tv-player-es6.js",
+            signatureTimestamp: 20802,
+            preprocessed: #"""
+                _result.n = function(v) { return "tvn_" + v.split("").reverse().join(""); };
+                _result.sig = function(v) { return "tvs_" + v; };
+            """#)
+        actor RequestBox {
+            var items = [URLRequest]()
+            func append(_ req: URLRequest) { items.append(req) }
+        }
+        let box = RequestBox()
+        let signedAccount = PlaybackAccount(
+            token: { "token-\($0)" },
+            fetch: { req in
+                await box.append(req)
+                if req.url?.path.hasSuffix("/next") == true {
+                    return try ([
+                        "responseContext": ["mainAppWebResponseContext": ["loggedOut": false]],
+                        "currentVideoEndpoint": ["watchEndpoint": ["videoId": "iDEarfzu7PU"]],
+                    ] as JSON).data()
+                }
+                let formats: [JSON] = [
+                    [
+                        "itag": 337, "height": 2160, "width": 3840, "fps": 30, "bitrate": 24_090_204,
+                        "contentLength": "2400000000",
+                        "mimeType": "video/webm; codecs=\"vp9.2\"",
+                        "url": "https://rr1---sn-test.googlevideo.com/videoplayback?itag=337&n=rawVideoN&sparams=itag",
+                    ],
+                    [
+                        "itag": 140, "bitrate": 129_487, "contentLength": "12000000",
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "signatureCipher": "s=rawAudioS&sp=sig&url=https%3A%2F%2Frr1---sn-test.googlevideo.com%2Fvideoplayback%3Fitag%3D140%26n%3DrawAudioN",
+                    ],
+                    [
+                        "itag": 299, "height": 1080, "width": 1920, "fps": 60, "bitrate": 5_000_000,
+                        "mimeType": "video/mp4; codecs=\"avc1.64002a\"",
+                        "signatureCipher": "s=badHost&sp=sig&url=https%3A%2F%2Fevil.example.com%2Fvideo%3Fn%3DrawBad",
+                    ],
+                ]
+                return try ([
+                    "playabilityStatus": ["status": "OK"],
+                    "videoDetails": ["videoId": "iDEarfzu7PU", "lengthSeconds": "7622"],
+                    "responseContext": ["mainAppWebResponseContext": ["loggedOut": false]],
+                    "playerConfig": ["mediaCommonConfig": ["mediaUstreamerRequestConfig": ["videoPlaybackUstreamerConfig": "AQ=="]]],
+                    "streamingData": [
+                        "adaptiveFormats": formats,
+                        "serverAbrStreamingUrl": "https://rr1---sn-test.googlevideo.com/videoplayback?sabr=1&n=rawSabrN",
+                    ],
+                ] as JSON).data()
+            },
+            challenge: { prepared }
+        )
+        let yt = YouTube(owner: "tv-user", playbackAccount: signedAccount)
+        let resolved = try await yt.player("iDEarfzu7PU")
+        _ = try await yt.watchNext("iDEarfzu7PU")
+        let captured = await box.items
+        require(captured.count == 2, "one signed player and one signed next request")
+        let playerBody = captured[0].httpBody?.json ?? [:]
+        require(playerBody.path("playbackContext", "contentPlaybackContext").num("signatureTimestamp") == 20802 &&
+                playerBody.path("playbackContext", "devicePlaybackCapabilities")["supportXhr"] as? Bool == false &&
+                playerBody.path("playbackContext", "devicePlaybackCapabilities")["supportsVp9Encoding"] as? Bool == true &&
+                captured[1].httpBody?.json["playbackContext"] == nil,
+                "signed player carries matching signatureTimestamp and supportXhr=false; next stays clean")
+        require(resolved.accountConfirmed && resolved.directFormats.count == 2,
+                "decipheredgooglevideo tracks admitted while non-googlevideo cipher host is rejected")
+        require(resolved.remote?.absoluteString.contains("n=tvn_NrbaSwar") == true,
+                "SABR endpoint n-parameter transformed with the same TV player script")
+        guard case let .file(pair, heights, _, _) = try resolved.source(height: 0, audio: nil) else {
+            fatalError("expected 4K HDR direct file route after TV n/sig deciphering")
+        }
+        require(pair.height == 2160 && pair.hdr && heights.first == 2160 &&
+                pair.video.absoluteString.contains("n=tvn_NoediVwar") &&
+                pair.audio?.absoluteString.contains("n=tvn_NoiduAwar") == true &&
+                pair.audio?.absoluteString.contains("sig=tvs_rawAudioS") == true &&
+                pair.userAgent == YouTube.tvPlayerAgent,
+                "4K HDR VP9 video and ciphered AAC audio deciphered for DirectStreamRelay + MPV")
+        print("PASS TV player signatureTimestamp, n/sig challenge solving, 4K HDR selection and host isolation")
     }
 }

@@ -95,6 +95,8 @@ extension VerbaModel {
             try? FileManager.default.removeItem(at: report)
             TVMediaFailure.clearReview()
             try? FileManager.default.removeItem(at: URL.cachesDirectory.appendingPathComponent("verba-account-result.json"))
+            try? FileManager.default.removeItem(at: URL.cachesDirectory.appendingPathComponent("verba-tv-session-stats.json"))
+            try? FileManager.default.removeItem(at: URL.cachesDirectory.appendingPathComponent("verba-playback-enable"))
             return
         }
         guard FileManager.default.fileExists(atPath: file.path) else { save("no fixture"); return }
@@ -226,12 +228,22 @@ extension VerbaModel {
                     row["preferredQuality"] = service.prefs.quality
                     // Inspect only the normal SABR request constructor. Do not
                     // start a listener or MPV. The injected sink never uses the network.
-                    if case .segmented = try movie.source(height: service.prefs.quality, audio: nil),
-                       movie.route == .sabr {
+                    switch try movie.source(height: service.prefs.quality, audio: nil) {
+                    case let .file(pair, heights, _, _):
+                        row["route"] = "file"
+                        row["heights"] = heights
+                        row["height"] = pair.height
+                        row["videoCodec"] = DirectVideoCodec(pair.codec)?.rawValue ?? "other"
+                        row["fps"] = pair.fps
+                        row["hdr"] = pair.hdr
+                        row["video"] = movie.directFormats.first { $0.directURL == pair.video }?.itag ?? 0
+                        row["audio"] = pair.audio.flatMap { u in movie.directFormats.first { $0.directURL == u }?.itag } ?? 0
+                    case .segmented where movie.route == .sabr:
                         let local = try movie.stream(height: service.prefs.quality, audio: nil, service: service,
                                                      fetch: { _ in throw CancellationError() })
                         defer { local.stop() }
                         let spec = local.store.spec
+                        row["route"] = "sabr"
                         row["video"] = spec.video.itag
                         row["audio"] = spec.audio.itag
                         row["height"] = spec.video.height
@@ -241,6 +253,8 @@ extension VerbaModel {
                         row["audioAAC"] = spec.audio.codec.hasPrefix("mp4a")
                         do { try await local.store.prepare() }
                         catch is CancellationError { row["sinkStopped"] = true }
+                    default:
+                        break
                     }
                 } catch { row["inspectionFailed"] = true }
                 try? row.data().write(to: output, options: .atomic)
@@ -259,11 +273,18 @@ extension VerbaModel {
                 if p.error == nil && p.position < 5 { continue }
                 break
             }
+            let relaySample = p.relay?.sample ?? RelaySample()
             let row: JSON = [
                 "signedResponse": p.movie?.accountConfirmed == true, "firstFrame": p.firstFrame,
                 "failure": p.error != nil, "position": p.position, "height": p.tvTracks?.height ?? 0,
+                "hdr": p.tvTracks?.hdr == true, "codec": p.tvTracks?.codec ?? "",
                 "video": p.tvTracks?.videoItag ?? 0, "audio": p.tvTracks?.audioItag ?? 0,
-                "actualHeight": Int(p.videoSize.height), "hardware": p.mpv?.snapshot().decoder == "videotoolbox"
+                "actualWidth": Int(p.videoSize.width), "actualHeight": Int(p.videoSize.height),
+                "hardware": p.mpv?.snapshot().decoder == "videotoolbox",
+                "buffered": p.buffered,
+                "video403": relaySample.video403, "audio403": relaySample.audio403,
+                "videoRequests": relaySample.videoRequests, "audioRequests": relaySample.audioRequests,
+                "chaptersLoaded": p.chapters.count, "relatedLoaded": p.related.count,
             ]
             try? row.data().write(to: output, options: .atomic)
         }

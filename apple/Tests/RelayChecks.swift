@@ -232,7 +232,8 @@ extension Checks {
                 let (_, http) = try await read(local.audio!, range: "bytes=0-")
                 let failed = bridge.sample
                 let request = failed.failedRequest
-                require(http.statusCode == 403 && failed.failedTrack == "音频" && request?.videoBytes == Int64(data.count) &&
+                require(http.statusCode == 403 && failed.failedTrack == "音频" && failed.audio403 == 1 && failed.video403 == 0 &&
+                        request?.videoBytes == Int64(data.count) &&
                         request?.audioBytes == 0 && request?.audioRequests == 1 && request?.offset == 0 &&
                         request?.phase == "首段", "first audio request denied after successful video")
             }

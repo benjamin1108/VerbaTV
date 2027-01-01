@@ -106,6 +106,13 @@ extension TVMediaFailure {
 extension TVMediaFailure {
     private static var reviewEnabled: Bool { ProcessInfo.processInfo.arguments.contains("--verba-account-check") }
 
+    static func saveSessionTelemetry(_ row: JSON) {
+        let marker = URL.cachesDirectory.appendingPathComponent("verba-playback-enable")
+        guard FileManager.default.fileExists(atPath: marker.path) else { return }
+        let out = URL.cachesDirectory.appendingPathComponent("verba-tv-session-stats.json")
+        try? row.data().write(to: out, options: .atomic)
+    }
+
     static func clearReview() {
         for name in ["http", "reply", "first", "transport"] {
             try? FileManager.default.removeItem(at: URL.cachesDirectory.appendingPathComponent("verba-\(name)-check.json"))
@@ -120,7 +127,8 @@ extension TVMediaFailure {
         let selected = request.httpBody?.json.path("context", "client")
         var report: JSON = [
             "authorizedRequest": request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true,
-            "tvContext": selected?.str("clientName") == "TVHTML5" && selected?.str("clientVersion") == YouTube.tvVersion,
+            "tvContext": selected?.str("clientName") == "TVHTML5"
+                && [YouTube.tvPlayerVersion, YouTube.tvVersion].contains(selected?.str("clientVersion") ?? ""),
             "loginAcknowledged": PlaybackAccount.recognized(root) == true,
             "ok": root.object("playabilityStatus").str("status") == "OK",
             "matchingVideo": root.object("videoDetails").str("videoId") == id,

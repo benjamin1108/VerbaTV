@@ -212,12 +212,12 @@ struct StreamRequest {
             switch self {
             case .ios: return YouTube.agent
             case .appleDirect: return YouTube.visionAgent
-            case .tvAccount: return YouTube.tvAgent
+            case .tvAccount: return YouTube.tvPlayerAgent
             }
         }
 
         var context: Data {
-            if self == .tvAccount { return field(16, 7) + field(17, YouTube.tvVersion) }
+            if self == .tvAccount { return field(16, 7) + field(17, YouTube.tvPlayerVersion) }
             let direct = self == .appleDirect
             let device = field(12, "Apple") + field(13, direct ? YouTube.visionDevice : YouTube.device)
             let version = field(16, direct ? 101 : 5) + field(17, direct ? YouTube.visionVersion : YouTube.version)
