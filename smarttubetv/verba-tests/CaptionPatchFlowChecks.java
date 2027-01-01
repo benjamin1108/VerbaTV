@@ -101,6 +101,10 @@ public final class CaptionPatchFlowChecks {
                     check(revision.find(),"missing revision");
                     return bytes(delta(false,doc(revision.group(1),""))+"data: [DONE]\n\n");
                 }
+                if(kind.equals("sequence")) {
+                    String wire=DraftSequenceChecks.reply(user);
+                    return bytes(delta(gemini,wire)+"data: [DONE]\n\n");
+                }
                 if(kind.equals("landing")) {
                     arrived.countDown();
                     if(!release.await(5,TimeUnit.SECONDS))throw new IOException("delayed fixture");

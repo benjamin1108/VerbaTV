@@ -26,10 +26,18 @@ final class TranslationService {
     CaptionAudit.Exchange trace;
     final List<CaptionAudit.Exchange> earlier = new ArrayList<>();
     int localizedCalls;
+    boolean needsDraftChecklist;
+    private final boolean recovering;
+    BitSet separate;
     private boolean compactAttempt;
 
     TranslationService() { this(null); }
-    TranslationService(List<CaptionCue> cues) { this.cues = cues; }
+    TranslationService(List<CaptionCue> cues) { this(cues,false); }
+
+    TranslationService(List<CaptionCue> cues, boolean recovering) {
+        this.cues = cues;
+        this.recovering = recovering;
+    }
 
     interface Sink { void accept(int id, String text) throws IOException; }
 
@@ -65,8 +73,17 @@ final class TranslationService {
 
     private byte[] payload(TranslationSettings s, String source, BitSet ids, int first, boolean review,
                            boolean anchored) throws JSONException {
-        String instructions = CaptionPrompts.instructions(s.targetLanguage, review, anchored);
-        StringBuilder input = new StringBuilder(source).append('\n');
+        String instructions;
+        StringBuilder input = new StringBuilder();
+        if (recovering && (anchored || ids.cardinality()==1)) {
+            instructions = anchored ? CaptionPrompts.recovery(s.targetLanguage) : CaptionPrompts.fragment(s.targetLanguage);
+            input.append("Excerpt. Independent source fragments [ID,English]\n");
+            for (int i = ids.nextSetBit(0); i >= 0; i = ids.nextSetBit(i+1))
+                input.append(new JSONArray().put(i).put(cues.get(i).text)).append('\n');
+        } else {
+            instructions = CaptionPrompts.instructions(s.targetLanguage, review, anchored);
+            input.append(source).append('\n');
+        }
         if (anchored) {
             JSONArray checklist = new JSONArray();
             for (int i = ids.nextSetBit(0); i >= 0; i = ids.nextSetBit(i+1))
@@ -125,7 +142,21 @@ final class TranslationService {
     }
 
     void stream(TranslationSettings s, String source, BitSet targets, int first, Sink sink) throws IOException {
-        stream(s, source, targets, first, sink, null);
+        if (!recovering || targets.cardinality() == 1) {
+            stream(s, source, targets, first, sink, null);
+            return;
+        }
+        DraftRepair batch = new DraftRepair(cues,targets);
+        try {
+            stream(s, source, targets, first, batch::add, null);
+        } catch (IncompleteReply partial) {
+            // Only validated rows can be published. Cancellation and HTTP
+            // failures propagate normally and never start a second request.
+        }
+        check(s);
+        s.requireCurrent();
+        separate = batch.publish(sink,trace);
+        if (!separate.isEmpty()) throw new IncompleteReply();
     }
 
     void review(TranslationSettings s, String source, BitSet targets, ReviewSink sink) throws IOException {
@@ -136,7 +167,8 @@ final class TranslationService {
                         Sink sink, ReviewSink groups) throws IOException {
         boolean review = groups != null;
         int count = targets.cardinality();
-        boolean anchored = !review && cues != null && count > 1 && count <= 12 && targets.nextSetBit(0) == first;
+        boolean anchored = !review && cues != null && count > 1
+                && count <= DraftSequence.CHECKLIST_SIZE && targets.nextSetBit(0) == first;
         // Preserve the two-column draft protocol. Some services echo a third,
         // English column. Only consume it when it matches the requested ID exactly.
         boolean optionalEcho = !review && s.provider != null && cues != null && !anchored;
@@ -149,10 +181,18 @@ final class TranslationService {
             s.requireCurrent();
             sink.accept(id, text);
         }, trace, (anchored || optionalEcho) ? cues : null, optionalEcho);
+        if (optionalEcho && count > 1)
+            rows.sequence = new DraftSequence(cues, rows.missing, first, rows.sink, trace);
+        Response response = new Response(rows);
         try {
-            send(s, payload(s, source, targets, first, review, anchored), new Response(rows));
+            send(s, payload(s, source, targets, first, review, anchored), response);
         } catch (JSONException malformed) {
             throw new IOException("字幕请求格式错误。");
+        } finally {
+            if (rows.sequence != null) {
+                rows.sequence.finish(response.finished);
+                needsDraftChecklist = rows.sequence.needsChecklist;
+            }
         }
         if (!rows.missing.isEmpty()) throw new IncompleteReply();
     }
@@ -356,6 +396,7 @@ final class TranslationService {
         private final CaptionAudit.Exchange trace;
         private final List<CaptionCue> cues;
         private final boolean optionalEcho;
+        private DraftSequence sequence;
         final BitSet missing;
         private final StringBuilder row = new StringBuilder();
         private boolean quoted, escaped;
@@ -390,7 +431,10 @@ final class TranslationService {
             if (trace != null) trace.receive(text);
             for (int i = 0; i < text.length(); i++) {
                 char c = text.charAt(i);
-                if (!quoted && c == '[') row.setLength(0);
+                if (!quoted && c == '[') {
+                    if (sequence != null && row.length() > 1) sequence.broken(row);
+                    row.setLength(0);
+                }
                 if (row.length() == 0 && c != '[') continue;
                 if (row.length() > MAX_CUE_CHARS * 20) throw new IOException("字幕行过长。");
                 row.append(c);
@@ -399,6 +443,7 @@ final class TranslationService {
                 else if (c == '"') quoted = !quoted;
                 else if (!quoted && c == ']') {
                     deliver();
+                    if (sequence != null) sequence.broken(row);
                     row.setLength(0);
                 }
             }
@@ -413,7 +458,12 @@ final class TranslationService {
                 int id = pair.getInt(0);
                 if (id < 0 || !missing.get(id)) return;
                 String value = pair.getString(valueIndex).trim();
-                if (value.isEmpty() || value.length() > MAX_CUE_CHARS * 3) return;
+                if (value.length() > MAX_CUE_CHARS * 3) return;
+                if (sequence != null && valueIndex == 1) {
+                    sequence.accept(id,value,false);
+                    return;
+                }
+                if (value.isEmpty()) return;
                 if (groups != null) {
                     if (!(pair.get(1) instanceof Integer) || id <= previousEnd) return;
                     int last = pair.getInt(1);
@@ -434,8 +484,11 @@ final class TranslationService {
                         if (trace != null) trace.row(id,1,value,"blank_or_marker",null);
                         return;
                     }
-                    sink.accept(id, value);
-                    missing.clear(id);
+                    if (sequence != null) sequence.accept(id,value,true);
+                    else {
+                        sink.accept(id, value);
+                        missing.clear(id);
+                    }
                 }
             } catch (JSONException ignored) {
                 // 格式损坏的行留在待补集合，不丢弃其他已经返回的编号。

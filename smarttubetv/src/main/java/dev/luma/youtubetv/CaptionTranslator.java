@@ -240,7 +240,9 @@ public final class CaptionTranslator implements AutoCloseable {
                 // 片尾只有少量台词时，避免模型在同一批次里把片头译文串到末尾。仍提供完整上下文。
                 ids.clear(0, first);
             }
-            TranslationService client = part.client = new TranslationService(t.cues);
+            if (part.separate.get(first)) ids.clear(first+1,ids.length());
+            else ids.andNot(part.separate);
+            TranslationService client = part.client = new TranslationService(t.cues, part.checklist);
             part.next = first;
             part.waitSince = time;
             t.running++;
@@ -292,7 +294,15 @@ public final class CaptionTranslator implements AutoCloseable {
             if (!cancelled) {
                 part.client = null;
                 t.running--;
-                if (failure != null) failed(t, part, failure, count[0] > 0, local);
+                if (client.needsDraftChecklist) {
+                    part.checklist = true;
+                    part.local = true;
+                    part.limit = Math.min(part.limit, DraftSequence.CHECKLIST_SIZE);
+                }
+                if (client.separate != null && !client.separate.isEmpty()) {
+                    part.separate.or(client.separate);
+                    t.nextStart = 0;
+                } else if (failure != null) failed(t, part, failure, count[0] > 0, local);
                 else if (urgent) t.nextStart = 0;
                 retryMs = part.stopped || t.stopped ? 0 : Math.max(0, part.retryAt - now());
             }
@@ -774,7 +784,8 @@ public final class CaptionTranslator implements AutoCloseable {
     private static final class Segment {
         final int start, end;
         int next, failures, limit, httpCode;
-        boolean stopped, local;
+        boolean stopped, local, checklist;
+        final BitSet separate = new BitSet();
         long retryAt, waitSince;
         String error = "";
         TranslationService client;
