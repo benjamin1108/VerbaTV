@@ -21,6 +21,15 @@ final class DraftSequence {
     private final TranslationService.Sink sink;
     private final CaptionAudit.Exchange trace;
     private final ArrayDeque<Entry> pending = new ArrayDeque<>();
+    // The model can answer 0..n in order while silently absorbing phrases,
+    // then close the JSON before the requested final ID. Show these drafts as
+    // they arrive, but don't persist an unbound suffix until we know the end.
+    private final ArrayDeque<Entry> provisional = new ArrayDeque<>();
+    private final BitSet landmarks = new BitSet();
+    private static final Pattern NUMBER = Pattern.compile("[0-9]+(?:[.,][0-9]+)*");
+    TranslationService.Sink preview;
+    private boolean fromFirst;
+    private int last = -1;
     private final int first;
     private int next;
     private static final Pattern SLOT = Pattern.compile("^\\[\\s*(0|[1-9][0-9]{0,7})\\s*[,\\]]");
@@ -41,11 +50,41 @@ final class DraftSequence {
         this.sink = sink;
         this.trace = trace;
         unseen = (BitSet) missing.clone();
+        // A repeated year, item number, etc. cannot locate a row. Require an
+        // unambiguous numeric span in the requested English and the same
+        // complete sequence in its translation. Never infer a new ID from it.
+        java.util.Map<String,Integer> owners = new java.util.HashMap<>();
+        for (int i=missing.nextSetBit(0);i>=0;i=missing.nextSetBit(i+1)) {
+            String n = numbers(cues.get(i).text);
+            if (!n.isEmpty()) owners.put(n, owners.containsKey(n) ? -1 : i);
+        }
+        for (int id : owners.values()) if (id>=0) landmarks.set(id);
+    }
+
+    private static String numbers(String s) {
+        Matcher m=NUMBER.matcher(s);
+        StringBuilder key=new StringBuilder();
+        while (m.find()) key.append('/').append(m.group());
+        return key.toString();
+    }
+
+    private void publish(Entry e) throws IOException {
+        sink.accept(e.id,e.text);
+        missing.clear(e.id);
+    }
+
+    private void confirm() throws IOException {
+        while (!provisional.isEmpty()) publish(provisional.removeFirst());
     }
 
     private void emit(Entry e) throws IOException {
-        sink.accept(e.id, e.text);
-        missing.clear(e.id);
+        if (landmarks.get(e.id) && numbers(e.text).equals(numbers(cues.get(e.id).text))) {
+            confirm();
+            publish(e);
+        } else {
+            provisional.addLast(e);
+            if (preview != null) preview.accept(e.id,e.text);
+        }
     }
 
     private void flush() throws IOException {
@@ -89,7 +128,8 @@ final class DraftSequence {
         if (!started) {
             // A reply starting partway through the request has no previous
             // output to absorb the missing prefix. Keep its ordered suffix.
-            if (id != next) needsChecklist = true;
+            fromFirst = id == next;
+            if (!fromFirst) needsChecklist = true;
             next = id;
             started = true;
         }
@@ -97,6 +137,7 @@ final class DraftSequence {
             gap(next);
             shifted = true;
         }
+        last = id;
         unseen.clear(id);
         if (id == next) {
             next = unseen.nextSetBit(id + 1);
@@ -114,7 +155,8 @@ final class DraftSequence {
             long ahead = cues.get(id).startMs - cues.get(first).startMs;
             if (anchored || id == first || ahead >= 0 && ahead < 3000) {
                 flush();
-                emit(e);
+                confirm();
+                publish(e);
             } else {
                 if (pending.size() == LOOK_BEHIND) emit(pending.removeFirst());
                 pending.addLast(e);
@@ -125,7 +167,14 @@ final class DraftSequence {
     void finish(boolean complete) throws IOException {
         // A clean early end can have swallowed the last ID. A transport failure
         // alone is not evidence of that. Keep every previously completed row.
-        if (complete && next >= 0 && !shifted) gap(next);
+        boolean earlyEnd = complete && next >= 0 && !shifted;
+        if (earlyEnd) gap(next);
         flush();
+        if (earlyEnd && fromFirst && next > last && last >= 0) {
+            while (!provisional.isEmpty()) {
+                Entry e=provisional.removeFirst();
+                withheld(e.id,e.text,"unbound_tail");
+            }
+        } else confirm();
     }
 }

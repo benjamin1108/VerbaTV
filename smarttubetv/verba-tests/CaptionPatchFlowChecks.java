@@ -101,6 +101,9 @@ public final class CaptionPatchFlowChecks {
                     check(revision.find(),"missing revision");
                     return bytes(delta(false,doc(revision.group(1),""))+"data: [DONE]\n\n");
                 }
+                if(kind.startsWith("dense-")) {
+                    return DraftTailChecks.reply(user,gemini);
+                }
                 if(kind.equals("sequence")) {
                     String wire=DraftSequenceChecks.reply(user);
                     return bytes(delta(gemini,wire)+"data: [DONE]\n\n");

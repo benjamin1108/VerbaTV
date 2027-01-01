@@ -213,7 +213,7 @@ public final class CaptionTranslator implements AutoCloseable {
         int start = 0;
         while (t.segments.get(start).end <= priority) start++;
         Segment current = t.segments.get(start);
-        if (seek && t.pending.get(priority)) {
+        if (seek && t.pending.get(priority) && !t.provisional.get(priority)) {
             if (current.client != null && current.next != priority) cancel(t, current);
             if (current.client == null && t.running == PARALLEL) {
                 for (int n = t.segments.size() - 1; n > 0; n--) {
@@ -268,6 +268,14 @@ public final class CaptionTranslator implements AutoCloseable {
             String source = local ? t.excerpt(Math.max(0, first - around),
                     Math.min(t.cues.size(), ids.length() + around)) : t.transcript();
             LOG.info("stage=stream first=" + first + " count=" + ids.cardinality() + " local=" + local + " urgent=" + urgent);
+            client.preview = (id, text) -> {
+                synchronized (this) {
+                    if (track != t || part.client != client || t.settings.superseded()) throw new InterruptedIOException();
+                    t.translations[id] = text;
+                    t.provisional.set(id);
+                    part.waitSince = now();
+                }
+            };
             client.stream(t.settings, source, ids, first, (id, text) -> {
                 synchronized (this) {
                     if (track != t || part.client != client) throw new InterruptedIOException();
@@ -295,6 +303,7 @@ public final class CaptionTranslator implements AutoCloseable {
         synchronized (this) {
             cancelled = track != t || part.client != client;
             if (!cancelled) {
+                t.clearPreviews(part);
                 part.client = null;
                 t.running--;
                 if (client.needsDraftChecklist) {
@@ -602,6 +611,7 @@ public final class CaptionTranslator implements AutoCloseable {
     }
 
     private void cancel(Track t, Segment part) {
+        t.clearPreviews(part);
         part.client.cancel(closer);
         part.client = null;
         t.running--;
@@ -730,7 +740,7 @@ public final class CaptionTranslator implements AutoCloseable {
             this.warning = warning;
             reviewEnabled = t != null && t.settings.reviewEnabled;
             total = t == null ? 0 : t.cues.size();
-            translated = t == null ? 0 : t.completed;
+            translated = t == null ? 0 : t.completed + t.provisional.cardinality();
             reviewed = t == null ? 0 : t.reviewed;
             processed = t == null ? 0 : t.processed();
             changes = t == null || !t.sparse ? -1 : t.changes == null ? 0 : t.changes.count;
@@ -816,7 +826,7 @@ public final class CaptionTranslator implements AutoCloseable {
         final CaptionReview.Group[] proofs;
         final String header, sourceLabel;
         final byte[] attempts;
-        final BitSet pending = new BitSet();
+        final BitSet pending = new BitSet(), provisional = new BitSet();
         final BitSet cached = new BitSet();
         final BitSet reviewable = new BitSet(), proofCached = new BitSet(), approved = new BitSet();
         TranslationService review;
@@ -943,7 +953,14 @@ public final class CaptionTranslator implements AutoCloseable {
             return low;
         }
 
+        void clearPreviews(Segment part) {
+            for (int i=provisional.nextSetBit(part.start);i>=0 && i<part.end;i=provisional.nextSetBit(i+1))
+                translations[i]=null;
+            provisional.clear(part.start,part.end);
+        }
+
         void store(int index, String text) {
+            provisional.clear(index);
             translations[index] = text;
             pending.clear(index);
             if (settings.reviewEnabled && !sparse) reviewable.set(index);

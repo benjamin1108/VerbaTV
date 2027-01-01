@@ -58,7 +58,8 @@ final class CaptionCache {
             // One journal per account, video, source track and translation configuration.
             // Drafts can follow minor clock corrections. Global reviews depend on the whole track.
             MessageDigest identity = MessageDigest.getInstance("SHA-256");
-            String format = proof ? "global-groups-v2" : linkedDraft ? "context-draft-v4" : "timed-draft-v2";
+            String format = proof ? "global-groups-v2" : !linkedDraft ? "timed-draft-v2"
+                    : cues.size() > DraftSequence.CHECKLIST_SIZE ? "context-draft-v5" : "context-draft-v4";
             for (String s : new String[] {format, settings.accountId, video, track, settings.endpoint,
                     settings.model, settings.targetLanguage}) add(identity, s);
             if (linkedDraft) {

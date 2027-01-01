@@ -27,6 +27,7 @@ final class TranslationService {
     final List<CaptionAudit.Exchange> earlier = new ArrayList<>();
     int localizedCalls;
     boolean needsDraftChecklist;
+    Sink preview;
     private final boolean recovering;
     BitSet separate;
     private boolean compactAttempt;
@@ -181,8 +182,10 @@ final class TranslationService {
             s.requireCurrent();
             sink.accept(id, text);
         }, trace, (anchored || optionalEcho) ? cues : null, optionalEcho);
-        if (optionalEcho && count > 1)
+        if (optionalEcho && count > 1) {
             rows.sequence = new DraftSequence(cues, rows.missing, first, rows.sink, trace);
+            rows.sequence.preview = preview;
+        }
         Response response = new Response(rows);
         try {
             send(s, payload(s, source, targets, first, review, anchored), response);
@@ -190,7 +193,7 @@ final class TranslationService {
             throw new IOException("字幕请求格式错误。");
         } finally {
             if (rows.sequence != null) {
-                rows.sequence.finish(response.finished);
+                rows.sequence.finish(response.finished && !response.limited);
                 needsDraftChecklist = rows.sequence.needsChecklist;
             }
         }
@@ -331,7 +334,7 @@ final class TranslationService {
     private final class Response {
         private final Rows rows;
         private final StringBuilder document;
-        private boolean finished;
+        private boolean finished, limited;
 
         Response(Rows rows) {
             this.rows = rows;
@@ -352,6 +355,7 @@ final class TranslationService {
         private boolean finish(String reason) throws IOException {
             if (rows == null && "length".equalsIgnoreCase(reason) && document.length()==0) throw new EmptyBudget();
             if (rows == null && !"stop".equalsIgnoreCase(reason)) throw new IncompleteReply();
+            if (rows != null && !"stop".equalsIgnoreCase(reason)) limited = true;
             finished = true;
             return trace != null && "stop".equals(reason);
         }
