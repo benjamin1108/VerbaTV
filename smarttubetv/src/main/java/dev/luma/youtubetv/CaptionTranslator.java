@@ -20,6 +20,7 @@ public final class CaptionTranslator implements AutoCloseable {
     private static final long HALF_HOUR = 30 * 60 * 1000L;
     private static final long START_INTERVAL = 2000;
     private static final int PARALLEL = 6;
+    private static final long LANDING_MS = 150, OPENING_MAX_MS = 750, OPENING_READ_MS = 1200;
     // Upper bound for serialized transcript construction on TV. Not a model token limit.
     private static final int MAX_CONTEXT_CHARS = 2_000_000;
     static final int REVIEW_BATCH = 24;
@@ -140,7 +141,8 @@ public final class CaptionTranslator implements AutoCloseable {
         // opportunity is the first active cue, not the creation of this track.
         if (preroll && t.firstDeadline == 0) return EMPTY;
         if ((t.firstDeadline == 0 && t.active >= 0) || (t.window.jumped(positionMs) && !t.landing)) {
-            t.firstDeadline = t.active < 0 ? 0 : now() + 150;
+            t.firstPair = t.firstDeadline == 0 && t.active == 0 && !t.window.jumped(positionMs);
+            t.firstDeadline = t.active < 0 ? 0 : now() + LANDING_MS;
             t.landing = true;
             t.shown = null;
             t.screens.reset();
@@ -149,10 +151,11 @@ public final class CaptionTranslator implements AutoCloseable {
         // a local review read are eligible, and never after committing a screen.
         boolean readingReview = t.settings.reviewEnabled && t.active >= 0 && t.cached.get(t.active)
                 && (t.sparse ? t.pending.isEmpty() && !t.patchChecked && !t.reviewStopped : t.proofCache == null);
-        if (t.enabled && t.active >= 0 && now() < t.firstDeadline && t.proofs[t.active] == null
+        if (t.enabled && t.active >= 0 && t.proofs[t.active] == null
+                && (now() < t.firstDeadline || t.awaitFirstPair(positionMs))
                 && (latest.translation.isEmpty() || readingReview)
                 && t.cues.get(t.active).endMs - positionMs > 400 && (!t.window.started() || t.landing)) return EMPTY;
-        t.landing = false;
+        t.firstPair = t.landing = false;
         CaptionWindow.Line line = t.window.at(positionMs, t.active, t.preceding, t.translations,
                 t.cached, t.proofs, t.proofCached, t.speed, layout);
         if (t.sparse) line = t.screens.present(line, t.changes, t.translations, t.patchCached);
@@ -833,7 +836,7 @@ public final class CaptionTranslator implements AutoCloseable {
         String source;
         int completed, running, tooLong;
         int active = -1, preceding = -1;
-        boolean stopped, credentialsRejected, urgent, landing;
+        boolean stopped, credentialsRejected, urgent, landing, firstPair;
         float speed = 1;
         long nextStart = created, lastPosition = -1, cooldown, firstDeadline;
 
@@ -897,6 +900,19 @@ public final class CaptionTranslator implements AutoCloseable {
 
         String excerpt(int start, int end) {
             return "Excerpt. " + header + TranslationService.transcript(cues, start, end);
+        }
+
+        boolean awaitFirstPair(long position) {
+            // Allow one bounded start in full bilingual mode, only for the first
+            // in-flight draft. Video keeps playing. Preview-only mode, seeks,
+            // retries, cached text and network reviews receive no extra wait.
+            if (!firstPair || active != 0 || !sparse || !TranslationSettings.BILINGUAL.equals(settings.mode)
+                    || !pending.get(0) || stopped || credentialsRejected || running == 0 || draftRequests != 1
+                    || now() >= firstDeadline + OPENING_MAX_MS - LANDING_MS) return false;
+            CaptionCue first = cues.get(0);
+            long end = cues.size() == 1 ? first.endMs : Math.min(first.endMs, cues.get(1).startMs);
+            // Recompute on every tick so a speed change cannot hide a short cue.
+            return (end - position) / speed > OPENING_READ_MS;
         }
 
         int ahead(long position) {

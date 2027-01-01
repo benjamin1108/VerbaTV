@@ -320,6 +320,47 @@ public final class CaptionPatchFlowChecks {
             check(t.displayAt(3190).translation.equals("接着向前走。"),"missed natural handoff");
         }finally{release.countDown();}
     }
+    // The full bilingual setting should survive a normal first draft latency, even
+    // when the video and the initial request start together. Never revise a shown cue.
+    private static void fullOpening(File dir,int available,float speed,boolean expires)throws Exception{
+        TranslationSettings s=profile(DASHSCOPE_CN,true);
+        calls.clear();kind="landing";arrived=new CountDownLatch(1);release=new CountDownLatch(1);
+        List<CaptionCue> lines=java.util.Arrays.asList(new CaptionCue(0,available,"Start now."),
+                new CaptionCue(available,available+2300,"Keep going."));
+        try(CaptionTranslator t=new CaptionTranslator(dir)){
+            t.setTrack("begin-"+available+"-"+speed+"-"+expires,"manual",lines,s,8000);
+            for(int i=0;i<200&&arrived.getCount()>0;i++){t.displayAt(0,speed,null,true);Thread.sleep(5);}
+            check(arrived.getCount()==0,"first request not in flight");
+            check(t.displayAt(0,speed,null,false).source.isEmpty(),"wait did not start on first playable tick");
+            boolean room=available/speed>=2000;
+            Thread.sleep(255);
+            CaptionTranslator.Frame first=t.displayAt((long)(255*speed),speed,null,false);
+            check(first.source.isEmpty()==room,"a first draft can still arrive with reading time left");
+            if(room){
+                Thread.sleep(300);
+                check(t.displayAt(555,speed,null,false).source.isEmpty(),"premature source-only lock");
+                if(expires) {
+                    Thread.sleep(285);
+                    check(t.displayAt(840,speed,null,false).source.equals("Start now."),"unbounded empty screen");
+                }
+            }
+            release.countDown();
+            for(int i=0;i<200&&t.debugInfo().translated!=2;i++)Thread.sleep(5);
+            check(t.debugInfo().translated==2&&calls.size()==1,"first reply not reusable");
+            int at=room?(expires?940:660):(int)(320*speed);
+            CaptionTranslator.Frame firstShown=t.displayAt(at,speed,null,false);
+            String text=room&&!expires?"出发吧。":"";
+            check(firstShown.source.equals("Start now.")&&text.equals(firstShown.translation),
+                    "missing first pair or changed an already visible original");
+            check(text.equals(t.displayAt(at,speed,null,false).translation),"pause changed first caption");
+            // Match real advancing ticks. A single >1500 ms jump means seek, not playback.
+            for (long pos=at+100;pos<available-100;pos+=100)
+                check(text.equals(t.displayAt(pos,speed,null,false).translation),"intermediate screen changed");
+            check(text.equals(t.displayAt(available-100,speed,null,false).translation),"mid-sentence edit");
+            check(t.displayAt(available+20,speed,null,false).translation.equals("接着向前走。"),"lost second cue");
+        }finally{release.countDown();}
+    }
+
     public static void main(String[] args)throws Exception{
         URL.setURLStreamHandlerFactory(protocol->!"https".equals(protocol)?null:new URLStreamHandler(){
             protected URLConnection openConnection(URL u){return new Request(u);}
@@ -327,6 +368,8 @@ public final class CaptionPatchFlowChecks {
         TranslationAccount.selected=TranslationSettings.Identity.signed("Fixture","one@example.invalid",null,null);
         File dir=java.nio.file.Files.createTempDirectory(new File(args[0]).toPath(),"flow").toFile();
         opening(dir,false);opening(dir,true);
+        fullOpening(dir,2400,1,false);fullOpening(dir,2400,1,true);
+        fullOpening(dir,1100,1,false);fullOpening(dir,2400,2,false);
         thinkingBudget(dir);
         staged(dir,DASHSCOPE_CN,true);staged(dir,GEMINI,true);staged(dir,DASHSCOPE_CN,false);
         upgradeThroughPlayer(dir);
