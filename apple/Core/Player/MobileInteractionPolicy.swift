@@ -272,54 +272,53 @@ struct MobileStageZones: Equatable {
             ? CGRect(x: (w - transportW) / 2, y: (h - transportH) / 2, width: transportW, height: transportH)
             : .zero
 
-        let hudW: CGFloat = min(210, max(136, w * 0.26))
-        let hudH: CGFloat = 36
-        let topShelfY: CGFloat = safe.top + (showingControls ? headerHeight + 6 : 12)
+        let hudW: CGFloat = min(224, max(148, w * 0.26))
+        let hudH: CGFloat = 40
+        let hudCenterRect = CGRect(x: (w - hudW) / 2, y: (h - hudH) / 2, width: hudW, height: hudH)
 
         guard fullscreen else {
-            let inlineHud: CGRect? = hasActiveHUD
-                ? CGRect(x: (w - hudW) / 2, y: max(headerRect.maxY + 6, (h - hudH) / 2), width: hudW, height: hudH)
-                : nil
             return MobileStageZones(
                 header: headerRect,
                 transport: transportRect,
                 timeline: timelineRect,
                 captionDebug: nil,
                 streamStats: nil,
-                gestureHUD: inlineHud
+                gestureHUD: hasActiveHUD ? hudCenterRect : nil
             )
         }
 
         let sidePad = max(safe.leading, safe.trailing) + 12
         let availHorizontal = max(120, w - sidePad * 2)
-        // On narrow Split View / Slide Over widths (< 540pt), give Gesture HUD its own vertical band
-        // so left/right telemetry columns and HUD never collide horizontally.
-        let splitRowsForHUD = hasActiveHUD && availHorizontal < (hudW + 250)
-        let centerGap = (hasActiveHUD && !splitRowsForHUD && !topCaptions) ? (hudW + 20) : 14
-        let columnCap = max(84, (availHorizontal - centerGap) / 2)
+        let columnCap = max(84, (availHorizontal - 16) / 2)
         let badgeW = min(310, columnCap)
 
-        let hudY: CGFloat = {
-            if topCaptions {
-                // Keep HUD out of top captions and above bottom telemetry shelf.
-                return max(topShelfY + 48, (h - hudH) / 2)
-            }
-            return topShelfY
-        }()
-        let hudRect: CGRect? = hasActiveHUD
-            ? CGRect(x: (w - hudW) / 2, y: hudY, width: hudW, height: hudH)
-            : nil
+        let topShelfY: CGFloat = safe.top + (showingControls ? headerHeight + 6 : 12)
+        let hudRect: CGRect? = hasActiveHUD ? hudCenterRect : nil
 
-        let telemetryTopY: CGFloat = (splitRowsForHUD && !topCaptions) ? (hudY + hudH + 6) : topShelfY
-        let topBandMaxBottom = showTransport ? max(telemetryTopY + 28, transportRect.minY - 8) : (h - safe.bottom - 64)
-        let bottomBandMinTop = showTransport
-            ? min(h - safe.bottom - 90, transportRect.maxY + 8)
-            : (hasActiveHUD && topCaptions ? hudY + hudH + 8 : safe.top + 60)
+        let topRefBottom: CGFloat = {
+            if hasActiveHUD {
+                return hudCenterRect.minY - 8
+            }
+            if showTransport {
+                return transportRect.minY - 8
+            }
+            return h - safe.bottom - 64
+        }()
+        let bottomRefTop: CGFloat = {
+            if hasActiveHUD {
+                return hudCenterRect.maxY + 8
+            }
+            if showTransport {
+                return transportRect.maxY + 8
+            }
+            return safe.top + 60
+        }()
         let bottomShelfBottom = (showingControls ? timelineRect.minY : (h - safe.bottom)) - 8
 
-        let placeAtBottom = topCaptions && (bottomShelfBottom - bottomBandMinTop >= 38)
-        let badgeH: CGFloat = min(50, max(32, placeAtBottom ? (bottomShelfBottom - bottomBandMinTop) : (topBandMaxBottom - telemetryTopY)))
-        let badgeY: CGFloat = placeAtBottom ? (bottomShelfBottom - badgeH) : telemetryTopY
+        let placeAtBottom = topCaptions && (bottomShelfBottom - bottomRefTop >= 36)
+        let rawAvail = placeAtBottom ? (bottomShelfBottom - bottomRefTop) : (topRefBottom - topShelfY)
+        let badgeH: CGFloat = min(50, max(30, rawAvail))
+        let badgeY: CGFloat = placeAtBottom ? (bottomShelfBottom - badgeH) : topShelfY
 
         let debugRect = showCaptionDebug
             ? CGRect(x: sidePad, y: badgeY, width: badgeW, height: badgeH)

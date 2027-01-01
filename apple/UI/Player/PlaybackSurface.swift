@@ -41,6 +41,7 @@ final class AVSurfaceView: UIView {
     #if canImport(Libmpv) && (os(iOS) || os(tvOS))
     weak var activeMPVLayer: MPVMetalLayer?
     private var previousFill: Bool?
+    private var activeVideoSize: CGSize = .zero
 
     func setMetalHidden(_ hidden: Bool) {
         guard let metal = activeMPVLayer, metal.isHidden != hidden else { return }
@@ -50,11 +51,12 @@ final class AVSurfaceView: UIView {
         CATransaction.commit()
     }
 
-    func configure(_ engine: MPVSession?, fill: Bool, hideMetalForPiP: Bool = false) {
+    func configure(_ engine: MPVSession?, fill: Bool, videoSize: CGSize = .zero, hideMetalForPiP: Bool = false) {
         attachMPVLayer(engine?.metalLayer)
         setMetalHidden(hideMetalForPiP)
-        guard engine != nil, previousFill != fill else { return }
+        guard engine != nil, (previousFill != fill || activeVideoSize != videoSize) else { return }
         previousFill = fill
+        activeVideoSize = videoSize
         setNeedsLayout()
     }
     #endif
@@ -74,9 +76,25 @@ final class AVSurfaceView: UIView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             let natural = metal.bounds.size
+            let ratio: CGFloat
+            #if os(iOS)
+            if previousFill == true, natural.width > 1, natural.height > 1 {
+                let vAspect = activeVideoSize.width > 0 && activeVideoSize.height > 0
+                    ? (activeVideoSize.width / activeVideoSize.height)
+                    : (natural.width / natural.height)
+                let contentW = min(natural.width, natural.height * vAspect)
+                let contentH = min(natural.height, natural.width / max(0.1, vAspect))
+                ratio = max(bounds.width / max(1, contentW), bounds.height / max(1, contentH))
+            } else {
+                let x = bounds.width / max(1, natural.width)
+                let y = bounds.height / max(1, natural.height)
+                ratio = previousFill == true ? max(x, y) : min(x, y)
+            }
+            #else
             let x = bounds.width / max(1, natural.width)
             let y = bounds.height / max(1, natural.height)
-            let ratio = previousFill == true ? max(x, y) : min(x, y)
+            ratio = previousFill == true ? max(x, y) : min(x, y)
+            #endif
             metal.position = CGPoint(x: bounds.midX, y: bounds.midY)
             if ratio > 0 { metal.setAffineTransform(CGAffineTransform(scaleX: ratio, y: ratio)) }
             CATransaction.commit()
@@ -673,7 +691,7 @@ struct PlaybackSurface: UIViewRepresentable {
         picture.bind(surface.playerLayer)
         #endif
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        surface.configure(playback.mpv, fill: fill, hideMetalForPiP: picture.active)
+        surface.configure(playback.mpv, fill: fill, videoSize: playback.videoSize, hideMetalForPiP: picture.active)
         #endif
         surface.observeReadyForDisplay(for: playback)
         return surface
@@ -694,7 +712,7 @@ struct PlaybackSurface: UIViewRepresentable {
         #endif
         view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         #if canImport(Libmpv) && (os(iOS) || os(tvOS))
-        view.configure(playback.mpv, fill: fill, hideMetalForPiP: picture.active)
+        view.configure(playback.mpv, fill: fill, videoSize: playback.videoSize, hideMetalForPiP: picture.active)
         #endif
     }
 

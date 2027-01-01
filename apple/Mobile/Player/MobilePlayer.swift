@@ -10,7 +10,6 @@ struct MobilePlayer: View {
     @ObservedObject var playback: Playback
     @StateObject private var picture = PictureWindow()
     @State private var controls = true
-    @State private var fill = false
     @State private var lastInteraction = Date()
     @State private var panel: MobilePanel?
     @State private var deferredPanel: MobilePanel?
@@ -28,12 +27,19 @@ struct MobilePlayer: View {
     private var step: Double { Double(model.prefs.seekStep) }
     private var position: Double { draftPosition ?? playback.position }
     private var fullscreen: Bool { orientation.isFullscreen }
+    private var isFilled: Bool { fullscreen && model.prefs.fullscreenFill }
     private var showingControls: Bool { controls || voiceOver || draftPosition != nil || inspector != nil }
     private var hasTransientHUD: Bool { draftPosition != nil || stageHUD != nil || playback.isHoldingTemporarySpeed }
 
     private var activeChapter: Chapter? {
         guard !playback.chapters.isEmpty else { return nil }
         return playback.chapters.last { $0.time <= position + 0.25 } ?? playback.chapters.first
+    }
+
+    private var cleanResolutionBadge: String {
+        let raw = playback.qualitySummary
+        guard !raw.isEmpty else { return "" }
+        return raw.components(separatedBy: " · ").first ?? raw
     }
 
     private var subtitleBadgeText: String? {
@@ -47,6 +53,7 @@ struct MobilePlayer: View {
         GeometryReader { area in
             let w = area.size.width
             let h = area.size.height
+            let safe = fullscreen ? orientation.windowSafeInsets : area.safeAreaInsets
             ZStack {
                 (fullscreen ? Color.black : Color.mobileCanvas).ignoresSafeArea()
                 if let error = playback.error {
@@ -54,11 +61,12 @@ struct MobilePlayer: View {
                 } else if playback.official {
                     official(width: w, height: h)
                 } else {
-                    native(width: w, height: h, safe: area.safeAreaInsets)
+                    native(width: w, height: h, safe: safe)
                 }
             }
             .frame(width: w, height: h)
         }
+        .ignoresSafeArea(fullscreen ? .all : [])
         .foregroundStyle(Color.snow)
         .statusBarHidden(fullscreen)
         .persistentSystemOverlays(fullscreen && !showingControls ? .hidden : .automatic)
@@ -80,7 +88,7 @@ struct MobilePlayer: View {
                 clip: clip,
                 playback: playback,
                 picture: picture,
-                fill: $fill,
+                fill: $model.prefs.fullscreenFill,
                 shareURL: url
             ) { targetPanel in
                 deferredPanel = targetPanel
@@ -163,18 +171,27 @@ struct MobilePlayer: View {
         stageHUD = nil
     }
 
-    // Persistent cinema layout: inline theater stage stays locked to 16:9 so videoSize resolution never shifts scroll content.
+    // Persistent cinema layout:
+    // In fullscreen, the entire stage (video, transport, gesture HUDs, top/bottom bars, and touch zones)
+    // spans the true physical window (`fullW × fullH`) so asymmetric Dynamic Island safe areas NEVER shift
+    // transport controls or HUDs off the physical screen & video center!
     private func native(width w: CGFloat, height h: CGFloat, safe: EdgeInsets) -> some View {
         let sidebar = !fullscreen && w >= 920 && w > h && h >= 460 ? min(396, w * 0.36) : 0
         let width = w - sidebar
         let source = playback.videoSize.width > 0 ? playback.videoSize : (playback.av.currentItem?.presentationSize ?? .zero)
         let aspect = source.width > 0 && source.height > 0 ? source.width / source.height : 16.0 / 9.0
+        let stageWidth = fullscreen ? w : width
         let stageHeight = fullscreen ? h : min(width * 9.0 / 16.0, max(180, h * 0.56))
         let margin: CGFloat = width >= 600 ? 24 : 16
 
         return HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 0) {
-                stage(width: width, height: stageHeight, aspect: aspect, safe: fullscreen ? safe : EdgeInsets())
+                stage(
+                    width: stageWidth,
+                    height: stageHeight,
+                    aspect: aspect,
+                    safe: fullscreen ? safe : EdgeInsets()
+                )
                 if !fullscreen {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -228,21 +245,28 @@ struct MobilePlayer: View {
         )
     }
 
-    private func stage(width w: CGFloat, height h: CGFloat, aspect: CGFloat, safe: EdgeInsets) -> some View {
-        let canvasWidth = w + safe.leading + safe.trailing
-        let canvasHeight = h + safe.top + safe.bottom
-        let videoWidth = fill ? canvasWidth : min(canvasWidth, canvasHeight * aspect)
-        let videoHeight = fill ? canvasHeight : min(canvasHeight, canvasWidth / aspect)
+    private func stage(width canvasWidth: CGFloat, height canvasHeight: CGFloat, aspect: CGFloat, safe: EdgeInsets) -> some View {
+        let activeFill = isFilled
+        let videoWidth = activeFill ? canvasWidth : min(canvasWidth, canvasHeight * aspect)
+        let videoHeight = activeFill ? canvasHeight : min(canvasHeight, canvasWidth / aspect)
         let letterbox = (canvasHeight - videoHeight) / 2
+        let symSideInset = fullscreen ? max(safe.leading, safe.trailing, 18) : 0
+        let topInset = fullscreen ? max(safe.top, 8) : 0
+        let bottomInset = fullscreen ? max(safe.bottom, 10) : 0
         let captionControlsAvoidance: CGFloat = fullscreen
-            ? (showingControls ? max(0, 54 + safe.bottom - letterbox) : max(0, safe.bottom - letterbox))
+            ? (showingControls ? max(0, 54 + bottomInset - letterbox) : max(0, bottomInset - letterbox))
             : (showingControls ? 44 : 6)
-        let stageLocalSafe = MobileEdgeInsets()
+        let gestureSafe = fullscreen
+            ? MobileEdgeInsets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing)
+            : MobileEdgeInsets()
+        let symmetricZoneSafe = fullscreen
+            ? MobileEdgeInsets(top: topInset, leading: symSideInset, bottom: bottomInset, trailing: symSideInset)
+            : MobileEdgeInsets()
         let topCaptions = model.profile.style.placement == 4
             || (model.profile.style.avoidControls && captionControlsAvoidance > videoHeight / 4)
         let zones = MobileStageZones.compute(
-            stageSize: CGSize(width: w, height: h),
-            safe: stageLocalSafe,
+            stageSize: CGSize(width: canvasWidth, height: canvasHeight),
+            safe: symmetricZoneSafe,
             fullscreen: fullscreen,
             showingControls: showingControls,
             showCaptionDebug: playback.firstFrame && playback.showCaptionDebug,
@@ -252,12 +276,12 @@ struct MobilePlayer: View {
         )
 
         return ZStack(alignment: .topLeading) {
-            // 1. Video & subtitle rendering layer (locked inside pure black cinema canvas)
+            // 1. Video & subtitle rendering layer (100% edge-to-edge physical OLED canvas when `activeFill == true`)
             PlayerLayers(
                 clip: clip,
                 playback: playback,
                 picture: picture,
-                fill: fill,
+                fill: activeFill,
                 controlsHeight: captionControlsAvoidance,
                 overlayStats: false,
                 showInlineCaptionDebug: false
@@ -265,15 +289,15 @@ struct MobilePlayer: View {
             .frame(width: videoWidth, height: videoHeight)
             .frame(width: canvasWidth, height: canvasHeight)
             .background(.black)
-            .offset(x: (safe.trailing - safe.leading) / 2, y: (safe.bottom - safe.top) / 2)
             .allowsHitTesting(false)
 
-            // 2. Stage touch recognizer (single-tap chrome toggle, double-tap seek/pause, long-press 2x, fullscreen brightness/volume)
+            // 2. Stage touch recognizer (taps, double-tap seek, 2x long-press, brightness/volume, 2-finger pinch zoom fill!)
             PlayerStageGestureOverlay(
                 fullscreen: fullscreen,
+                isFilled: activeFill,
                 controlsVisible: showingControls,
                 scrubbing: draftPosition != nil,
-                safeInsets: stageLocalSafe,
+                safeInsets: gestureSafe,
                 seekStep: Int(step),
                 canHoldSpeed: playback.intended && playback.firstFrame && playback.error == nil && !playback.official,
                 onSingleTap: {
@@ -296,6 +320,10 @@ struct MobilePlayer: View {
                 onEnterFullscreen: {
                     if !fullscreen { orientation.enterFullscreen() }
                 },
+                onSetFill: { newFill in
+                    model.prefs.fullscreenFill = newFill
+                    resetClock()
+                },
                 onHoldSpeedChanged: { holding in
                     if holding {
                         _ = playback.beginTemporarySpeed(TemporarySpeedState.defaultHoldRate, scrubbing: draftPosition != nil)
@@ -311,21 +339,21 @@ struct MobilePlayer: View {
                     if playback.isMuted { playback.isMuted = false }
                 }
             )
-            .frame(width: w, height: h)
+            .frame(width: canvasWidth, height: canvasHeight)
 
-            // 3. Liquid-glass center transport controls
+            // 3. Liquid-glass center transport controls (exact `(canvasWidth/2, canvasHeight/2)` physical center)
             if showingControls && !hasTransientHUD {
-                transport(wide: w >= 560)
-                    .frame(width: w, height: h)
+                transport(wide: canvasWidth >= 560)
+                    .frame(width: canvasWidth, height: canvasHeight)
             }
 
-            // 4. Non-overlapping telemetry & gesture HUD layer
-            stageTelemetryAndHUD(zones: zones, width: w, height: h)
+            // 4. Non-overlapping telemetry & dead-centered gesture HUD layer
+            stageTelemetryAndHUD(zones: zones, width: canvasWidth, height: canvasHeight)
         }
-        .frame(width: w, height: h)
+        .frame(width: canvasWidth, height: canvasHeight)
         .overlay(alignment: .top) {
             let visible = showingControls && draftPosition == nil && !playback.isHoldingTemporarySpeed
-            header(width: w)
+            header(width: canvasWidth, sideInset: symSideInset, topInset: topInset)
                 .opacity(visible ? 1 : 0)
                 .allowsHitTesting(visible)
                 .accessibilityHidden(!visible)
@@ -333,14 +361,13 @@ struct MobilePlayer: View {
         .overlay(alignment: .bottom) {
             let visible = showingControls && !playback.isHoldingTemporarySpeed
             ZStack(alignment: .bottom) {
-                timeline(width: w)
+                timeline(width: canvasWidth, sideInset: symSideInset, bottomInset: bottomInset)
                     .background(
                         LinearGradient(
                             colors: [.clear, .black.opacity(fullscreen ? 0.82 : 0.74)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .ignoresSafeArea(edges: fullscreen ? .bottom : [])
                     )
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
@@ -404,9 +431,10 @@ struct MobilePlayer: View {
         .allowsHitTesting(false)
     }
 
-    /// Decluttered cinema top bar: Collapse/Title+Quality on leading, max 3 glass actions (PiP, Captions, Settings) on trailing.
-    private func header(width: CGFloat) -> some View {
-        HStack(spacing: 6) {
+    /// Decluttered cinema top bar: symmetric horizontal safe padding in fullscreen so left/right edges align cleanly with centered 16:9 video.
+    private func header(width: CGFloat, sideInset: CGFloat, topInset: CGFloat) -> some View {
+        let contentWidth = max(240, width - sideInset * 2)
+        return HStack(spacing: 6) {
             MobileGlassIconButton(
                 icon: "chevron.down",
                 label: "关闭播放器",
@@ -419,7 +447,7 @@ struct MobilePlayer: View {
                 model.closePlayer()
             }
 
-            if fullscreen && width >= 460 {
+            if fullscreen && contentWidth >= 420 {
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(clip.title.simplified(model.prefs.language))
                         .font(.system(size: 14.5, weight: .semibold))
@@ -432,8 +460,8 @@ struct MobilePlayer: View {
                                 .foregroundStyle(Color.white.opacity(0.72))
                                 .lineLimit(1)
                         }
-                        if !playback.qualitySummary.isEmpty {
-                            Text(playback.qualitySummary)
+                        if !cleanResolutionBadge.isEmpty {
+                            Text(cleanResolutionBadge)
                                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(Color.mobileAccent)
                                 .padding(.horizontal, 5.5)
@@ -447,7 +475,7 @@ struct MobilePlayer: View {
 
             Spacer(minLength: 6)
 
-            if (picture.possible || picture.active) && width >= 340 {
+            if (picture.possible || picture.active) && contentWidth >= 320 {
                 MobileGlassIconButton(
                     icon: picture.active ? "pip.exit" : "pip.enter",
                     label: picture.active ? "退出画中画" : "画中画",
@@ -469,13 +497,13 @@ struct MobilePlayer: View {
                 HStack(spacing: 4) {
                     Image(systemName: "captions.bubble")
                         .font(.system(size: 14.5, weight: .medium))
-                    if let badge = subtitleBadgeText, width >= 360 {
+                    if let badge = subtitleBadgeText, contentWidth >= 340 {
                         Text(badge)
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                 }
                 .foregroundStyle(subtitleBadgeText != nil ? Color.mobileAccent : Color.snow)
-                .padding(.horizontal, subtitleBadgeText != nil && width >= 360 ? 10 : 0)
+                .padding(.horizontal, subtitleBadgeText != nil && contentWidth >= 340 ? 10 : 0)
                 .frame(minWidth: 34, minHeight: 34)
                 .background {
                     Capsule()
@@ -508,8 +536,8 @@ struct MobilePlayer: View {
                 inspector = .settings
             }
         }
-        .padding(.horizontal, fullscreen ? 10 : 6)
-        .padding(.top, 2)
+        .padding(.horizontal, fullscreen ? sideInset : 6)
+        .padding(.top, fullscreen ? topInset : 2)
         .padding(.bottom, 4)
         .background(
             LinearGradient(
@@ -611,9 +639,10 @@ struct MobilePlayer: View {
         .accessibilityHint(fullscreen ? "也可从左边缘向右滑动退出全屏" : "在视频上向上滑动也可进入横屏全屏")
     }
 
-    /// Integrated on-stage bottom scrubber & quick cinema controls (48pt inline, 52pt fullscreen).
-    private func timeline(width: CGFloat) -> some View {
-        HStack(spacing: fullscreen ? 8 : 5) {
+    /// Integrated on-stage bottom scrubber & quick cinema controls (symmetric left/right padding in fullscreen).
+    private func timeline(width: CGFloat, sideInset: CGFloat, bottomInset: CGFloat) -> some View {
+        let contentWidth = max(240, width - sideInset * 2)
+        return HStack(spacing: fullscreen ? 8 : 5) {
             Text(position.mediaTime)
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Color.snow)
@@ -649,7 +678,7 @@ struct MobilePlayer: View {
                     HStack(spacing: 4) {
                         Image(systemName: "list.bullet")
                             .font(.system(size: 12.5, weight: .semibold))
-                        if fullscreen, width >= 620, let chapter = activeChapter {
+                        if fullscreen, contentWidth >= 560, let chapter = activeChapter {
                             Text(chapter.title)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
@@ -657,10 +686,10 @@ struct MobilePlayer: View {
                         }
                     }
                     .foregroundStyle(Color.snow.opacity(0.92))
-                    .padding(.horizontal, fullscreen && width >= 620 ? 9 : 0)
+                    .padding(.horizontal, fullscreen && contentWidth >= 560 ? 9 : 0)
                     .frame(minWidth: 36, minHeight: 28)
                     .background(
-                        fullscreen && width >= 620 ? Color.white.opacity(0.12) : Color.clear,
+                        fullscreen && contentWidth >= 560 ? Color.white.opacity(0.12) : Color.clear,
                         in: Capsule()
                     )
                     .frame(minWidth: 44, minHeight: 44)
@@ -670,7 +699,36 @@ struct MobilePlayer: View {
                 .accessibilityLabel("章节")
             }
 
-            if fullscreen && width >= 500 {
+            if fullscreen && contentWidth >= 460 {
+                Button {
+                    resetClock()
+                    model.prefs.fullscreenFill.toggle()
+                    updateStageHUD(.aspectFill(model.prefs.fullscreenFill), autoDismiss: true)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isFilled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(isFilled ? "原始" : "铺满")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(isFilled ? Color.mobileAccent : Color.snow)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(
+                        isFilled ? Color.mobileAccent.opacity(0.16) : Color.white.opacity(0.12),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isFilled ? Color.mobileAccent.opacity(0.40) : .clear, lineWidth: 0.8)
+                    )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MobileTactileButtonStyle())
+                .accessibilityIdentifier("player.aspectFill")
+                .accessibilityLabel(isFilled ? "恢复原始画面比例" : "画面铺满全屏")
+
                 Button {
                     resetClock()
                     inspector = .settings
@@ -694,13 +752,13 @@ struct MobilePlayer: View {
                     HStack(spacing: 4) {
                         Image(systemName: "rectangle.stack")
                             .font(.system(size: 12, weight: .medium))
-                        if width >= 680 {
+                        if contentWidth >= 600 {
                             Text("选集")
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                     }
                     .foregroundStyle(Color.snow)
-                    .padding(.horizontal, width >= 680 ? 9 : 0)
+                    .padding(.horizontal, contentWidth >= 600 ? 9 : 0)
                     .frame(minWidth: 32, minHeight: 28)
                     .background(Color.white.opacity(0.12), in: Capsule())
                     .frame(minWidth: 44, minHeight: 44)
@@ -714,9 +772,10 @@ struct MobilePlayer: View {
         }
         .lineLimit(1)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .padding(.leading, fullscreen ? 16 : 12)
-        .padding(.trailing, fullscreen ? 10 : 4)
-        .frame(height: fullscreen ? 52 : 48)
+        .padding(.leading, fullscreen ? sideInset + 4 : 12)
+        .padding(.trailing, fullscreen ? sideInset : 4)
+        .padding(.bottom, fullscreen ? bottomInset : 0)
+        .frame(height: fullscreen ? 50 + bottomInset : 48)
     }
 
     private func official(width: CGFloat, height: CGFloat) -> some View {

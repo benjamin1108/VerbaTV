@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 final class PlaybackOrientation: ObservableObject {
     @Published private(set) var isFullscreen = false
+    @Published private(set) var windowSafeInsets = EdgeInsets()
     private weak var scene: UIWindowScene?
     private var wasWide: Bool?
     private var returnTo: UIInterfaceOrientationMask?
@@ -14,6 +15,18 @@ final class PlaybackOrientation: ObservableObject {
     fileprivate func update(window: UIWindow) {
         guard let current = window.windowScene, !window.bounds.isEmpty else { return }
         scene = current
+        let uiInsets = window.safeAreaInsets
+        let isRTL = window.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let mapped = EdgeInsets(
+            top: uiInsets.top,
+            leading: isRTL ? uiInsets.right : uiInsets.left,
+            bottom: uiInsets.bottom,
+            trailing: isRTL ? uiInsets.left : uiInsets.right
+        )
+        if windowSafeInsets != mapped {
+            windowSafeInsets = mapped
+        }
+
         // Use the actual player window. A narrow iPad window can be on a
         // landscape display, and showing controls changes the safe area.
         let wide = window.bounds.width > window.bounds.height
@@ -87,6 +100,11 @@ struct PlaybackWindowReader: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            reportGeometry()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
             reportGeometry()
         }
 

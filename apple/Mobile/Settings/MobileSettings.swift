@@ -69,6 +69,7 @@ struct MobileSettings: View {
                 option("默认播放倍速", $model.prefs.speed, SettingOptions.speeds, SettingOptions.speed)
                 option("双击快进与快退间隔", $model.prefs.seekStep, SettingOptions.seek) { "\($0) 秒" }
                 Toggle("自动连播下一个视频", isOn: $model.prefs.autoplay)
+                Toggle("全屏自动铺满无黑边", isOn: $model.prefs.fullscreenFill)
                 Toggle("单集循环播放", isOn: $model.prefs.loop)
                 Toggle("自动恢复上次播放进度", isOn: $model.prefs.rememberPosition)
                 if model.prefs.rememberPosition {

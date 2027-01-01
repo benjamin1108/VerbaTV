@@ -6,7 +6,10 @@ extension Checks {
         // 1. Backward-compatible Preferences decoding & BackgroundPlaybackMode persistence.
         let legacyData = Data(#"{"autoplay":true,"rememberPosition":true,"rememberShort":true,"autoUpdate":true,"speed":1.25,"quality":0,"language":"zh-CN","region":"US","sponsorSkip":false,"deArrow":false,"seekStep":10,"loop":false}"#.utf8)
         var decoded = try JSONDecoder().decode(Preferences.self, from: legacyData)
-        require(decoded.backgroundPlayback == .pip && decoded.speed == 1.25, "legacy Preferences defaults to PiP background mode")
+        require(decoded.backgroundPlayback == .pip && !decoded.fullscreenFill && decoded.speed == 1.25, "legacy Preferences defaults to PiP & fit")
+        decoded.fullscreenFill = true
+        let fillEncoded = try JSONEncoder().encode(decoded)
+        require(try JSONDecoder().decode(Preferences.self, from: fillEncoded).fullscreenFill == true, "persist fullscreenFill edge-to-edge mode")
         decoded.backgroundPlayback = .audio
         let audioEncoded = try JSONEncoder().encode(decoded)
         require(try JSONDecoder().decode(Preferences.self, from: audioEncoded).backgroundPlayback == .audio, "persist audio-only mode")
@@ -159,6 +162,18 @@ extension Checks {
                         require(disjoint(zones.streamStats, zones.transport), "streamStats never overlaps transport at \(size)")
                         require(disjoint(zones.streamStats, zones.gestureHUD), "streamStats never overlaps gestureHUD at \(size)")
                         require(disjoint(zones.gestureHUD, zones.transport), "gestureHUD never overlaps transport at \(size)")
+                        if let hudRect = zones.gestureHUD {
+                            require(
+                                abs(hudRect.midX - size.width * 0.5) < 0.01 && abs(hudRect.midY - size.height * 0.5) < 0.01,
+                                "gestureHUD strictly dead-centered at physical (w/2, h/2) for \(size), got (\(hudRect.midX), \(hudRect.midY))"
+                            )
+                        }
+                        if !zones.transport.isEmpty {
+                            require(
+                                abs(zones.transport.midX - size.width * 0.5) < 0.01 && abs(zones.transport.midY - size.height * 0.5) < 0.01,
+                                "transport strictly dead-centered at physical (w/2, h/2) for \(size)"
+                            )
+                        }
                     }
                 }
             }

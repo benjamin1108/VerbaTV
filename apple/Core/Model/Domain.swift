@@ -74,6 +74,11 @@ struct Preferences: Codable, Equatable {
         get { mobileBackgroundMode ?? .pip }
         set { mobileBackgroundMode = newValue == .pip ? nil : newValue }
     }
+    private var mobileFullscreenFill: Bool?
+    var fullscreenFill: Bool {
+        get { mobileFullscreenFill ?? false }
+        set { mobileFullscreenFill = newValue ? true : nil }
+    }
     var language = "zh-CN"
     var region = "US"
     var sponsorSkip = false

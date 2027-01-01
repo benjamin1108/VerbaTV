@@ -8,6 +8,7 @@ enum MobileStageHUD: Equatable {
     case volume(Double)
     case speedHold(Double)
     case seekStep(Int)
+    case aspectFill(Bool)
 
     var icon: String {
         switch self {
@@ -22,6 +23,8 @@ enum MobileStageHUD: Equatable {
             return "forward.fill"
         case .seekStep(let seconds):
             return seconds < 0 ? "gobackward" : "goforward"
+        case .aspectFill(let filled):
+            return filled ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
         }
     }
 
@@ -35,6 +38,8 @@ enum MobileStageHUD: Equatable {
             return String(format: "%.1f× 倍速播放中", rate)
         case .seekStep(let seconds):
             return seconds < 0 ? "后退 \(abs(seconds)) 秒" : "前进 \(seconds) 秒"
+        case .aspectFill(let filled):
+            return filled ? "画面已铺满全屏" : "已恢复原始比例"
         }
     }
 
@@ -42,7 +47,7 @@ enum MobileStageHUD: Equatable {
         switch self {
         case .brightness(let v), .volume(let v):
             return min(1, max(0, v))
-        case .speedHold, .seekStep:
+        case .speedHold, .seekStep, .aspectFill:
             return nil
         }
     }
@@ -51,7 +56,7 @@ enum MobileStageHUD: Equatable {
         switch self {
         case .speedHold:
             return "player.speedHoldHUD"
-        case .brightness, .volume, .seekStep:
+        case .brightness, .volume, .seekStep, .aspectFill:
             return "player.gestureHUD"
         }
     }
@@ -60,29 +65,59 @@ enum MobileStageHUD: Equatable {
 struct MobileGestureHUDView: View {
     let hud: MobileStageHUD
 
+    private var shortKindLabel: String? {
+        switch hud {
+        case .brightness: return "亮度"
+        case .volume: return "音量"
+        case .speedHold, .seekStep, .aspectFill: return nil
+        }
+    }
+
+    private var percentageText: String? {
+        guard let fraction = hud.fraction else { return nil }
+        return "\(Int((min(1, max(0, fraction)) * 100).rounded()))%"
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             Image(systemName: hud.icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.seaGlass)
-            Text(hud.title)
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.snow)
-                .lineLimit(1)
-            if let fraction = hud.fraction {
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(Color.mobileAccent)
+                .frame(width: 18, height: 18)
+
+            if let kind = shortKindLabel, let fraction = hud.fraction, let pct = percentageText {
+                Text(kind)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.snow)
+                    .fixedSize()
+
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.22))
-                    Capsule().fill(Color.seaGlass)
-                        .frame(width: max(3, 56 * CGFloat(fraction)))
+                    Capsule().fill(Color.white.opacity(0.20))
+                    Capsule().fill(Color.mobileAccent)
+                        .frame(width: max(3, 64 * CGFloat(fraction)))
                 }
-                .frame(width: 56, height: 5)
+                .frame(width: 64, height: 5)
+
+                Text(pct)
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.snow.opacity(0.92))
+                    .frame(width: 38, alignment: .trailing)
+            } else {
+                Text(hud.title)
+                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.snow)
+                    .lineLimit(1)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(rgb: 0x061019, alpha: 0.86), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule().fill(Color(rgb: 0x070C13, alpha: 0.68)))
+        }
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(hud.title)
@@ -94,6 +129,7 @@ struct MobileGestureHUDView: View {
 /// Eliminates double-tap button delays, prevents nested menu hit-test conflicts, and drives public brightness/volume APIs.
 struct PlayerStageGestureOverlay: UIViewRepresentable {
     let fullscreen: Bool
+    let isFilled: Bool
     let controlsVisible: Bool
     let scrubbing: Bool
     let safeInsets: MobileEdgeInsets
@@ -104,6 +140,7 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
     let onDoubleTapCenter: () -> Void
     let onDoubleTapRight: () -> Void
     let onEnterFullscreen: () -> Void
+    let onSetFill: (Bool) -> Void
     let onHoldSpeedChanged: (Bool) -> Void
     let onHUDChanged: (MobileStageHUD?, Bool) -> Void
     let onUnmuteForVolume: () -> Void
@@ -126,7 +163,9 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
         private var initialLevel: Double = 0.5
         private var simulatedVolume: Double = Double(AVAudioSession.sharedInstance().outputVolume)
         private var holdActive = false
+        private var pinchCommitted = false
         private let feedback = UIImpactFeedbackGenerator(style: .light)
+        private let zoomFeedback = UIImpactFeedbackGenerator(style: .medium)
 
         private lazy var singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
         private lazy var doubleTap: UITapGestureRecognizer = {
@@ -145,6 +184,7 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
             pan.maximumNumberOfTouches = 1
             return pan
         }()
+        private lazy var pinchZoom = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -164,6 +204,7 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
             doubleTap.delegate = self
             longPress.delegate = self
             verticalPan.delegate = self
+            pinchZoom.delegate = self
             singleTap.require(toFail: doubleTap)
             singleTap.require(toFail: longPress)
             doubleTap.require(toFail: longPress)
@@ -172,6 +213,7 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
             addGestureRecognizer(singleTap)
             addGestureRecognizer(longPress)
             addGestureRecognizer(verticalPan)
+            addGestureRecognizer(pinchZoom)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -252,6 +294,38 @@ struct PlayerStageGestureOverlay: UIViewRepresentable {
             guard holdActive else { return }
             holdActive = false
             config?.onHoldSpeedChanged(false)
+        }
+
+        @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let cfg = config, !cfg.scrubbing else { return }
+            if holdActive { endHoldIfNeeded() }
+            switch gesture.state {
+            case .began:
+                pinchCommitted = false
+            case .changed:
+                guard !pinchCommitted else { return }
+                if cfg.fullscreen {
+                    if gesture.scale >= 1.14 && !cfg.isFilled {
+                        pinchCommitted = true
+                        zoomFeedback.impactOccurred()
+                        cfg.onSetFill(true)
+                        cfg.onHUDChanged(.aspectFill(true), true)
+                    } else if gesture.scale <= 0.88 && cfg.isFilled {
+                        pinchCommitted = true
+                        zoomFeedback.impactOccurred()
+                        cfg.onSetFill(false)
+                        cfg.onHUDChanged(.aspectFill(false), true)
+                    }
+                } else if gesture.scale >= 1.20 {
+                    pinchCommitted = true
+                    zoomFeedback.impactOccurred()
+                    cfg.onEnterFullscreen()
+                }
+            case .ended, .cancelled, .failed:
+                pinchCommitted = false
+            default:
+                break
+            }
         }
 
         @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {

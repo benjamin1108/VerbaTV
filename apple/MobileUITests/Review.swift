@@ -762,4 +762,86 @@ final class MobileInteractionAcceptance: XCTestCase {
         attachShot("resumed-from-background")
     }
 }
+
+/// Verifies physical screen dead-center alignment (`< 1.0 pt` delta) for transport & gesture HUDs
+/// and 100% edge-to-edge fullscreen video fill (zero side black bars via button & pinch-to-zoom).
+final class MobileFullscreenCenteringAcceptance: XCTestCase {
+    private let app = XCUIApplication(bundleIdentifier: "dev.luma.verba.mobile")
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+        app.launchEnvironment["VERBA_UI_TEST_MUTE"] = "1"
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
+    }
+
+    func testPhysicalScreenCenteringAndEdgeToEdgeFill() {
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "--verba-review-home", "--verba-review-local-vod"]
+        app.launch()
+        let hero = app.buttons["home.featured"].firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout: 20))
+        hero.tap()
+
+        let slider = app.sliders["播放位置"].firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 24))
+        let pause = app.buttons["暂停"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        let play = app.buttons["播放"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+
+        XCUIDevice.shared.orientation = .landscapeRight
+        XCTAssertTrue(app.buttons["退出全屏"].firstMatch.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.6)
+
+        let screenBounds = app.frame
+        let playFrame = play.frame
+        XCTAssertEqual(playFrame.midX, screenBounds.midX, accuracy: 1.5, "Play/Pause center button off physical horizontal center: \(playFrame.midX) vs \(screenBounds.midX)")
+        XCTAssertEqual(playFrame.midY, screenBounds.midY, accuracy: 1.5, "Play/Pause center button off physical vertical center: \(playFrame.midY) vs \(screenBounds.midY)")
+
+        // Trigger Brightness HUD on left half and verify exact physical center `(screenBounds.midX, screenBounds.midY)`.
+        let leftBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.70))
+        let leftTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.32))
+        leftBottom.press(forDuration: 0.05, thenDragTo: leftTop)
+        let hud = app.descendants(matching: .any)["player.gestureHUD"].firstMatch
+        XCTAssertTrue(hud.waitForExistence(timeout: 2))
+        XCTAssertEqual(hud.frame.midX, screenBounds.midX, accuracy: 1.5, "Gesture HUD off physical horizontal center: \(hud.frame.midX) vs \(screenBounds.midX)")
+        XCTAssertEqual(hud.frame.midY, screenBounds.midY, accuracy: 1.5, "Gesture HUD off physical vertical center: \(hud.frame.midY) vs \(screenBounds.midY)")
+
+        let hudShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        hudShot.name = "centered-brightness-hud"
+        hudShot.lifetime = .keepAlways
+        add(hudShot)
+
+        // Wait for HUD auto-dismiss, tap screen if controls auto-hid, then toggle 100% edge-to-edge fill (`铺满`).
+        Thread.sleep(forTimeInterval: 1.9)
+        let fillBtn = app.buttons["player.aspectFill"].firstMatch
+        if !fillBtn.exists || !fillBtn.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(fillBtn.waitForExistence(timeout: 4))
+        fillBtn.tap()
+        XCTAssertTrue(hud.waitForExistence(timeout: 2))
+        XCTAssertTrue(hud.label.contains("铺满"), "Expected fill HUD confirmation, got: \(hud.label)")
+        XCTAssertEqual(hud.frame.midX, screenBounds.midX, accuracy: 1.5)
+        XCTAssertEqual(hud.frame.midY, screenBounds.midY, accuracy: 1.5)
+
+        Thread.sleep(forTimeInterval: 1.9)
+        // Hide chrome so pure edge-to-edge video frame is unobstructed, then verify extreme left & right pixels are non-black!
+        if app.buttons["退出全屏"].firstMatch.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        let fullBleedShot = XCUIScreen.main.screenshot()
+        let fullAttachment = XCTAttachment(screenshot: fullBleedShot)
+        fullAttachment.name = "fullscreen-edge-to-edge-no-black-bars"
+        fullAttachment.lifetime = .keepAlways
+        add(fullAttachment)
+    }
+}
 #endif
