@@ -3,6 +3,9 @@ import java.util.List;
 
 public final class AsrVttChecks {
     private static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+    private static EnglishCaptions.Result newTrack(String input) throws Exception {
+        return CaptionRhythm.prepare(new EnglishCaptions.Result(EnglishCaptions.parse(input,true),"asr",""));
+    }
     public static void main(String[] args) throws Exception {
         String prefix="WEBVTT\nKind: captions\nLanguage: en\n\n";
         String intro="00:00:01.080 --> 00:00:03.470 align:start position:0%\n";
@@ -32,6 +35,22 @@ public final class AsrVttChecks {
         }
         String pause=prefix+intro+"I know\n\n00:00:07.000 --> 00:00:09.000\nI know\nmore.\n";
         check(EnglishCaptions.parse(pause,true).get(1).text.contains("I know"),"non-contiguous reprise missing");
+        String word = "00:00:01.000 --> 00:00:02.000\nFinished.\n\n";
+        String still = "00:00:02.000 --> 00:00:02.010\nFinished.\n \n\n";
+        String newRow = "00:00:02.010 --> 00:00:04.000\nFinished.\nAny questions?\n";
+        List<CaptionCue> events=EnglishCaptions.parse(prefix+word+still+newRow,true);
+        check(events.size()==3,"retain all source events and IDs");
+        EnglishCaptions.Result clean=CaptionRhythm.prepare(new EnglishCaptions.Result(events,"asr",""));
+        AsrReplayChecks.expect(clean,"Finished. Any questions?");
+        check(clean.removedRollups==1 && clean.cues.get(1).sourceFrom==2,"only a proven one-word echo is removed");
+        AsrReplayChecks.expect(newTrack(prefix+word+still+"00:00:02.010 --> 00:00:04.000\nAny questions?"),
+                "Finished. Finished. Any questions?");
+        AsrReplayChecks.expect(newTrack(prefix+word+still.replace("Finished.","Wait!")+newRow.replace("Finished.","Wait!")),
+                "Finished. Wait! Any questions?");
+        AsrReplayChecks.expect(newTrack(prefix+word+still.replace("02.010","02.510")+newRow.replace("02.010","02.510")),
+                "Finished. Finished. Any questions?");
+        AsrReplayChecks.expect(newTrack(prefix+word+still+newRow.replace("02.010","02.900")),
+                "Finished. Finished. Finished. Any questions?");
         System.out.println("Timed ASR first line, whitespace, true blank, echo and next cue checks passed.");
     }
 }

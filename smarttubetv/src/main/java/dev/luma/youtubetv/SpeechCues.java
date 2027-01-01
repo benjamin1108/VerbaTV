@@ -81,7 +81,8 @@ final class SpeechCues {
                 // A sound still separates screens, but belongs to the raw rolling window.
                 // Keep it for exact comparison only. A later timed repetition is real speech.
                 if (speaker || gap < -100 || gap > 100) recent.setLength(0);
-                if (!speaker && !sound && cue.endMs - cue.startMs <= 80 && text.indexOf(' ') > 0
+                if (!speaker && !sound && cue.endMs - cue.startMs <= 80
+                        && (cue.carriedWindow || text.indexOf(' ') > 0)
                         && repeatsTail(recent, text)) {
                     removed++;
                     continue;

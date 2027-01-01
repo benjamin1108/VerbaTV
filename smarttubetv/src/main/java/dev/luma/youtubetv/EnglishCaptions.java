@@ -157,7 +157,8 @@ final class EnglishCaptions {
             long next = i + 1 < lines.size() ? lines.get(i + 1).startMs : MAX_TIME;
             if (end <= first.startMs) end = Math.min(first.startMs + 4000, next);
             if (asr) end = Math.min(end, next);
-            result.add(new CaptionCue(first.startMs, end, text.toString()));
+            result.add(end == first.endMs && text.length() == first.text.length() ? first
+                    : new CaptionCue(first.startMs, end, text.toString()));
         }
         return result;
     }
@@ -259,6 +260,7 @@ final class EnglishCaptions {
         String[] rows = data.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         String previousLine = "";
         long previousEnd = -1;
+        int possibleCarry = -1;
         for (int i = 1; i < rows.length; i++) {
             Matcher m = TIMING.matcher(rows[i].trim());
             if (!m.matches()) continue;
@@ -272,7 +274,8 @@ final class EnglishCaptions {
                 if (i + 1 < rows.length && TIMING.matcher(rows[i + 1].trim()).matches()) continue;
             }
             boolean adjacent = previousEnd >= 0 && Math.abs(start - previousEnd) <= 100;
-            boolean firstRow = true;
+            boolean firstRow = true, restated = false;
+            int before = lines.size();
             while (++i < rows.length && !rows[i].trim().isEmpty()) {
                 String line = MARKUP.matcher(rows[i]).replaceAll("").trim();
                 // A carried VTT top row has no new word timestamps. A second utterance can
@@ -280,6 +283,11 @@ final class EnglishCaptions {
                 boolean carried = asr && firstRow && adjacent && line.equals(previousLine)
                         && !WORD_TIME.matcher(rows[i]).find() && i + 1 < rows.length
                         && !rows[i + 1].trim().isEmpty() && !TIMING.matcher(rows[i + 1].trim()).matches();
+                if (carried && possibleCarry >= 0 && start == previousEnd) {
+                    lines.set(possibleCarry, CaptionCue.carried(lines.get(possibleCarry)));
+                }
+                restated = firstRow && adjacent && start == previousEnd && line.equals(previousLine)
+                        && !WORD_TIME.matcher(rows[i]).find();
                 firstRow = false;
                 if (carried) continue;
                 if (text.length() > 0) text.append('\n');
@@ -305,6 +313,11 @@ final class EnglishCaptions {
             previousLine = lastLine;
             previousEnd = end;
             if (end > start) add(lines, start, end - start, text.toString());
+            // A one-word repetition is not by itself evidence of a replay. Require a body
+            // followed by an instantaneous matching hold with a blank second row, then an
+            // identical carried header above new content, all at contiguous timestamps.
+            possibleCarry = restated && end > start && end - start <= 80 && lines.size() == before + 1
+                    && i < rows.length && !rows[i].isEmpty() && rows[i].trim().isEmpty() ? before : -1;
         }
     }
 
